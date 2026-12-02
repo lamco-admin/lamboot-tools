@@ -77,6 +77,28 @@ if [[ -n "$staged_non_docs" ]]; then
     fi
 fi
 
+# Two checks CI runs that used to be met only after a push. On 2026-12-02
+# three pushes in a row went red on them: a stub-marker word in a mirrored
+# tool (verify-claims), and files that `make uninstall` left behind.
+if [[ -n "$staged_non_docs" ]]; then
+    if ! scripts/verify-claims.sh >/dev/null 2>&1; then
+        fail "scripts/verify-claims.sh failed (run it to see which claim)"
+        exit_code=1
+    fi
+    smoke=$(mktemp -d "${TMPDIR:-/var/tmp}/lamboot-tools-smoke.XXXXXX")
+    if make install DESTDIR="$smoke" PREFIX=/usr INSTALL_FIRMWARE=0 >/dev/null 2>&1 \
+        && make uninstall DESTDIR="$smoke" PREFIX=/usr >/dev/null 2>&1; then
+        left=$(find "$smoke" -mindepth 1 -name 'lamboot*' | wc -l)
+        if [[ "$left" -ne 0 ]]; then
+            fail "make uninstall left $left file(s) behind (see $smoke)"
+            exit_code=1
+        fi
+    else
+        fail "make install or make uninstall failed in the smoke test"
+        exit_code=1
+    fi
+fi
+
 if [[ $exit_code -eq 0 ]]; then
     info "all pre-commit checks passed"
 fi

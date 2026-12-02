@@ -3,6 +3,7 @@ set -e
 
 case "$1" in
     configure)
+        /usr/lib/lamboot-tools/lamboot-inspect-alternative register /usr/lib/lamboot-tools
         cat <<'EOF'
 
 lamboot-tools installed. Start with:

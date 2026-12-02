@@ -1,0 +1,21 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    remove|deconfigure)
+        /usr/lib/lamboot-tools/lamboot-inspect-alternative unregister /usr/lib/lamboot-tools || true
+        ;;
+esac
+
+# Python writes bytecode beside lamboot_inspect's modules when root runs
+# lamboot-inspect. dpkg doesn't own those files, so without this the
+# package's directory survives removal.
+case "$1" in
+    remove|upgrade|deconfigure)
+        find /usr/lib/lamboot-tools -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

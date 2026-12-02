@@ -302,7 +302,7 @@ check_fallback() {
     if [[ -f "$x64" ]] || [[ -f "$x64_lower" ]]; then
         local actual="$x64"
         [[ ! -f "$x64" ]] && actual="$x64_lower"
-        local size_kb=$(( $(stat -c %s "$actual" 2>/dev/null || printf '0') / 1024 ))
+        local size_kb=$(( $(stat -L -c %s "$actual" 2>/dev/null || printf '0') / 1024 ))
         emit_finding "esp.fallback.bootx64" "esp_fallback" "info" "pass" \
             "x86_64 fallback loader present" \
             "${actual} (${size_kb} KiB)" \
@@ -600,7 +600,7 @@ _inventory_bootloaders_detailed() {
 _emit_bl_if_present() {
     local name="$1" path="$2"
     [[ -f "$path" ]] || return 0
-    local size_kb=$(( $(stat -c %s "$path" 2>/dev/null || printf '0') / 1024 ))
+    local size_kb=$(( $(stat -L -c %s "$path" 2>/dev/null || printf '0') / 1024 ))
     local distro=""
     if [[ "$path" =~ /EFI/([^/]+)/ ]]; then
         distro="${BASH_REMATCH[1]}"

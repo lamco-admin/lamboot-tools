@@ -53,7 +53,7 @@ version bundles per-tool semantic versions. Each tool reports both via
 
 ```
 $ lamboot-diagnose --version
-lamboot-diagnose 0.7.3 (lamboot-tools 0.9.1)
+lamboot-diagnose 0.7.3 (lamboot-tools 0.9.2)
 ```
 
 The umbrella version (`lamboot-tools X.Y.Z`) is the release tag; a tool's
@@ -154,6 +154,14 @@ sudo make install            # core suite + man pages
 sudo make install-pve        # optional: Proxmox VE companion
 sudo make uninstall
 ```
+
+`make install` names any older copy of a tool that `PATH` would find first.
+
+**With LamBoot's own package.** The toolkit ships a copy of `lamboot-inspect`,
+and so do LamBoot's packages. From lamboot-tools 0.9.2 and LamBoot 0.17.0 the
+two install together: each registers its copy through `update-alternatives`
+(an install script on Arch), and the newer one is the `lamboot-inspect` on
+`PATH`.
 
 ## Documentation
 

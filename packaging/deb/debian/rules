@@ -67,7 +67,25 @@ override_dh_auto_install:
 	# Strip any python bytecode that rode along in the tarball; dh_python3
 	# byte-compiles on the target host.
 	find $(P)/usr/lib/lamboot-tools/lamboot_inspect -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
-	ln -s ../lib/lamboot-tools/lamboot-inspect $(P)/usr/bin/lamboot-inspect
+	# /usr/bin/lamboot-inspect and its man page are not shipped as files:
+	# LamBoot's own package installs the same tool. postinst registers this
+	# copy through lamboot-inspect-alternative, and the newer of the two runs.
+	install -Dm0755 tools/lamboot-inspect-alternative $(P)/usr/lib/lamboot-tools/lamboot-inspect-alternative
+	install -d $(P)/usr/lib/lamboot-tools/man
+	gzip -9n -c man/lamboot-inspect.1 > $(P)/usr/lib/lamboot-tools/man/lamboot-inspect.1.gz
+	chmod 0644 $(P)/usr/lib/lamboot-tools/man/lamboot-inspect.1.gz
+
+	# --- lamboot-nvram: same layout as lamboot-inspect, and its own PATH link.
+	#     Released in 0.9.0; no package installed it until now. ---
+	install -Dm0755 tools/lamboot-nvram $(P)/usr/lib/lamboot-tools/lamboot-nvram
+	cp -a tools/lamboot_nvram tools/lamboot_toolkit $(P)/usr/lib/lamboot-tools/
+	find $(P)/usr/lib/lamboot-tools/lamboot_toolkit -name '__pycache__' -type d -prune -exec rm -r {} + 2>/dev/null || true
+	find $(P)/usr/lib/lamboot-tools/lamboot_toolkit -type d -exec chmod 0755 {} +
+	find $(P)/usr/lib/lamboot-tools/lamboot_toolkit -type f -exec chmod 0644 {} +
+	find $(P)/usr/lib/lamboot-tools/lamboot_nvram -name '__pycache__' -type d -prune -exec rm -r {} + 2>/dev/null || true
+	find $(P)/usr/lib/lamboot-tools/lamboot_nvram -type d -exec chmod 0755 {} +
+	find $(P)/usr/lib/lamboot-tools/lamboot_nvram -type f -exec chmod 0644 {} +
+	ln -s ../lib/lamboot-tools/lamboot-nvram $(P)/usr/bin/lamboot-nvram
 
 	# --- vendored component binaries -> /usr/bin (arch-matching) ---
 	# The capcheck bridge does `command -v lamboot-capcheck`; lamboot-reader is a
@@ -89,7 +107,7 @@ override_dh_auto_install:
 	install -d $(P)/usr/share/man/man1 $(P)/usr/share/man/man5 $(P)/usr/share/man/man7
 	for m in man/*.1; do \
 	    [ -f "$$m" ] || continue; \
-	    case "$$(basename "$$m")" in lamboot-pve-*) continue ;; esac; \
+	    case "$$(basename "$$m")" in lamboot-pve-*|lamboot-inspect.1) continue ;; esac; \
 	    install -Dm0644 "$$m" $(P)/usr/share/man/man1/$$(basename "$$m"); \
 	done
 	[ -f man/lamboot-tools-schema.5 ] && install -Dm0644 man/lamboot-tools-schema.5 $(P)/usr/share/man/man5/lamboot-tools-schema.5 || true

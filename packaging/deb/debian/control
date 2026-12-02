@@ -17,6 +17,7 @@ Depends: ${misc:Depends},
          gawk,
          efibootmgr,
          dosfstools
+Breaks: lamboot (<< 0.17.0)
 Recommends: gdisk,
             jq,
             rsync,

@@ -125,6 +125,16 @@ Requires:       bash >= 4.0
 Requires:       coreutils
 Requires:       util-linux
 Requires:       python3 >= 3.9
+# The command is update-alternatives everywhere; the package that brings it
+# is named after it on openSUSE and `alternatives` on Fedora and RHEL.
+%if 0%{?suse_version}
+Requires(post): update-alternatives
+Requires(preun): update-alternatives
+%else
+Requires(post): alternatives
+Requires(preun): alternatives
+%endif
+Conflicts:      lamboot < 0.17.0
 Recommends:     jq
 Suggests:       virt-firmware
 
@@ -201,6 +211,16 @@ make man
               DOCDIR=%{_docdir}/%{name} \
               INSTALL_FIRMWARE=0
 
+# %{_bindir}/lamboot-inspect and its man page are alternatives, not files:
+# LamBoot's own package installs the same tool. See lamboot-inspect-alternative.
+rm -f %{buildroot}%ghost %{_bindir}/lamboot-inspect
+%{_prefix}/lib/lamboot-tools/lamboot-inspect-alternative
+%{_prefix}/lib/lamboot-tools/man/
+rm -f %{buildroot}%{_mandir}/man1/lamboot-inspect.1
+install -m 0755 tools/lamboot-inspect-alternative %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot-inspect-alternative
+install -d %{buildroot}%{_prefix}/lib/lamboot-tools/man
+gzip -9n -c man/lamboot-inspect.1 > %{buildroot}%{_prefix}/lib/lamboot-tools/man/lamboot-inspect.1.gz
+
 # Install PVE subtree (same make target covers both)
 %make_install install-pve \
               PREFIX=%{_prefix} \
@@ -274,6 +294,11 @@ fi
 %{_bindir}/lamboot-inspect
 %{_prefix}/lib/lamboot-tools/lamboot-inspect
 %{_prefix}/lib/lamboot-tools/lamboot_inspect/
+%{_bindir}/lamboot-nvram
+%{_prefix}/lib/lamboot-tools/lamboot-nvram
+%{_prefix}/lib/lamboot-tools/lamboot_nvram/
+%{_prefix}/lib/lamboot-tools/lamboot_toolkit/
+%{_mandir}/man1/lamboot-nvram.1*
 
 # Shared library
 %dir %{_prefix}/lib/lamboot-tools
@@ -297,7 +322,7 @@ fi
 %{_mandir}/man1/lamboot-toolkit.1*
 %{_mandir}/man1/lamboot-uki-build.1*
 %{_mandir}/man1/lamboot-signing-keys.1*
-%{_mandir}/man1/lamboot-inspect.1*
+%ghost %{_mandir}/man1/lamboot-inspect.1.gz
 %{_mandir}/man5/lamboot-tools-schema.5*
 %{_mandir}/man7/lamboot-tools.7*
 
@@ -315,6 +340,8 @@ fi
 %{_bindir}/lamboot-pve-fleet
 %{_bindir}/lamboot-pve-monitor
 %{_bindir}/lamboot-pve-ovmf-vars
+%{_bindir}/lamboot-pve-migrate
+%{_mandir}/man1/lamboot-pve-migrate.1*
 
 %{_mandir}/man1/lamboot-pve-setup.1*
 %{_mandir}/man1/lamboot-pve-fleet.1*
@@ -329,6 +356,15 @@ fi
 %{_mandir}/man1/lamboot-capcheck.1*
 %{_mandir}/man1/lamboot-reader.1*
 %endif
+
+%post
+%{_prefix}/lib/lamboot-tools/lamboot-inspect-alternative register %{_prefix}/lib/lamboot-tools || :
+
+%preun
+if [ "$1" -eq 0 ]; then
+    %{_prefix}/lib/lamboot-tools/lamboot-inspect-alternative unregister %{_prefix}/lib/lamboot-tools || :
+fi
+find %{_prefix}/lib/lamboot-tools -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || :
 
 %post -n lamboot-toolkit-pve
 cat <<EOF

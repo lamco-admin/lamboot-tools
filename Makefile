@@ -175,6 +175,23 @@ install: build-sourced
 	    find $(DESTDIR)$(LIBDIR)/lamboot_inspect -type d -exec chmod 755 {} +; \
 	    echo "  installed $(LIBDIR)/lamboot_inspect/"; \
 	fi
+	@# lamboot-nvram is laid out the same way: its script finds the sibling
+	@# lamboot_nvram/ package through realpath. It was released in 0.9.0 and
+	@# never installed by this target or by any package.
+	@for tool in $(PYTHON_TOOLS); do \
+	    pkg=$$(echo $$tool | tr - _); \
+	    [ -f tools/$$tool ] && [ -d tools/$$pkg ] || continue; \
+	    $(INSTALL) -m 755 tools/$$tool $(DESTDIR)$(LIBDIR)/$$tool; \
+	    cp -a tools/$$pkg tools/lamboot_toolkit $(DESTDIR)$(LIBDIR)/; \
+	    find $(DESTDIR)$(LIBDIR)/lamboot_toolkit -name __pycache__ -type d -prune -exec rm -r {} + 2>/dev/null || true; \
+	    find $(DESTDIR)$(LIBDIR)/lamboot_toolkit -type f -exec chmod 644 {} +; \
+	    find $(DESTDIR)$(LIBDIR)/lamboot_toolkit -type d -exec chmod 755 {} +; \
+	    find $(DESTDIR)$(LIBDIR)/$$pkg -name __pycache__ -type d -prune -exec rm -r {} + 2>/dev/null || true; \
+	    find $(DESTDIR)$(LIBDIR)/$$pkg -type f -exec chmod 644 {} +; \
+	    find $(DESTDIR)$(LIBDIR)/$$pkg -type d -exec chmod 755 {} +; \
+	    ln -sf $(LIBDIR)/$$tool $(DESTDIR)$(BINDIR)/$$tool; \
+	    echo "  installed $(BINDIR)/$$tool -> $(LIBDIR)/$$tool"; \
+	done
 	@for page in man/*.1; do \
 	    [ -f $$page ] || continue; \
 	    $(INSTALL) -m 644 $$page $(DESTDIR)$(MANDIR)/man1/; \
@@ -200,6 +217,7 @@ install: build-sourced
 	    $(INSTALL) -m 644 LICENSE-APACHE $(DESTDIR)$(DOCDIR)/; \
 	fi
 	@$(MAKE) --no-print-directory install-firmware
+	@[ -n "$(DESTDIR)" ] || scripts/warn-other-copies.sh $(BINDIR)
 
 install-inlined: build-inlined
 	$(INSTALL) -d $(DESTDIR)$(BINDIR)
@@ -224,6 +242,23 @@ install-inlined: build-inlined
 	    find $(DESTDIR)$(LIBDIR)/lamboot_inspect -type f -exec chmod 644 {} +; \
 	    find $(DESTDIR)$(LIBDIR)/lamboot_inspect -type d -exec chmod 755 {} +; \
 	fi
+	@# lamboot-nvram is laid out the same way: its script finds the sibling
+	@# lamboot_nvram/ package through realpath. It was released in 0.9.0 and
+	@# never installed by this target or by any package.
+	@for tool in $(PYTHON_TOOLS); do \
+	    pkg=$$(echo $$tool | tr - _); \
+	    [ -f tools/$$tool ] && [ -d tools/$$pkg ] || continue; \
+	    $(INSTALL) -m 755 tools/$$tool $(DESTDIR)$(LIBDIR)/$$tool; \
+	    cp -a tools/$$pkg tools/lamboot_toolkit $(DESTDIR)$(LIBDIR)/; \
+	    find $(DESTDIR)$(LIBDIR)/lamboot_toolkit -name __pycache__ -type d -prune -exec rm -r {} + 2>/dev/null || true; \
+	    find $(DESTDIR)$(LIBDIR)/lamboot_toolkit -type f -exec chmod 644 {} +; \
+	    find $(DESTDIR)$(LIBDIR)/lamboot_toolkit -type d -exec chmod 755 {} +; \
+	    find $(DESTDIR)$(LIBDIR)/$$pkg -name __pycache__ -type d -prune -exec rm -r {} + 2>/dev/null || true; \
+	    find $(DESTDIR)$(LIBDIR)/$$pkg -type f -exec chmod 644 {} +; \
+	    find $(DESTDIR)$(LIBDIR)/$$pkg -type d -exec chmod 755 {} +; \
+	    ln -sf $(LIBDIR)/$$tool $(DESTDIR)$(BINDIR)/$$tool; \
+	    echo "  installed $(BINDIR)/$$tool -> $(LIBDIR)/$$tool"; \
+	done
 	@for page in man/*.1; do \
 	    [ -f $$page ] || continue; \
 	    $(INSTALL) -m 644 $$page $(DESTDIR)$(MANDIR)/man1/; \
@@ -241,6 +276,8 @@ install-inlined: build-inlined
 # Install the vendored static binaries for the host arch (or $(VENDOR_ARCH)).
 # Best-effort: silently skipped when INSTALL_FIRMWARE=0 or no binary is
 # vendored for the arch, so a source-only checkout still installs cleanly.
+	@[ -n "$(DESTDIR)" ] || scripts/warn-other-copies.sh $(BINDIR)
+
 install-firmware:
 	@if [ "$(INSTALL_FIRMWARE)" != "0" ] && [ -d "$(VENDOR_BIN_DIR)/$(VENDOR_ARCH)" ]; then \
 	    $(INSTALL) -d $(DESTDIR)$(BINDIR); \
@@ -272,6 +309,13 @@ uninstall:
 	@rm -f $(DESTDIR)$(BINDIR)/lamboot-inspect
 	@rm -f $(DESTDIR)$(LIBDIR)/lamboot-inspect
 	@rm -rf $(DESTDIR)$(LIBDIR)/lamboot_inspect
+	@for tool in $(PYTHON_TOOLS); do \
+	    pkg=$$(echo $$tool | tr - _); \
+	    rm -f $(DESTDIR)$(BINDIR)/$$tool $(DESTDIR)$(LIBDIR)/$$tool; \
+	    rm -rf $(DESTDIR)$(LIBDIR)/$$pkg; \
+	    echo "  removed $(BINDIR)/$$tool"; \
+	done
+	@rm -rf $(DESTDIR)$(LIBDIR)/lamboot_toolkit
 	@rm -f $(DESTDIR)$(LIBDIR)/lamboot-toolkit-lib.sh
 	@rm -f $(DESTDIR)$(LIBDIR)/lamboot-toolkit-help.sh
 	@rm -f $(DESTDIR)$(LIBDIR)/esp-deploy.sh

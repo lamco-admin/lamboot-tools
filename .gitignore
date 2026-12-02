@@ -37,6 +37,7 @@ tests/fixtures/*.img
 coverage/
 # Mirrored files at release-build time (canonical source in lamboot-dev)
 tools/lamboot-inspect
+tools/lamboot-inspect-alternative
 tools/lamboot_inspect/
 man/lamboot-inspect.1
 website/tools/lamboot-inspect.md

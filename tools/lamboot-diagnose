@@ -519,7 +519,7 @@ _check_bootloader_binary() {
     _id_active "$id" || { return 0; }
 
     local size_kb
-    size_kb=$(( $(stat -c %s "$path" 2>/dev/null || printf '0') / 1024 ))
+    size_kb=$(( $(stat -L -c %s "$path" 2>/dev/null || printf '0') / 1024 ))
 
     emit_finding "$id" "bootloader" "info" "pass" \
         "${name} present on ESP" \

@@ -211,7 +211,7 @@ do_build() {
     fi
 
     local size_kb
-    size_kb=$(( $(stat -c %s "$OPT_OUTPUT" 2>/dev/null || printf '0') / 1024 ))
+    size_kb=$(( $(stat -L -c %s "$OPT_OUTPUT" 2>/dev/null || printf '0') / 1024 ))
 
     emit_finding "ukibuild.build.complete" "uki" "info" "pass" \
         "UKI built: $OPT_OUTPUT (${size_kb} KiB)" \
@@ -321,7 +321,7 @@ parse_uki_sections() {
     [[ -f "$file" ]] || die "file not found: $file"
 
     local filesize
-    filesize=$(stat -c %s "$file" 2>/dev/null || printf '0')
+    filesize=$(stat -L -c %s "$file" 2>/dev/null || printf '0')
     [[ "$filesize" -lt 64 ]] && die "file too small to be a UKI: $file"
 
     # Check DOS magic "MZ"
@@ -374,9 +374,12 @@ parse_uki_sections() {
 
         # Section name is 8 bytes, null-padded ASCII
         local name_raw
-        name_raw=$(_read_bytes "$file" "$sec_off" 8)
+        # The padding is stripped before the substitution: bash drops NUL
+        # bytes from one anyway, and since 4.4 it warns on stderr each time,
+        # which put a warning per section in front of the JSON output.
+        name_raw=$(_read_bytes "$file" "$sec_off" 8 | tr -d '\0')
         local name
-        name=$(printf '%s' "$name_raw" | tr -d '\0' | head -c 20)
+        name=$(printf '%s' "$name_raw" | head -c 20)
 
         # SizeOfRawData at +16, PointerToRawData at +20
         local raw_size

@@ -8,7 +8,7 @@ toolkit spec.
 
 ## Current status
 
-**Shipping release: lamboot-tools 0.9.1** (June 2026). The 0.9 line adds a
+**Shipping release: lamboot-tools 0.9.2** (December 2026), a fix release of the 0.9 line. The 0.9 line adds a
 boot-audit-and-hygiene capability set (`lamboot-nvram`, `lamboot-pve-migrate`,
 and the `lamboot-inspect` boot-verdict engine) on top of the federated,
 shell-only 0.8.0 architecture. The suite is feature-complete across its core
@@ -78,6 +78,7 @@ change.
 | 0.3.0 | 2026-04-26 | Follow-up release. |
 | 0.8.0 | 2026-06-03 | Federated, shell-only re-architecture; bundled component binaries; copyright to Lamco Development LLC. |
 | 0.9.1 | 2026-06-08 | Boot audit & hygiene: `lamboot-nvram` (boot-entry cleanup), `lamboot-pve-migrate` (host-side BIOS→UEFI lifecycle), `lamboot-inspect` boot-verdict engine; documentation brought current for publication. |
+| 0.9.2 | 2026-12-02 | Fix release alongside LamBoot 0.17.0: installs together with LamBoot's own package (`lamboot-inspect` shared through alternatives), `lamboot-nvram` is installed by `make install` and every package, bundled `lamboot-capcheck` 0.1.2, current `lamboot-inspect` and PVE tools. |
 
 (The internal 0.7.x tags tracked the capability-auditor development that has
 since been extracted to `lamboot-capcheck`; they were never published. The

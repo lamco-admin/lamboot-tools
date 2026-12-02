@@ -35,6 +35,8 @@ options=('!strip')
 source=("${_pkgname}-${pkgver}.tar.gz::https://github.com/lamco-admin/${_pkgname}/releases/download/v${pkgver}/${_pkgname}-${pkgver}.tar.gz")
 sha256sums=('SKIP')
 
+install=lamboot-tools-bin.install
+
 package() {
     cd "${srcdir}/${_pkgname}-${pkgver}"
 
@@ -70,7 +72,24 @@ package() {
     find "${pkgdir}/usr/lib/lamboot-tools/lamboot_inspect" -type d -exec chmod 0755 {} +
     find "${pkgdir}/usr/lib/lamboot-tools/lamboot_inspect" -type f -exec chmod 0644 {} +
     find "${pkgdir}/usr/lib/lamboot-tools/lamboot_inspect" -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
-    ln -s ../lib/lamboot-tools/lamboot-inspect "${pkgdir}/usr/bin/lamboot-inspect"
+    # /usr/bin/lamboot-inspect and its man page are made by the install script:
+    # LamBoot's own package installs the same tool, and two packages can't own
+    # one path.
+    install -Dm0755 tools/lamboot-inspect-alternative "${pkgdir}/usr/lib/lamboot-tools/lamboot-inspect-alternative"
+    install -d "${pkgdir}/usr/lib/lamboot-tools/man"
+    gzip -9n -c man/lamboot-inspect.1 > "${pkgdir}/usr/lib/lamboot-tools/man/lamboot-inspect.1.gz"
+
+    # lamboot-nvram: same layout as lamboot-inspect, with its own PATH link.
+    # Released in 0.9.0; no package installed it until now.
+    install -Dm0755 tools/lamboot-nvram "${pkgdir}/usr/lib/lamboot-tools/lamboot-nvram"
+    cp -a tools/lamboot_nvram tools/lamboot_toolkit "${pkgdir}/usr/lib/lamboot-tools/"
+    find "${pkgdir}/usr/lib/lamboot-tools/lamboot_toolkit" -name '__pycache__' -type d -prune -exec rm -r {} + 2>/dev/null || true
+    find "${pkgdir}/usr/lib/lamboot-tools/lamboot_toolkit" -type d -exec chmod 0755 {} +
+    find "${pkgdir}/usr/lib/lamboot-tools/lamboot_toolkit" -type f -exec chmod 0644 {} +
+    find "${pkgdir}/usr/lib/lamboot-tools/lamboot_nvram" -name '__pycache__' -type d -prune -exec rm -r {} + 2>/dev/null || true
+    find "${pkgdir}/usr/lib/lamboot-tools/lamboot_nvram" -type d -exec chmod 0755 {} +
+    find "${pkgdir}/usr/lib/lamboot-tools/lamboot_nvram" -type f -exec chmod 0644 {} +
+    ln -s ../lib/lamboot-tools/lamboot-nvram "${pkgdir}/usr/bin/lamboot-nvram"
 
     # Vendored component binaries -> /usr/bin (arch-matching). The capcheck bridge
     # finds lamboot-capcheck via `command -v`; lamboot-reader is a standalone CLI.
@@ -81,7 +100,7 @@ package() {
     local _m
     for _m in man/*.1; do
         [ -f "${_m}" ] || continue
-        case "$(basename "${_m}")" in lamboot-pve-*) continue ;; esac
+        case "$(basename "${_m}")" in lamboot-pve-*|lamboot-inspect.1) continue ;; esac
         install -Dm0644 "${_m}" "${pkgdir}/usr/share/man/man1/$(basename "${_m}")"
     done
     [ -f man/lamboot-tools-schema.5 ] && install -Dm0644 man/lamboot-tools-schema.5 "${pkgdir}/usr/share/man/man5/lamboot-tools-schema.5"

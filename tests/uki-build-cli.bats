@@ -112,7 +112,7 @@ require_ukify() {
     require_jq
     # Find any available PE binary on the system to verify header parsing works
     local pe_file=""
-    for candidate in /boot/efi/EFI/debian/shimx64.efi /boot/efi/EFI/ubuntu/shimx64.efi /boot/efi/EFI/fedora/shimx64.efi /boot/efi/EFI/BOOT/BOOTX64.EFI; do
+    for candidate in /usr/lib/shim/shimx64.efi.signed /usr/lib/shim/shimx64.efi /boot/efi/EFI/debian/shimx64.efi /boot/efi/EFI/ubuntu/shimx64.efi /boot/efi/EFI/fedora/shimx64.efi /boot/efi/EFI/BOOT/BOOTX64.EFI; do
         if [ -r "$candidate" ]; then
             pe_file="$candidate"
             break
@@ -121,6 +121,9 @@ require_ukify() {
     [ -n "$pe_file" ] || skip "no readable UEFI binary on this host"
 
     run "$TOOL" inspect "$pe_file" --json
+    # Shown by bats only when the test fails: which file, and what the tool said.
+    echo "inspected: $pe_file ($(readlink -f "$pe_file")), status $status"
+    echo "$output" | head -c 1500
     [ "$status" -eq 0 ]
     # Expect at least a PE header finding
     echo "$output" | jq -e '.findings[] | select(.id == "ukibuild.inspect.header")' >/dev/null
@@ -166,4 +169,17 @@ require_ukify() {
     if printf '%s' "$output" | grep -qE $'\033\\['; then
         return 1
     fi
+}
+
+@test "uki-build inspect follows a symlink to the binary" {
+    require_jq
+    local real=""
+    for candidate in /usr/lib/shim/shimx64.efi.signed /usr/lib/shim/shimx64.efi /boot/efi/EFI/BOOT/BOOTX64.EFI; do
+        if [ -r "$candidate" ]; then real="$(readlink -f "$candidate")"; break; fi
+    done
+    [ -n "$real" ] || skip "no readable UEFI binary on this host"
+    ln -s "$real" "$BATS_TEST_TMPDIR/link.efi"
+    run "$TOOL" inspect "$BATS_TEST_TMPDIR/link.efi" --json
+    echo "$output" | head -c 600
+    [ "$status" -eq 0 ]
 }

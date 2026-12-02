@@ -6,8 +6,8 @@
 # never committed here.
 
 [upstream]
-version = "0.9.1"
-tag = "v0.9.1"
+version = "0.9.2"
+tag = "v0.9.2"
 
 # The published release tarball that the prebuilt channels repackage. Unlike
 # lamboot, lamboot-tools has ONE release artifact: the source tarball already

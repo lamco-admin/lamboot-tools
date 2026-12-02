@@ -50,6 +50,16 @@ Requires:       efibootmgr
 Requires:       dosfstools
 # lamboot-inspect is Python.
 Requires:       python3
+# The command is update-alternatives everywhere; the package that brings it
+# is named after it on openSUSE and `alternatives` on Fedora and RHEL.
+%if 0%{?suse_version}
+Requires(post): update-alternatives
+Requires(preun): update-alternatives
+%else
+Requires(post): alternatives
+Requires(preun): alternatives
+%endif
+Conflicts:      lamboot < 0.17.0
 
 # Optional runtime deps per-tool (documented; not forced)
 Recommends:     gdisk
@@ -187,10 +197,26 @@ cp -a tools/lamboot_inspect %{buildroot}%{_prefix}/lib/lamboot-tools/
 find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_inspect -type d -exec chmod 0755 {} +
 find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_inspect -type f -exec chmod 0644 {} +
 find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_inspect -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
-ln -s ../lib/lamboot-tools/lamboot-inspect %{buildroot}%{_bindir}/lamboot-inspect
+# %{_bindir}/lamboot-inspect and its man page are alternatives, not files:
+# LamBoot's own package installs the same tool. See lamboot-inspect-alternative.
+install -m 0755 tools/lamboot-inspect-alternative %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot-inspect-alternative
+install -d %{buildroot}%{_prefix}/lib/lamboot-tools/man
+gzip -9n -c man/lamboot-inspect.1 > %{buildroot}%{_prefix}/lib/lamboot-tools/man/lamboot-inspect.1.gz
+
+# --- lamboot-nvram: same layout as lamboot-inspect, with its own PATH link.
+#     Released in 0.9.0; no package installed it until now. ---
+install -m 0755 tools/lamboot-nvram %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot-nvram
+cp -a tools/lamboot_nvram tools/lamboot_toolkit %{buildroot}%{_prefix}/lib/lamboot-tools/
+find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_toolkit -name '__pycache__' -type d -prune -exec rm -r {} + 2>/dev/null || true
+find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_toolkit -type d -exec chmod 0755 {} +
+find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_toolkit -type f -exec chmod 0644 {} +
+find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_nvram -name '__pycache__' -type d -prune -exec rm -r {} + 2>/dev/null || true
+find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_nvram -type d -exec chmod 0755 {} +
+find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_nvram -type f -exec chmod 0644 {} +
+ln -sf ../lib/lamboot-tools/lamboot-nvram %{buildroot}%{_bindir}/lamboot-nvram
 
 # --- PVE tools -> /usr/bin (lamboot-toolkit-pve subpackage) ---
-for t in lamboot-pve-setup lamboot-pve-fleet lamboot-pve-monitor lamboot-pve-ovmf-vars; do
+for t in lamboot-pve-setup lamboot-pve-fleet lamboot-pve-migrate lamboot-pve-monitor lamboot-pve-ovmf-vars; do
     [ -f pve/tools/$t ] && install -m 0755 pve/tools/$t %{buildroot}%{_bindir}/$t
 done
 
@@ -198,6 +224,7 @@ done
 install -d %{buildroot}%{_mandir}/man1 %{buildroot}%{_mandir}/man5 %{buildroot}%{_mandir}/man7
 for m in man/*.1; do
     [ -f "$m" ] || continue
+    [ "$(basename "$m")" = lamboot-inspect.1 ] && continue
     install -m 0644 "$m" %{buildroot}%{_mandir}/man1/$(basename "$m")
 done
 [ -f man/lamboot-tools-schema.5 ] && install -m 0644 man/lamboot-tools-schema.5 %{buildroot}%{_mandir}/man5/lamboot-tools-schema.5
@@ -228,9 +255,16 @@ rm -f %{buildroot}%{_mandir}/man1/lamboot-capcheck.1* \
 %{_bindir}/lamboot-uki-build
 %{_bindir}/lamboot-signing-keys
 
-%{_bindir}/lamboot-inspect
+%ghost %{_bindir}/lamboot-inspect
+%{_prefix}/lib/lamboot-tools/lamboot-inspect-alternative
+%{_prefix}/lib/lamboot-tools/man/
 %{_prefix}/lib/lamboot-tools/lamboot-inspect
 %{_prefix}/lib/lamboot-tools/lamboot_inspect/
+%{_bindir}/lamboot-nvram
+%{_prefix}/lib/lamboot-tools/lamboot-nvram
+%{_prefix}/lib/lamboot-tools/lamboot_nvram/
+%{_prefix}/lib/lamboot-tools/lamboot_toolkit/
+%{_mandir}/man1/lamboot-nvram.1*
 
 %dir %{_prefix}/lib/lamboot-tools
 %{_prefix}/lib/lamboot-tools/lamboot-toolkit-lib.sh
@@ -247,7 +281,7 @@ rm -f %{buildroot}%{_mandir}/man1/lamboot-capcheck.1* \
 %{_mandir}/man1/lamboot-toolkit.1*
 %{_mandir}/man1/lamboot-uki-build.1*
 %{_mandir}/man1/lamboot-signing-keys.1*
-%{_mandir}/man1/lamboot-inspect.1*
+%ghost %{_mandir}/man1/lamboot-inspect.1.gz
 %{_mandir}/man5/lamboot-tools-schema.5*
 %{_mandir}/man7/lamboot-tools.7*
 
@@ -264,6 +298,8 @@ rm -f %{buildroot}%{_mandir}/man1/lamboot-capcheck.1* \
 %{_bindir}/lamboot-pve-fleet
 %{_bindir}/lamboot-pve-monitor
 %{_bindir}/lamboot-pve-ovmf-vars
+%{_bindir}/lamboot-pve-migrate
+%{_mandir}/man1/lamboot-pve-migrate.1*
 %{_mandir}/man1/lamboot-pve-setup.1*
 %{_mandir}/man1/lamboot-pve-fleet.1*
 
@@ -278,6 +314,15 @@ rm -f %{buildroot}%{_mandir}/man1/lamboot-capcheck.1* \
 %{_mandir}/man1/lamboot-capcheck.1*
 %{_mandir}/man1/lamboot-reader.1*
 %endif
+
+%post
+%{_prefix}/lib/lamboot-tools/lamboot-inspect-alternative register %{_prefix}/lib/lamboot-tools || :
+
+%preun
+if [ "$1" -eq 0 ]; then
+    %{_prefix}/lib/lamboot-tools/lamboot-inspect-alternative unregister %{_prefix}/lib/lamboot-tools || :
+fi
+find %{_prefix}/lib/lamboot-tools -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || :
 
 %post -n lamboot-toolkit-pve
 cat <<EOF

@@ -10,6 +10,59 @@ Versioning: hybrid model per `SPEC-LAMBOOT-TOOLKIT-V1.md` §8 — unified
 
 ## [Unreleased]
 
+## [0.9.2] — 2026-12-02 — installs beside LamBoot's package; lamboot-nvram installed; capcheck 0.1.2
+
+A fix release that goes with LamBoot 0.17.0. The toolkit and LamBoot's own
+package now install together, `lamboot-nvram` reaches the system, the bundled
+`lamboot-capcheck` stops reporting a firmware bug on healthy machines, and the
+mirrored tools can no longer go stale at a release.
+
+### Fixed
+
+- `lamboot-pve-monitor` and `lamboot-pve-ovmf-vars` are current again. Both
+  are mirrored from lamboot-dev, were last mirrored in April, and had fallen
+  behind. `publish/mirror-pve-from-lamboot-dev.sh --check` now gates the
+  tarball build, as the other mirror's check does.
+
+- `lamboot-nvram` is installed. It was released in 0.9.0, and neither
+  `make install` nor any package put it on a system; only its man page
+  arrived. The RPM also gains `lamboot-pve-migrate` in the PVE subpackage,
+  and with both listed the prebuilt RPM spec builds again (it stopped on two
+  man pages that no file list claimed).
+
+- `lamboot-uki-build inspect` accepts a symlink. It measured the link and
+  not the file behind it, and refused with "file too small to be a UKI".
+  Ubuntu's `/usr/lib/shim/shimx64.efi.signed` is such a link. The size
+  shown by `lamboot-diagnose` and `lamboot-esp` follows links the same way.
+
+- `lamboot-capcheck` no longer reports an ACPI checksum failure on every
+  machine. The bundled binary is 0.1.2. From 0.1.1 it stops summing FACS, a table
+  with no checksum field. On a healthy QEMU guest 0.1.0 printed
+  `FACS: 0x5d` as a firmware bug and exited 8.
+
+- lamboot-tools and LamBoot's own package can be installed together. Both
+  ship `lamboot-inspect`, and both owned `/usr/bin/lamboot-inspect` and its
+  man page, so dpkg refused whichever came second. Neither owns them now:
+  each registers its copy through `update-alternatives` (a pacman install
+  script on Arch) with the tool's version as the priority, so the newer copy
+  is on PATH and removing either package leaves the other's working.
+
+- `lamboot-inspect` is current again and can't go stale at a release.
+  `publish/mirror-from-lamboot-dev.sh --check` compares the mirrored copy
+  with lamboot-dev, and `build-tarball.sh` refuses to build when they differ.
+  The copy now reports LamBoot's version (it said 0.9.0 in every release),
+  and an installed copy hands over to a newer one installed by LamBoot's own
+  package, so two copies on one system no longer hide each other.
+- `make install` names older copies of the tools that PATH would find first.
+  An install into `/usr/local/bin` left four tools from an earlier install in
+  `/usr/local/sbin` running.
+- `lamboot-uki-build inspect --json` prints only JSON. Under bash 4.4 and
+  later a warning per PE section went to stderr ahead of it.
+
+- **`LICENSE-APACHE` holds the Apache License 2.0 itself.** It held only the
+  short boilerplate notice that points to the licence, so anyone taking the
+  toolkit under Apache-2.0 got no copy of the licence with it.
+
 ## [0.9.1] — 2026-06-09 — first public release of the 0.9 line
 
 Umbrella-only release: no tool-behavior changes since 0.9.0. The 0.9.0 work
