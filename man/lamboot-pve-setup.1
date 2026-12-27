@@ -1,8 +1,7 @@
-.\" lamboot-pve-setup(1) — auto-generated from help registry
-.\" Source: pve/tools/lamboot-pve-setup
-.\" Generated: 2026-12-02T15:07:59Z
-.\" DO NOT EDIT — regenerate via `make man` or `scripts/registry-to-man`.
-.TH "LAMBOOT-PVE-SETUP" "1" "2026-12-02" "lamboot-pve-setup 0.7.2" "lamboot-tools"
+.\" lamboot-pve-setup(1): auto-generated from help registry
+.\" Source: the help registry of lamboot-pve-setup
+.\" DO NOT EDIT: regenerate via `make man` or `scripts/registry-to-man`.
+.TH "LAMBOOT-PVE-SETUP" "1" "2026-12-27" "lamboot-pve-setup 0.8.0" "lamboot-tools"
 .SH NAME
 lamboot-pve-setup \- part of the lamboot-tools suite
 .SH SYNOPSIS
@@ -33,7 +32,7 @@ beta
 .PP
 .RS 4
 .nf
-lamboot\-pve\-setup setup VMID [\-\-role ROLE] [\-\-fleet\-id ID] [\-\-running\-ok] [\-\-bios\-override]
+lamboot\-pve\-setup setup VMID [\-\-role ROLE] [\-\-fleet\-id ID] [\-\-hookscript PATH] [\-\-config FILE] [\-\-replace\-hookscript] [\-\-running\-ok] [\-\-bios\-override]
 .fi
 .RE
 .PP
@@ -45,13 +44,19 @@ lamboot\-pve\-setup setup VMID [\-\-role ROLE] [\-\-fleet\-id ID] [\-\-running\-
 Proxmox VMID
 .TP
 .B \-\-role ROLE
-Override role (default: from fleet.toml or Proxmox tags)
+Override role (default: from fleet.toml or Proxmox tags), at every VM start until setup runs without it
 .TP
 .B \-\-fleet\-id ID
-Override fleet ID (default: from fleet.toml)
+Override fleet ID (default: from fleet.toml), at every VM start until setup runs without it
 .TP
 .B \-\-hookscript PATH
-Override hookscript location
+Hookscript to attach: a file on a snippets storage, or a volume id such as local:snippets/lamboot\-hookscript.pl
+.TP
+.B \-\-config FILE
+fleet.toml to read (default: /etc/lamboot/fleet.toml)
+.TP
+.B \-\-replace\-hookscript
+Replace a different hookscript the VM already has (refused by default; the old value is saved in the config backup)
 .TP
 .B \-\-running\-ok
 Proceed even on running VMs (changes take effect next boot)
@@ -73,7 +78,7 @@ sudo lamboot\-pve\-setup setup 100 \-\-dry\-run
 .B NOTES
 .PP
 .RS 4
-Idempotent: re\-running is a no\-op if already set up. Appends to existing args (never overwrites). Writes /var/lib/lamboot/<VMID>.json with initial state. Requires rewritten hookscript (lamboot\-dev >= 0.8.4) installed on host.
+Idempotent: re\-running is a no\-op if already set up, unless \-\-role or \-\-fleet\-id differ from the last run. Those two are recorded in /var/lib/lamboot/<VMID>.given, which the hookscript of this release reads at every start. Appends to existing args (never overwrites), in one qm set call together with the hookscript, after saving the VM\(aqs config under the backup root. Writes /var/lib/lamboot/<VMID>.json. A fw_cfg segment that names another VM\(aqs file (a clone\(aqs inherited args) is replaced. A VM that already has a different hookscript (for example the Lamco hook dispatcher) is left alone and the run refuses, unless \-\-replace\-hookscript says otherwise. Requires the rewritten hookscript (version 0.8.5 or later) on a storage with snippets content. Never starts or stops a VM.
 .RE
 .PP
 .B OFFLINE:
@@ -91,7 +96,7 @@ teardown, check, doctor\-hookscript, lamboot\-pve\-fleet
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-setup/
 .UE
 .RE
 .PP
@@ -119,6 +124,9 @@ lamboot\-pve\-setup teardown VMID [\-\-running\-ok]
 .TP
 .B VMID
 Proxmox VMID
+.TP
+.B \-\-running\-ok
+Proceed even on a running VM (changes take effect next boot)
 .RE
 .PP
 .B EXAMPLES
@@ -132,7 +140,7 @@ sudo lamboot\-pve\-setup teardown 100
 .B NOTES
 .PP
 .RS 4
-Strips only our fw_cfg segment from args (preserving other args). Removes hookscript if it matches ours. Leaves /var/lib/lamboot/<VMID>.json for forensic use (rm manually if desired).
+Strips only our fw_cfg segment from args (preserving other args). Removes the hookscript if it is ours. Both changes are one qm set call, made after saving the VM\(aqs config; a failed call is an error, not a success. Removes /var/lib/lamboot/<VMID>.given and leaves /var/lib/lamboot/<VMID>.json for forensic use (rm manually if desired).
 .RE
 .PP
 .B OFFLINE:
@@ -150,7 +158,7 @@ setup
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-setup/
 .UE
 .RE
 .PP
@@ -168,7 +176,7 @@ beta
 .PP
 .RS 4
 .nf
-lamboot\-pve\-setup check VMID [\-\-json]
+lamboot\-pve\-setup check VMID [\-\-json]   |   lamboot\-pve\-setup \-\-check [\-\-config FILE] [\-\-json]
 .fi
 .RE
 .PP
@@ -193,7 +201,7 @@ lamboot\-pve\-setup check 100 \-\-json
 .B NOTES
 .PP
 .RS 4
-Reports: fw_cfg present, hookscript attached, per\-VM JSON exists, VM firmware mode.
+Reports: fw_cfg present and naming this VM\(aqs file, hookscript attached, per\-VM JSON exists, VM firmware mode. qm needs root on a Proxmox host (not lab\-verified); without it the tool says so instead of reporting the VM as missing.
 .RE
 .PP
 .B OFFLINE:
@@ -211,13 +219,13 @@ setup, doctor\-hookscript
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-setup/
 .UE
 .RE
 .PP
 .SS doctor\-hookscript
 .PP
-.I Verify rewritten hookscript is installed + version ≥ 0.8.4
+.I Verify rewritten hookscript is installed + version ≥ 0.8.5
 .PP
 .B Category:
 Diagnostics
@@ -229,8 +237,16 @@ beta
 .PP
 .RS 4
 .nf
-lamboot\-pve\-setup doctor\-hookscript [\-\-json]
+lamboot\-pve\-setup doctor\-hookscript [\-\-hookscript PATH] [\-\-json]
 .fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-hookscript PATH
+Hookscript to check (default: search the known locations)
 .RE
 .PP
 .B EXAMPLES
@@ -244,7 +260,7 @@ lamboot\-pve\-setup doctor\-hookscript
 .B NOTES
 .PP
 .RS 4
-Searches known locations: /var/lib/vz/snippets/, /usr/local/bin/, /var/lib/lamboot/snippets/. Extracts version from hookscript header comment.
+Searches known locations: /var/lib/vz/snippets/, /usr/local/bin/, /var/lib/lamboot/snippets/. Extracts version from hookscript header comment, and checks that the monitor the hookscript runs at VM stop is installed.
 .RE
 .PP
 .B OFFLINE:
@@ -262,52 +278,228 @@ setup
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-setup/
 .UE
 .RE
 .PP
+.SS status
+.PP
+.I Check the Proxmox host\(aqs LamBoot setup: hookscript, fleet.toml, snippets storage, OVMF, virt\-fw\-vars
+.PP
+.B Category:
+Host
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-pve\-setup status [\-\-config FILE] [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-config FILE
+fleet.toml to check (default: /etc/lamboot/fleet.toml; a missing file is fine, it is optional)
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-pve\-setup status
+lamboot\-pve\-setup status \-\-json 
+ jq \(aq.host\(aq
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Reads only. Reports the hookscript and its version, whether fleet.toml passes the schema rules, a storage with snippets content, the OVMF firmware files and package version, virt\-fw\-vars, and how many VMs are set up. Exit 2 when something needs attention. lamboot\-pve\-setup \-\-check runs the fleet.toml rules alone and exits 4 on a violation.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+verify\-ovmf, check, doctor\-hookscript
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-setup/
+.UE
+.RE
+.PP
+.SS verify\-ovmf
+.PP
+.I Verify the OVMF firmware files this host\(aqs VMs use
+.PP
+.B Category:
+Host
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-pve\-setup verify\-ovmf [\-\-json]
+.fi
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-pve\-setup verify\-ovmf
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Looks for OVMF_CODE_4M.fd and OVMF_VARS_4M.fd in /usr/share/pve\-edk2\-firmware and /usr/share/OVMF, checks the vars template\(aqs size, and reports the installed pve\-edk2\-firmware version from dpkg\-query. Reads only. The file locations have been checked on a real Proxmox VE 9 host. On Proxmox VE 8 they\(aqre taken from the package\(aqs file list and haven\(aqt been checked on a real host.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+status
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-setup/
+.UE
+.RE
+.PP
+.SH OPTIONS
+Each option is listed once. A subcommand's own entry above shows the options it takes.
+.TP
+.B \-\-role ROLE
+Override role (default: from fleet.toml or Proxmox tags), at every VM start until setup runs without it
+.TP
+.B \-\-fleet\-id ID
+Override fleet ID (default: from fleet.toml), at every VM start until setup runs without it
+.TP
+.B \-\-hookscript PATH
+Hookscript to attach: a file on a snippets storage, or a volume id such as local:snippets/lamboot\-hookscript.pl
+.br
+Taken by: setup, doctor\-hookscript.
+.TP
+.B \-\-config FILE
+fleet.toml to read (default: /etc/lamboot/fleet.toml)
+.br
+Taken by: setup, status.
+.TP
+.B \-\-replace\-hookscript
+Replace a different hookscript the VM already has (refused by default; the old value is saved in the config backup)
+.TP
+.B \-\-running\-ok
+Proceed even on running VMs (changes take effect next boot)
+.br
+Taken by: setup, teardown.
+.TP
+.B \-\-bios\-override
+Set up even on non\-OVMF VMs (not recommended)
+.SH EXAMPLES
+.SS setup
+.nf
+sudo lamboot\-pve\-setup setup 100
+sudo lamboot\-pve\-setup setup 100 \-\-role webserver \-\-fleet\-id prod\-01
+sudo lamboot\-pve\-setup setup 100 \-\-dry\-run
+.fi
+.SS teardown
+.nf
+sudo lamboot\-pve\-setup teardown 100
+.fi
+.SS check
+.nf
+lamboot\-pve\-setup check 100
+lamboot\-pve\-setup check 100 \-\-json | jq .findings
+.fi
+.SS doctor\-hookscript
+.nf
+lamboot\-pve\-setup doctor\-hookscript
+.fi
+.SS status
+.nf
+lamboot\-pve\-setup status
+lamboot\-pve\-setup status \-\-json | jq \(aq.host\(aq
+.fi
+.SS verify\-ovmf
+.nf
+lamboot\-pve\-setup verify\-ovmf
+.fi
 .SH GLOBAL FLAGS
 Every subcommand accepts these universal flags (documented in
 .BR lamboot-tools (7)):
 .TP
-.BR \-\-help ", " \-h
-Show inline help
+.B \-\-help, \-h
+Show this help
 .TP
 .B \-\-version
-Print tool and toolkit version
+Print tool + toolkit version
 .TP
 .B \-\-json
-Emit unified JSON output (schema v1)
+Emit unified JSON output
 .TP
-.B \-\-json-schema
+.B \-\-json\-schema
 Print the JSON schema this tool emits
 .TP
-.BR \-\-verbose ", " \-v
-Informational output beyond the default
+.B \-\-verbose, \-v
+Informational output beyond default
 .TP
-.BR \-\-quiet ", " \-q
+.B \-\-quiet, \-q
 Only warnings and errors
 .TP
-.B \-\-no-color
-Disable ANSI color (auto on non-TTY)
+.B \-\-no\-color
+Disable ANSI color (auto on non\-TTY)
 .TP
-.B \-\-dry-run
+.B \-\-dry\-run
 Print planned actions without executing
 .TP
-.BR \-\-yes ", " \-y
-Answer yes to interactive prompts
-.TP
-.B \-\-force
-Skip safety checks (per-subcommand semantics)
+.B \-\-yes, \-y
+Answer the confirmation of the operation you named
 .TP
 .B \-\-auto
-Non-interactive full automation (implies \fB\-\-yes\fR)
+Run routine steps unattended; it doesn\(aqt answer that confirmation unless the command says so
 .TP
-.BI \-\-offline " DISK"
-Operate on an unmounted disk or image
+.B \-\-force
+Answer routine questions (see each command for what else it does)
 .TP
-.B \-\-suggest-next-command
-Print the recommended follow-up command
+.B \-\-offline DISK
+Operate on an unmounted disk or image, where a command has an offline form. A VM\(aqs disk needs the VM off, on every node of a cluster
+.TP
+.B \-\-backup\-dir DIR
+Where backups go, for commands that make one
+.TP
+.B \-\-with\-remediation
+Show the full remediation of each finding
+.TP
+.B \-\-suggest\-next\-command
+Print the recommended follow\-up command (changes nothing)
 .SH EXIT STATUS
 .TP
 .B 0
@@ -333,6 +525,12 @@ Operation does not apply to this system
 .TP
 .B 7
 Required tool or capability is missing
+.TP
+.B 8
+Another lamboot run holds the lock
+.TP
+.B 127
+The shared library couldn't be loaded
 .SH FILES
 .TP
 .I /usr/lib/lamboot-tools/lamboot-toolkit-lib.sh

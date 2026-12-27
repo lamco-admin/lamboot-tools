@@ -1,0 +1,3 @@
+#!/usr/bin/bash
+# Writes an entry with no initrd line: the Arch UKI-only mistake.
+printf 'title x\nversion %s\nlinux /boot/vmlinuz-%s\noptions root=UUID=x rw\n' "$2" "$2" > "/boot/efi/loader/entries/debian-$2.conf"

@@ -1,0 +1,42 @@
+[Unit]
+Description=LamBoot VM boot health monitor
+Documentation=https://github.com/lamco-admin/lamboot-tools
+
+[Service]
+Type=oneshot
+# @BINDIR@ is the directory the installer put the tool in (/usr/bin for a
+# package, /usr/local/bin for a make or script install); the installers fill it
+# in, so a copy of this file that nobody filled in fails to load, not to start.
+ExecStart=@BINDIR@/lamboot-pve-monitor --json --log-path /var/log/lamboot/fleet.jsonl
+# The monitor appends its record to the fleet log itself. A StandardOutput=append:
+# line would be opened before systemd makes LogsDirectory, so on a node with no
+# /var/log/lamboot the unit would fail with status 209/STDOUT. Standard output
+# stays on the journal.
+LogsDirectory=lamboot
+LogsDirectoryMode=0755
+StateDirectory=lamboot-monitor
+StateDirectoryMode=0700
+UMask=0027
+
+# Root, because the efidisks are root-owned block devices and images and the
+# pid files and QMP sockets under /var/run/qemu-server are root-only. Nothing
+# is written but the state and the log, so everything else is read-only and
+# every capability but the read override is dropped.
+User=root
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

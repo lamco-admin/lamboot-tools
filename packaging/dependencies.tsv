@@ -1,0 +1,37 @@
+# The one table every channel's dependencies come from. A tool that calls a
+# program fails with an install hint when it's missing, so all but the
+# essentials are weak dependencies. "-" means the channel doesn't carry the row.
+#
+# Columns are tab-separated: need, level (depends|recommends|suggests), then the
+# package name in the apt.lamco.ai deb, the Debian deb, the RPMs and Arch
+# (where recommends and suggests are optdepends).
+# The tools call awk and use nothing only gawk has. Debian and Ubuntu always
+# have an awk (mawk is priority required); the RPMs require the file, since
+# Fedora's gawk doesn't provide the name "awk"; Arch's gawk provides awk.
+# lamboot is suggested at the range the tools were tested against (0.16.0 to
+# 0.17.1), never required: the tools treat every bootloader as a peer.
+# need	level	apt	debian	rpm	arch
+python3	depends	python3	-	python3	python3
+awk	depends	-	-	/usr/bin/awk	awk
+efibootmgr	depends	efibootmgr	efibootmgr	efibootmgr	efibootmgr
+dosfstools	depends	dosfstools	dosfstools	dosfstools	dosfstools
+gdisk	recommends	gdisk	gdisk	gdisk	gptfdisk
+parted	recommends	parted	parted	parted	parted
+jq	recommends	jq	jq	jq	jq
+rsync	recommends	rsync	rsync	rsync	rsync
+file	recommends	file	file	file	file
+openssl	recommends	openssl	openssl	openssl	openssl
+binutils	recommends	binutils	binutils	binutils	binutils
+virt-fw-vars	recommends	python3-virt-firmware	python3-virt-firmware	virt-firmware	virt-firmware
+mokutil	recommends	mokutil	mokutil	mokutil	mokutil
+sbsigntool	recommends	sbsigntool	sbsigntool	sbsigntools	sbsigntools
+bubblewrap	recommends	bubblewrap	bubblewrap	bubblewrap	bubblewrap
+lamboot-migrate	recommends	lamboot-migrate	-	lamboot-migrate	-
+lamboot-capcheck	recommends	-	lamboot-capcheck	-	-
+lamboot-tools-firmware	recommends	-	-	lamboot-tools-firmware	-
+lamboot	suggests	lamboot	lamboot	lamboot	-
+qemu-img	suggests	qemu-utils	qemu-utils	qemu-img	qemu-img
+tpm2-tools	suggests	tpm2-tools	tpm2-tools	tpm2-tools	tpm2-tools
+systemd-ukify	suggests	systemd-ukify	systemd-ukify	systemd-ukify	systemd-ukify
+cryptsetup	suggests	cryptsetup	cryptsetup	cryptsetup	cryptsetup
+dracut	suggests	dracut	dracut	dracut	dracut

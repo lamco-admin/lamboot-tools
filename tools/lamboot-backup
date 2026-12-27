@@ -1,26 +1,93 @@
 #!/bin/bash
-# lamboot-backup — UEFI boot configuration backup + restore
+# lamboot-backup: UEFI boot configuration backup and restore
 #
-# Snapshots UEFI NVRAM state (boot entries, boot order, timeout, SB posture,
-# LamBoot-specific vars) to a versioned JSON file for disaster recovery
-# and audit.
+# Snapshots the UEFI NVRAM state (boot entries, boot order, timeout, Secure
+# Boot posture, LamBoot's own variables) to a versioned JSON file, keeps those
+# snapshots in one store, and puts them back: the boot order and timeout, and
+# with --include-entries the boot entries themselves.
 #
-# Part of the lamboot-tools suite (SPEC-LAMBOOT-TOOLKIT-V1.md §3.1).
+# Subcommands:
+#   save [LABEL|PATH]       Snapshot the NVRAM (a label goes to the store)
+#   restore ID|LABEL|PATH   Put a snapshot back
+#   show ID|LABEL|PATH      Display a snapshot
+#   list                    List the store: ids, labels, dates, tool, verified
+#   verify ID|LABEL|PATH    Check a snapshot or a backup directory is intact
+#   delete ID|LABEL         Remove a backup from the store
+#
+# Governed by docs/SPEC-LAMBOOT-BACKUP.md. Part of the lamboot-tools suite
+# (SPEC-LAMBOOT-TOOLKIT-V1.md section 3.1).
 
+# The library runs as root, so it is loaded only from a directory no other user
+# can write to (a hostile LAMBOOT_LIB_DIR under sudo -E would be code execution
+# as root). The function below is the same text as lamboot_path_trusted in
+# lib/lamboot-toolkit-lib.sh; tests/lib-trust.bats fails when the two differ.
+lamboot_path_trusted() {
+    local p="${1:-}" mode="${2:-}" real cur st owner perms
+    [[ -n "$p" ]] || return 1
+    if [[ -z "$mode" ]]; then
+        if [[ $EUID -eq 0 ]]; then mode=strict; else mode=lenient; fi
+    fi
+    real=$(realpath -e -- "$p" 2>/dev/null) || return 1
+    cur="$real"
+    while :; do
+        st=$(stat -c '%u %a' -- "$cur" 2>/dev/null) || return 1
+        owner=${st% *}
+        perms=$(( 8#${st#* } ))
+        if [[ "$mode" == strict ]]; then
+            [[ "$owner" == 0 ]] || return 1
+        else
+            [[ "$owner" == 0 || "$owner" == "$EUID" ]] || return 1
+        fi
+        if (( perms & 2 )) || { [[ "$mode" == strict ]] && (( perms & 16 )); }; then
+            if [[ "$cur" == "$real" ]] || (( ! (perms & 512) )); then
+                return 1
+            fi
+        fi
+        [[ "$cur" == / ]] && break
+        cur=$(dirname -- "$cur")
+    done
+    return 0
+}
+
+lamboot_require_trusted_lib_dir() {
+    if ! lamboot_path_trusted "$1"; then
+        printf '%s: refusing to load the library from %s: the directory or a file in it is missing or writable by other users\n' "${0##*/}" "$1" >&2
+        return 1
+    fi
+}
+
+_lamboot_lib_dir="${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}"
+if [[ ! -r "$_lamboot_lib_dir/lamboot-toolkit-lib.sh" ]]; then
+    echo "${0##*/}: can't load lamboot-toolkit-lib.sh from $_lamboot_lib_dir; the installation is incomplete" >&2
+    exit 127
+fi
+lamboot_require_trusted_lib_dir "$_lamboot_lib_dir" || exit 7
 # shellcheck source=../lib/lamboot-toolkit-lib.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-lib.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-lib.sh"
 # shellcheck source=../lib/lamboot-toolkit-help.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-help.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-help.sh"
+# Without the library the functions below don't exist, and argument parsing
+# would spin forever on "command not found".
+declare -F die >/dev/null || { echo "${0##*/}: can't load lamboot-toolkit-lib.sh from ${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}; the installation is incomplete" >&2; exit 127; }
 
+# shellcheck disable=SC2034  # read by the library
 LAMBOOT_TOOL_NAME="lamboot-backup"
-LAMBOOT_TOOL_VERSION="0.7.2"
+LAMBOOT_TOOL_VERSION="0.8.0"
 
-readonly DOC_BASE="https://github.com/lamco-admin/lamboot-tools"
+# The snapshot layout this version writes. 1 is what 0.9.2 and earlier wrote
+# (no "format" field); restore reads both.
+readonly SNAPSHOT_FORMAT=2
+readonly US=$'\x1f'
+readonly ZERO_SUM="0000000000000000000000000000000000000000000000000000000000000000"
+readonly RUN_ID_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9a-f]{6}'
 
 OPT_SUBCOMMAND=""
-OPT_FILE=""
+OPT_ID=""
 OPT_INCLUDE_ENTRIES=0
-OPT_VARS_FILE=""   # OVMF_VARS.fd path for offline NVRAM read/write
+OPT_VARS_FILE=""   # OVMF_VARS.fd path for the offline form
+OPT_OUTPUT=""
+OPT_INCLUDE_ESP=0 OPT_ESP_ONLY=0 OPT_INCLUDE_DISK=0 OPT_PRUNE=0
+OPT_ESP_PATH="" OPT_ESP_DEVICE="" OPT_ENCRYPT_TO="" OPT_IDENTITY=""
 
 # ── Help registry ────────────────────────────────────────────────────────
 
@@ -28,925 +95,1907 @@ _register_subcommands() {
     register_subcommand \
         --name "save" \
         --category "Backup" \
-        --summary "Snapshot current NVRAM state to a JSON file" \
-        --syntax "lamboot-backup save [FILE] [--force] [--vars-file OVMF_VARS.fd] [--offline DISK]" \
-        --arg "FILE:Output path (default: /var/backups/lamboot-backup-<run_id>.json)" \
-        --arg "--force:Overwrite existing FILE" \
-        --arg "--vars-file PATH:Read NVRAM from an OVMF_VARS.fd file (offline mode); requires virt-fw-vars" \
-        --arg "--offline DISK:Also mount DISK to capture LamBoot state files living on the ESP/root (optional; combine with --vars-file)" \
+        --summary "Snapshot the NVRAM boot configuration to a label or a file" \
+        --syntax "lamboot-backup save [LABEL|PATH] [--output PATH] [--force] [--vars-file OVMF_VARS.fd] [--backup-dir DIR]" \
+        --arg "LABEL:A name for the snapshot (letters, digits, dot, dash, underscore); it is saved as STORE/LABEL.json and an existing label exits 4" \
+        --arg "PATH:A word with a slash or ending in .json is a file path instead" \
+        --arg "--output PATH:Write to PATH explicitly" \
+        --arg "--force:Overwrite an existing label or file" \
+        --arg "--vars-file PATH:Read the NVRAM from an OVMF_VARS.fd file (the offline form); needs virt-fw-vars" \
+        --arg "--backup-dir DIR:Use DIR as the store" \
+        --arg "--offline DISK:With --esp-only, save the files of the ESP inside a stopped VM's disk image (attached read-only); a VM's NVRAM is --vars-file" \
+        --arg "--include-esp:Also save the EFI System Partition's files in a backup directory next to the snapshot (manifest of every file with its size, mode and SHA-256, read back and compared)" \
+        --arg "--esp-only:Save only the ESP, no NVRAM; LABEL names the backup directory" \
+        --arg "--include-disk:Also save a gzip of the raw ESP partition (read it from an unmounted or read-only ESP)" \
+        --arg "--esp PATH:The ESP's mount point (found by its mount point when you leave it out)" \
+        --arg "--esp-device PATH:The ESP's partition device for --include-disk (the device mounted at the ESP when you leave it out)" \
+        --arg "--encrypt-to RECIPIENT:Encrypt the ESP archive to an age or gpg recipient (age:RECIPIENT or gpg:RECIPIENT); refused when neither program is installed" \
+        --example "sudo lamboot-backup save pre-migration" \
+        --example "sudo lamboot-backup save pre-repair --include-esp" \
+        --example "sudo lamboot-backup save esp-copy --esp-only --encrypt-to age:age1qyq..." \
         --example "sudo lamboot-backup save" \
-        --example "sudo lamboot-backup save /tmp/before-migration.json" \
-        --example "lamboot-backup save snap.json --vars-file /var/lib/vz/images/201/vm-201-disk-0.fd" \
-        --example "lamboot-backup save snap.json --vars-file /path/OVMF_VARS.fd --offline /dev/pve/vm-201-disk-1" \
-        --notes "Reads NVRAM via efibootmgr (online) or virt-fw-vars (offline via --vars-file). Never writes NVRAM; read-only. LamBoot-specific NVRAM vars (LamBootState, LamBootCrashCount) captured when present. Output is schema-v1 JSON identical whether source is online or offline." \
+        --example "lamboot-backup save /tmp/before-migration.json" \
+        --example "lamboot-backup save vm201 --vars-file /var/lib/vz/images/201/vm-201-disk-0.fd" \
+        --notes "Reads the NVRAM through efibootmgr (online) or virt-fw-vars (offline) and doesn't write it. With no argument the snapshot is saved in the store as RUN_ID.json. The store is /var/backups/lamboot, or the directory --backup-dir names. Writing the system store needs root; a PATH doesn't." \
         --offline-capable "true" \
-        --requires-root "false" \
-        --see-also "restore, show, list" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
+        --requires-root "when:it writes the system store, /var/backups/lamboot (a PATH or a --backup-dir you own needs none)" \
+        --see-also "restore,show,list,verify" \
         --maturity "stable"
 
     register_subcommand \
         --name "restore" \
         --category "Backup" \
-        --summary "Apply a snapshot (boot order + timeout) to NVRAM" \
-        --syntax "lamboot-backup restore FILE [--force] [--include-entries] [--vars-file OVMF_VARS.fd]" \
-        --arg "FILE:Snapshot JSON to restore from" \
-        --arg "--force:Skip interactive confirmation" \
-        --arg "--include-entries:Also attempt to re-create missing entries (experimental)" \
-        --arg "--vars-file PATH:Write NVRAM to an OVMF_VARS.fd file (offline mode); requires virt-fw-vars" \
-        --example "sudo lamboot-backup restore /tmp/before-migration.json" \
-        --example "sudo lamboot-backup restore --dry-run snapshot.json" \
-        --example "lamboot-backup restore snap.json --vars-file /var/lib/vz/images/201/vm-201-disk-0.fd" \
-        --notes "Restores BootOrder + Timeout (+ entries with --include-entries). Writes NVRAM via efibootmgr (online) or virt-fw-vars (offline via --vars-file). Requires root for online write." \
+        --summary "Put a snapshot back (the boot order, the timeout and, with --include-entries, the entries)" \
+        --syntax "lamboot-backup restore ID|LABEL|PATH [--include-entries] [--dry-run] [--yes|--force] [--vars-file OVMF_VARS.fd]" \
+        --arg "ID:A run id, a label or a path to a snapshot" \
+        --arg "--include-entries:Recreate boot entries that were deleted, with their options, under their original numbers where those are free" \
+        --arg "--force:Answer the confirmation, as in 0.9.2 (like --yes); with --include-disk it overrides a PARTUUID mismatch instead. It doesn't let an empty boot order through" \
+        --arg "--yes:Answer the confirmation, so a script needs no stdin (--auto alone doesn't)" \
+        --arg "--vars-file PATH:Write an OVMF_VARS.fd file (the offline form); needs virt-fw-vars" \
+        --arg "--include-esp:Also restore the ESP's files from the backup directory of the same snapshot; the current ESP is saved first" \
+        --arg "--esp-only:Restore only the ESP files" \
+        --arg "--offline DISK:With --esp-only, restore the files onto the ESP inside a stopped VM's disk image (attached read-write for the ESP only, the current files saved first); a VM's NVRAM is --vars-file" \
+        --arg "--include-disk:Restore the raw partition image instead of the files (needs --esp-device, an unmounted partition of the same size)" \
+        --arg "--esp PATH:The ESP's mount point" \
+        --arg "--esp-device PATH:The partition to write the raw image to" \
+        --arg "--identity FILE:The age identity file for an encrypted ESP archive" \
+        --arg "--prune:Remove ESP files the snapshot doesn't have (they are kept by default)" \
+        --example "sudo lamboot-backup restore pre-migration" \
+        --example "sudo lamboot-backup restore pre-repair --include-esp --dry-run" \
+        --example "sudo lamboot-backup restore pre-migration --dry-run" \
+        --example "sudo lamboot-backup restore pre-migration --include-entries" \
+        --example "sudo lamboot-backup restore pre-migration --yes" \
+        --example "sudo lamboot-backup restore /var/backups/lamboot/pre-migration.json --force" \
+        --example "lamboot-backup restore vm201 --vars-file /var/lib/vz/images/201/vm-201-disk-0.fd" \
+        --notes "Saves the current state first (a label named pre-restore-RUN_ID and a backup directory) so a restore can be undone. The prompt wants the word restore typed (overwrite for a raw ESP image) unless --yes or --force answers it (--force as in 0.9.2, except for a raw ESP image where it overrides a PARTUUID mismatch and --yes is the answer), so a script needs no stdin; --auto alone doesn't. --force and --yes don't let an empty boot order through. Exit codes: 0 restored, 2 restored but some entries from the snapshot can't come back, 3 nothing to change, 4 refused before any write (empty order, bad checksum), 5 not confirmed (no --yes or --force, and the word wasn't typed), 6 not applicable, 7 not root, 8 another run holds the lock. Entries that no longer exist are reported and aren't an error. Without --include-entries the order of the entries that still exist is restored and the exit code is 2. An entry counts as the saved one when its partition, loader path and options agree, whatever its number; entries in the order now that the saved one doesn'\''t have stay, behind it. A restore that would leave the boot order empty is refused with exit 4 before anything is written. --dry-run says what would be done and writes nothing. Entries the firmware created itself can't be recreated; the firmware rebuilds them." \
         --offline-capable "true" \
         --requires-root "true" \
-        --see-also "save, show" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
+        --see-also "save,show,verify" \
         --maturity "stable"
 
     register_subcommand \
         --name "show" \
         --category "Backup" \
-        --summary "Display snapshot contents (human or --json)" \
-        --syntax "lamboot-backup show FILE [--json]" \
-        --arg "FILE:Snapshot JSON to display" \
-        --example "lamboot-backup show /var/backups/lamboot-backup-2026-04-22...json" \
-        --example "lamboot-backup show snap.json --json" \
-        --notes "Read-only; runs unprivileged. With --json, passes through the snapshot file verbatim (validated against schema v1)." \
+        --summary "Display a snapshot (human or --json)" \
+        --syntax "lamboot-backup show ID|LABEL|PATH [--json] [--backup-dir DIR]" \
+        --arg "ID:A run id, a label or a path" \
+        --example "lamboot-backup show pre-migration" \
+        --example "lamboot-backup show /var/backups/lamboot/pre-migration.json --json" \
+        --notes "Read-only. With --json the snapshot is passed through byte for byte." \
         --offline-capable "false" \
         --requires-root "false" \
-        --see-also "save, list" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
+        --see-also "save,list" \
         --maturity "stable"
 
     register_subcommand \
         --name "list" \
         --category "Backup" \
-        --summary "List snapshots in /var/backups/" \
-        --syntax "lamboot-backup list [--json]" \
+        --summary "List the backups in the store" \
+        --syntax "lamboot-backup list [--json] [--backup-dir DIR]" \
         --example "lamboot-backup list" \
-        --example "lamboot-backup list --json | jq ." \
-        --notes "Enumerates /var/backups/lamboot-backup-*.json sorted by timestamp (newest first)." \
+        --example "lamboot-backup list --backup-dir /mnt/var/backups/lamboot/" \
+        --example "lamboot-backup list --json" \
+        --notes "Lists the label snapshots in the store, the per-run backup directories of every lamboot tool (/var/backups/lamboot-TOOL-RUNID) and the legacy /var/backups/lamboot-backup-RUNID.json files, newest first, with the id, label, date, tool, whether it verifies. As root on live media, without --backup-dir, it also lists the copies of to-uefi backups on converted disks, which it mounts read-only to read." \
         --offline-capable "false" \
         --requires-root "false" \
-        --see-also "save, show" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
+        --see-also "save,show,verify" \
         --maturity "stable"
+    declare -F _register_store_subcommands >/dev/null && _register_store_subcommands
 }
 
-# ── Remediation helper ───────────────────────────────────────────────────
+# ── Firmware access ──────────────────────────────────────────────────────
 
-_remediation_json() {
-    local id="$1" summary="$2" cmd="${3:-}"
-    local doc="${DOC_BASE}/${id//.//}"
-    local cmd_field="\"\""
-    [[ -n "$cmd" ]] && cmd_field="\"$(json_escape "$cmd")\""
-    printf '{"summary":"%s","command":%s,"doc_url":"%s"}' \
-        "$(json_escape "$summary")" "$cmd_field" "$doc"
+_efi_booted() { [[ -d /sys/firmware/efi ]]; }
+
+# NVRAM state read from `efibootmgr -v` (or a variable store). Entry records
+# are US-separated: number, active (1/0), label, device path, raw dp hex, raw
+# optional-data hex. Both efibootmgr 17 ("HD(...)/File(\EFI\x.efi)") and 18
+# ("HD(...)/\EFI\x.efi", then "dp:" and "data:" lines) are understood.
+NV_ORDER="" NV_CURRENT="" NV_NEXT="" NV_TIMEOUT="" NV_ENTRIES=""
+declare -A NV_HAVE=()
+
+_parse_efibootmgr_entries() {
+    awk -v US="$US" '
+        function flush() { if (num != "") print num US act US label US dev US dp US data }
+        /^Boot[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][* ]/ {
+            flush()
+            num = toupper(substr($0, 5, 4)); act = (substr($0, 9, 1) == "*") ? "1" : "0"
+            rest = substr($0, 10); sub(/^ /, "", rest)
+            t = index(rest, "\t")
+            if (t) { label = substr(rest, 1, t - 1); dev = substr(rest, t + 1) } else { label = rest; dev = "" }
+            gsub(US, " ", label); dp = ""; data = ""; next
+        }
+        /^[ \t]+dp: /   { s = $0; sub(/^[ \t]+dp: /, "", s); dp = s; next }
+        /^[ \t]+data: / { s = $0; sub(/^[ \t]+data: /, "", s); data = s; next }
+        END { flush() }'
 }
 
-# ── NVRAM read ───────────────────────────────────────────────────────────
+_nvram_parse_text() {
+    local text="$1" line n rec
+    NV_ORDER="" NV_CURRENT="" NV_NEXT="" NV_TIMEOUT=""
+    NV_HAVE=()
+    while IFS= read -r line; do
+        case "$line" in
+            BootOrder:*)   NV_ORDER="${line#BootOrder:}"; NV_ORDER="${NV_ORDER// /}" ;;
+            BootCurrent:*) NV_CURRENT="${line#BootCurrent:}"; NV_CURRENT="${NV_CURRENT// /}" ;;
+            BootNext:*)    NV_NEXT="${line#BootNext:}"; NV_NEXT="${NV_NEXT// /}" ;;
+            Timeout:*)     NV_TIMEOUT="${line#Timeout:}"; NV_TIMEOUT="${NV_TIMEOUT// seconds/}"; NV_TIMEOUT="${NV_TIMEOUT// /}" ;;
+        esac
+    done <<< "$text"
+    [[ "$NV_TIMEOUT" =~ ^[0-9]+$ ]] || NV_TIMEOUT=""
+    NV_ENTRIES=$(_parse_efibootmgr_entries <<< "$text")
+    while IFS= read -r rec; do
+        [[ -n "$rec" ]] || continue
+        n="${rec%%"$US"*}"
+        NV_HAVE[$n]=1
+    done <<< "$NV_ENTRIES"
+}
 
-# ── Offline helpers: parse OVMF_VARS.fd via virt-fw-vars ─────────────────
+# _nvram_read_online: read the live firmware state; dies when efibootmgr fails,
+# so an unreadable NVRAM is never mistaken for an empty one.
+_nvram_read_online() {
+    local out
+    out=$(efibootmgr -v 2>&1) || die "efibootmgr -v failed: $(terminal_safe "${out%%$'\n'*}")"
+    _nvram_parse_text "$out"
+    _nvram_add_load_options online
+}
+
+# _nvram_add_load_options online|offline: efibootmgr 17 prints an entry's
+# optional data glued to its device path and virt-fw-vars leaves it out of the
+# listing, so each entry's data is taken from the Boot#### variable itself.
+_nvram_add_load_options() {
+    local rec num act label dev dp data lo out=""
+    while IFS= read -r rec; do
+        [[ -n "$rec" ]] || continue
+        IFS="$US" read -r num act label dev dp data <<< "$rec"
+        lo=""
+        if [[ "$1" == offline ]]; then
+            lo=$(varstore_variable "$VARS_VIEW" "Boot$num" "$_EFI_GLOBAL_GUID") || lo=""
+        else
+            lo=$(boot_load_option "$num") || lo=""
+        fi
+        if load_option_split "$lo"; then
+            data="$LO_DATA"
+            [[ -n "$LO_LOADER" && -n "$LO_HD" ]] && dev="$LO_HD/File($LO_LOADER)"
+        else
+            lo=""
+        fi
+        out+="$num$US$act$US$label$US$dev$US$dp$US$data$US$lo"$'\n'
+    done <<< "$NV_ENTRIES"
+    NV_ENTRIES="${out%$'\n'}"
+}
+
+# _devpath_split DEVPATH: sets DP_KIND (disk, mbr-disk, firmware, other),
+# DP_UUID (lowercase PARTUUID), DP_PART (partition number) and DP_LOADER
+# (the loader path, backslashes) from a device path in either efibootmgr form.
+DP_KIND="" DP_UUID="" DP_PART="" DP_LOADER=""
+_devpath_split() {
+    local dev="$1" tail
+    DP_KIND=other DP_UUID="" DP_PART="" DP_LOADER=""
+    if [[ "$dev" =~ ^HD\(([0-9]+),GPT,([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}),0x[0-9A-Fa-f]+,0x[0-9A-Fa-f]+\)(/(.*))?$ ]]; then
+        DP_KIND=disk
+        DP_PART="${BASH_REMATCH[1]}"
+        DP_UUID="${BASH_REMATCH[2],,}"
+        tail="${BASH_REMATCH[4]}"
+        if [[ "$tail" =~ ^File\(([^\)]*)\)$ ]]; then
+            DP_LOADER="${BASH_REMATCH[1]}"
+        elif [[ "$tail" == \\* ]]; then
+            DP_LOADER="$tail"
+        fi
+        # A loader path is printable, starts with a backslash and can't pose as an option.
+        if [[ -n "$DP_LOADER" && ( ! "$DP_LOADER" =~ ^\\[[:print:]]+$ ) ]]; then DP_LOADER=""; fi
+    elif [[ "$dev" == HD\(*,MBR,* ]]; then
+        DP_KIND=mbr-disk
+    elif [[ "$dev" == FvVol\(* || "$dev" == Fv\(* || "$dev" == *auto_created_boot_option* ]]; then
+        DP_KIND=firmware
+    elif [[ "$dev" =~ ^FilePath\((.*)\)$ ]]; then
+        DP_KIND=filepath
+        DP_LOADER="${BASH_REMATCH[1]}"
+        [[ "$DP_LOADER" =~ ^\\[[:print:]]+$ ]] || DP_LOADER=""
+    fi
+}
+
+_efivar_dir() { printf '%s' "${LAMBOOT_EFIVARS_DIR:-/sys/firmware/efi/efivars}"; }
+
+# _efi_flag NAME: "true" / "false" for a one-byte EFI global variable.
+_efi_flag() {
+    local v
+    v=$(lamboot_efivar_byte "$(_efivar_dir)/$1-8be4df61-93ca-11d2-aa0d-00e098032b8c") || v=""
+    [[ "$v" == "1" ]] && printf 'true' || printf 'false'
+}
+
+_lamboot_nvram_json() {
+    local st cc code name
+    st=$(lamboot_boot_state) || { printf 'null'; return 0; }
+    code="${st%% *}"; name="${st#* }"
+    cc=$(lamboot_crash_count) || cc=0
+    printf '{"state":"%s","state_code":%d,"crash_counter":%d}' "$(json_escape "$name")" "$code" "$(as_int "$cc")"
+}
+
+# ── Snapshot: write ──────────────────────────────────────────────────────
+
+# _snapshot_entries_json: one entry per line, so a reader never has to find
+# object boundaries inside a string.
+_snapshot_entries_json() {
+    local rec num act label dev dp data lo active sep=""
+    while IFS= read -r rec; do
+        [[ -n "$rec" ]] || continue
+        IFS="$US" read -r num act label dev dp data lo <<< "$rec"
+        [[ "$act" == 1 ]] && active=true || active=false
+        _devpath_split "$dev"
+        printf '%s{"bootnum":"%s","label":"%s","active":%s,"devpath":"%s","kind":"%s","partuuid":"%s","part_number":%s,"loader_path":"%s","dp_hex":"%s","optional_data_hex":"%s","load_option_hex":"%s"}' \
+            "$sep" "$num" "$(json_escape "$label")" "$active" "$(json_escape "$dev")" "$DP_KIND" "$DP_UUID" "${DP_PART:-null}" \
+            "$(json_escape "$DP_LOADER")" "$(json_escape "$dp")" "$(json_escape "$data")" "$lo"
+        sep=$',\n'
+    done <<< "$NV_ENTRIES"
+}
+
+# _snapshot_build LABEL SB SETUP LAMBOOT_JSON SOURCE VARS_FILE: print a
+# snapshot document. content_sha256 is the SHA-256 of the document with that
+# value set to 64 zeros, so a changed byte anywhere (including the checksum)
+# is found by verify.
+_snapshot_build() {
+    local label="$1" sb="$2" setup="$3" lamboot="$4" source="$5" vars="$6" doc next label_field vars_field efiver="" sum
+    [[ -n "$LAMBOOT_RUN_ID" ]] || generate_run_id
+    [[ -n "$label" ]] && label_field="\"$(json_escape "$label")\"" || label_field=null
+    [[ -n "$vars" ]] && vars_field="\"$(json_escape "$vars")\"" || vars_field=null
+    [[ -n "$NV_NEXT" ]] && next="\"$(json_escape "$NV_NEXT")\"" || next=null
+    if [[ "$source" == online ]]; then
+        efiver=$(efibootmgr --version 2>/dev/null | head -n 1)
+        efiver="${efiver##* }"
+        [[ "$efiver" =~ ^[0-9][0-9.]*$ ]] || efiver=""
+    fi
+    doc=$(printf '{"schema_version":"%s","content_sha256":"%s","format":%d,"tool":"lamboot-backup","version":"%s","toolkit_version":"%s","timestamp":"%s","host":"%s","run_id":"%s","label":%s,"source":"%s","vars_file":%s,"efibootmgr_version":"%s",\n"nvram":{"boot_order":"%s","boot_current":"%s","boot_next":%s,"timeout_seconds":%s,"secure_boot_enabled":%s,"setup_mode":%s},\n"entries":[\n%s\n],\n"lamboot_nvram":%s}' \
+        "$LAMBOOT_TOOLKIT_SCHEMA_VERSION" "$ZERO_SUM" "$SNAPSHOT_FORMAT" "$LAMBOOT_TOOL_VERSION" "$LAMBOOT_TOOLKIT_VERSION" \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(json_escape "$(lamboot_hostname)")" "$LAMBOOT_RUN_ID" "$label_field" "$source" "$vars_field" \
+        "$(json_escape "$efiver")" "$(json_escape "$NV_ORDER")" "$(json_escape "$NV_CURRENT")" "$next" "$(as_int "$NV_TIMEOUT" 0)" \
+        "$sb" "$setup" "$(_snapshot_entries_json)" "$lamboot")
+    sum=$(printf '%s\n' "$doc" | sha256sum)
+    printf '%s\n' "${doc/"$ZERO_SUM"/${sum%% *}}"
+}
+
+# _snapshot_write_file PATH DOC: write DOC to PATH through a private temporary
+# file in the same directory, so the file is 0600 from its first byte and never
+# half written; the result is checked with the same test verify uses.
+_snapshot_write_file() {
+    local path="$1" doc="$2" dir tmp
+    dir=$(dirname -- "$path")
+    [[ -d "$dir" ]] || ( umask 077; mkdir -p -- "$dir" ) || die "can't create $(terminal_safe "$dir")"
+    tmp="$path.new.$$"
+    ( umask 077; printf '%s\n' "$doc" > "$tmp" ) || { rm -f -- "$tmp"; die "can't write $(terminal_safe "$path")"; }
+    if ! _snapshot_check_sum "$tmp"; then
+        rm -f -- "$tmp"
+        die "the snapshot written to $(terminal_safe "$path") does not verify; nothing was kept"
+    fi
+    mv -f -- "$tmp" "$path" || { rm -f -- "$tmp"; die "can't move the snapshot into place at $(terminal_safe "$path")"; }
+}
+
+# _snapshot_check_sum FILE: 0 when content_sha256 matches, 1 when it doesn't,
+# 2 when the file has no checksum (written by 0.9.2 or earlier).
+_snapshot_check_sum() {
+    local file="$1" content stored
+    local re='"content_sha256":"([0-9a-f]{64})"' from to
+    content=$(<"$file") || return 1
+    if [[ ! "$content" =~ $re ]]; then
+        # A damaged or stripped checksum is a mismatch; only a file with no
+        # trace of one (written before 0.9.2's successor) is merely unchecked.
+        [[ "$content" == *'"content_sha256"'* || "$content" == *'"format":'* ]] && return 1
+        return 2
+    fi
+    stored="${BASH_REMATCH[1]}"
+    from="\"content_sha256\":\"$stored\""
+    to="\"content_sha256\":\"$ZERO_SUM\""
+    [[ "$(printf '%s\n' "${content/"$from"/"$to"}" | sha256sum | cut -d' ' -f1)" == "$stored" ]]
+}
+
+# ── Snapshot: read ───────────────────────────────────────────────────────
+
+# Top-level fields, found by their exact quoted key. A string value can't hold
+# an unescaped quote, so a label can't forge one.
+_snapshot_field() {
+    grep -oE "\"$2\":\"[^\"]*\"" "$1" 2>/dev/null | head -n 1 | cut -d'"' -f4
+}
+_snapshot_number() {
+    grep -oE "\"$2\":[0-9]+" "$1" 2>/dev/null | head -n 1 | cut -d: -f2
+}
+_snapshot_bool() {
+    grep -oE "\"$2\":(true|false|null)" "$1" 2>/dev/null | head -n 1 | cut -d: -f2
+}
+
+# _snapshot_entry_records FILE: one US-separated line per entry (number,
+# active, label, device path, dp hex, optional data hex), from a snapshot of
+# either format (one entry per line, or all on one line).
+_snapshot_entry_records() {
+    awk -v US="$US" '
+        function jstr(s, key,    pat, i, c, out) {
+            pat = "\"" key "\":\""
+            i = index(s, pat); if (!i) return ""
+            i += length(pat); out = ""
+            while (i <= length(s)) {
+                c = substr(s, i, 1)
+                if (c == "\"") break
+                if (c == "\\") {
+                    i++; c = substr(s, i, 1)
+                    if (c == "u") { i += 4; out = out "?" }
+                    else if (c == "n" || c == "t" || c == "r" || c == "b" || c == "f") out = out " "
+                    else out = out c
+                } else out = out c
+                i++
+            }
+            return out
+        }
+        { buf = buf $0 "\n" }
+        END {
+            gsub(/\},[ \n]*\{"bootnum"/, "}\n{\"bootnum\"", buf)
+            n = split(buf, lines, "\n")
+            for (k = 1; k <= n; k++) {
+                s = lines[k]
+                if (index(s, "\"bootnum\":\"") == 0) continue
+                if (index(s, "\"entries\":[") > 0) sub(/^.*"entries":\[[ \n]*/, "", s)
+                num = jstr(s, "bootnum"); if (num == "") continue
+                act = (index(s, "\"active\":true") > 0) ? 1 : 0
+                gsub(US, " ", s)
+                print toupper(num) US act US jstr(s, "label") US jstr(s, "devpath") US jstr(s, "dp_hex") US jstr(s, "optional_data_hex") US jstr(s, "load_option_hex")
+            }
+        }' "$1"
+}
+
+SN_ORDER="" SN_TIMEOUT="" SN_FORMAT=1 SN_ENTRIES=""
+declare -A SN_LABEL=() SN_ACTIVE=() SN_DEVPATH=() SN_DATA=() SN_LOAD=()
+SN_NUMS=()
+
+# _snapshot_load FILE: read and validate a snapshot for restore or show. Dies
+# on anything it can't trust: a snapshot is input, and its boot order and
+# numbers end up on an efibootmgr command line.
+_snapshot_load() {
+    local f="$1" size rec num act label dev
+    SN_NUMS=(); SN_LABEL=(); SN_ACTIVE=(); SN_DEVPATH=(); SN_DATA=(); SN_LOAD=()
+    [[ -f "$f" && ! -L "$f" ]] || die "not a snapshot file: $(terminal_safe "$f")"
+    size=$(stat -c %s -- "$f" 2>/dev/null || printf 0)
+    (( size > 0 && size <= 4194304 )) || die "$(terminal_safe "$f") is empty or too large to be a snapshot"
+    grep -q '"tool":"lamboot-backup"' "$f" || die "$(terminal_safe "$f") is not a lamboot-backup snapshot"
+    local sumrc=0
+    _snapshot_check_sum "$f" || sumrc=$?
+    (( sumrc != 1 )) || die_unsafe "$(terminal_safe "$f") fails its checksum: it was changed after it was written, so nothing was done (lamboot-backup verify says more)"
+    [[ "$(_snapshot_field "$f" schema_version)" == "v1" ]] || die "$(terminal_safe "$f"): the snapshot's schema_version is not v1"
+    SN_ORDER=$(_snapshot_field "$f" boot_order)
+    [[ -z "$SN_ORDER" || "$SN_ORDER" =~ ^[0-9A-Fa-f]{4}(,[0-9A-Fa-f]{4})*$ ]] || die "$(terminal_safe "$f"): the saved boot order '$(terminal_safe "$SN_ORDER")' is not a list of boot numbers"
+    SN_ORDER="${SN_ORDER^^}"
+    SN_TIMEOUT=$(_snapshot_number "$f" timeout_seconds)
+    SN_FORMAT=$(_snapshot_number "$f" format); SN_FORMAT=$(as_int "$SN_FORMAT" 1)
+    SN_ENTRIES=$(_snapshot_entry_records "$f")
+    while IFS= read -r rec; do
+        [[ -n "$rec" ]] || continue
+        local data lo
+        IFS="$US" read -r num act label dev _ data lo <<< "$rec"
+        [[ "$num" =~ ^[0-9A-F]{4}$ ]] || die "$(terminal_safe "$f"): '$(terminal_safe "$num")' is not a boot number"
+        SN_NUMS+=("$num")
+        SN_ACTIVE[$num]="$act"; SN_LABEL[$num]="$label"; SN_DEVPATH[$num]="$dev"
+        data="${data// /}"; data="${data,,}"; lo="${lo,,}"
+        [[ "$data" =~ ^([0-9a-f]{2})*$ ]] || die "$(terminal_safe "$f"): the optional data of Boot$num is not a hex string"
+        [[ "$lo" =~ ^([0-9a-f]{2})*$ ]] || die "$(terminal_safe "$f"): the load option of Boot$num is not a hex string"
+        SN_DATA[$num]="$data"; SN_LOAD[$num]="$lo"
+    done <<< "$SN_ENTRIES"
+}
+
+# ── The store ────────────────────────────────────────────────────────────
 #
-# virt-fw-vars --input FILE.fd --output json emits a JSON array of variables,
-# each with {name, guid, attr, data (hex)}. We cache the whole dump once per
-# invocation (in OFFLINE_VARS_JSON) and grep it for specific variables.
+# Label snapshots live in the store (/var/backups/lamboot, or --backup-dir).
+# Per-run directories (/var/backups/lamboot-TOOL-RUNID) and the legacy
+# /var/backups/lamboot-backup-RUNID.json files live in the root above it; with
+# --backup-dir the store and the root are the same directory.
 
-OFFLINE_VARS_JSON=""
+BK_STORE="" BK_ROOT=""
+_backup_dirs() {
+    [[ -z "$BK_STORE" ]] || return 0
+    BK_ROOT=$(backup_root_dir) \
+        || die_usage "--backup-dir '$(terminal_safe "$LAMBOOT_BACKUP_DIR_OPT")' must be an absolute path to an existing directory that only its owner can write"
+    BK_STORE=$(backup_store_dir) || die "can't name the backup store under $(terminal_safe "$BK_ROOT")"
+}
 
-_offline_load_vars() {
-    [[ -n "$OPT_VARS_FILE" ]] || return 1
-    [[ -n "$OFFLINE_VARS_JSON" ]] && return 0
-    [[ -f "$OPT_VARS_FILE" ]] || die "vars file not found: $OPT_VARS_FILE"
-    require_tool virt-fw-vars "install virt-firmware (provides virt-fw-vars)"
-    OFFLINE_VARS_JSON=$(virt-fw-vars --input "$OPT_VARS_FILE" --output json 2>/dev/null) \
-        || die "virt-fw-vars could not parse $OPT_VARS_FILE"
-    [[ -n "$OFFLINE_VARS_JSON" ]] || die "virt-fw-vars produced empty output for $OPT_VARS_FILE"
+# _is_legacy_name FILE-NAME: lamboot-backup-RUNID.json, what 0.9.2 wrote.
+_is_legacy_name() { [[ "$1" =~ ^lamboot-backup-($RUN_ID_RE)\.json$ ]]; }
+
+# _resolve_backup ARG: find what ARG names. Sets RES_KIND (snapshot: a JSON
+# file, dir: a backup directory), RES_PATH and RES_ID. A word with a slash or
+# ending in .json is a path; a run id matches a label, a legacy file or a
+# directory; TOOL-RUNID and lamboot-TOOL-RUNID name a directory; anything else
+# is a label. A name two things answer to is refused, never guessed.
+RES_KIND="" RES_PATH="" RES_ID=""
+_resolve_backup() {
+    local arg="$1" cand c
+    local found=()
+    RES_KIND="" RES_PATH="" RES_ID=""
+    [[ -n "$arg" ]] || die_usage "a snapshot id, label or path is required"
+    if backup_arg_is_path "$arg"; then
+        if [[ -d "$arg" ]]; then
+            backup_dir_validate "$arg" || die "$(terminal_safe "$arg") is not a lamboot backup directory (the name, owner or mode is wrong)"
+            RES_KIND=dir; RES_PATH="$arg"; RES_ID="${arg##*/}"; return 0
+        fi
+        [[ -f "$arg" ]] || die "no such file: $(terminal_safe "$arg")"
+        RES_KIND=snapshot; RES_PATH="$arg"; RES_ID="$arg"; return 0
+    fi
+    _backup_dirs
+    if [[ "$arg" =~ ^$RUN_ID_RE$ ]]; then
+        [[ -f "$BK_STORE/$arg.json" ]] && found+=("snapshot:$BK_STORE/$arg.json")
+        [[ -f "$BK_ROOT/lamboot-backup-$arg.json" ]] && found+=("snapshot:$BK_ROOT/lamboot-backup-$arg.json")
+        for cand in "$BK_ROOT"/lamboot-*-"$arg"; do
+            [[ -d "$cand" && ! -L "$cand" ]] && found+=("dir:$cand")
+        done
+    elif [[ "$arg" =~ ^(lamboot-)?([a-z0-9][a-z0-9-]*)-($RUN_ID_RE)$ ]]; then
+        cand="$BK_ROOT/lamboot-${BASH_REMATCH[2]}-${BASH_REMATCH[3]}"
+        [[ -d "$cand" && ! -L "$cand" ]] && found+=("dir:$cand")
+    fi
+    if [[ ${#found[@]} -eq 0 ]]; then
+        cand=$(backup_label_path "$arg") || die_usage "'$(terminal_safe "$arg")' is not a run id, a label (letters, digits, '.', '_' and '-') or a path"
+        [[ -f "$cand" ]] && found+=("snapshot:$cand")
+        if [[ ${#found[@]} -eq 0 ]]; then
+            cand=$(_esp_dir_for_label "$arg")
+            [[ -z "$cand" ]] || found+=("dir:$cand")
+        fi
+    fi
+    [[ ${#found[@]} -gt 0 ]] || die "no backup named '$(terminal_safe "$arg")' in $(terminal_safe "$BK_STORE") (lamboot-backup list shows what exists)"
+    if [[ ${#found[@]} -gt 1 ]]; then
+        c="${found[*]#*:}"
+        die "'$(terminal_safe "$arg")' names more than one backup ($(terminal_safe "$c")); use the path or the lamboot-TOOL-RUNID form"
+    fi
+    RES_KIND="${found[0]%%:*}"; RES_PATH="${found[0]#*:}"; RES_ID="$arg"
+}
+
+# ── ESP snapshots ────────────────────────────────────────────────────────
+#
+# An ESP snapshot is a 5.5 backup directory, <root>/lamboot-backup-RUNID:
+#   esp/                 lib/lamboot-esp-snapshot.sh's snapshot (manifest, archive, image)
+#   nvram-snapshot.json  the NVRAM snapshot taken in the same run (not with --esp-only)
+#   SNAPSHOT-INFO.json   what it is, and its label
+#   MANIFEST.json, SHA256SUMS, SUCCESS.flag   from the library
+
+ESPSRC_DIR="" ESPSRC_NVRAM="" ESP_LOADED=0
+_esp_load_lib() {
+    (( ESP_LOADED )) && return 0
+    declare -F esp_snapshot_save >/dev/null || source_lib_file lamboot-esp-snapshot.sh
+    ESP_LOADED=1
+}
+
+# _attach_offline_esp MODE: attach --offline DISK so its ESP is the one to use.
+# A dry run only looks (the inspect mode), because a plan has to be drawn from
+# what is on the disk and offline_setup refuses to attach for writing then.
+_attach_offline_esp() {
+    local mode="$1"
+    offline_target_check "$LAMBOOT_OFFLINE_DISK"
+    (( LAMBOOT_DRY_RUN )) && mode=inspect
+    offline_setup "$LAMBOOT_OFFLINE_DISK" "$mode"
+    [[ -n "$OPT_ESP_PATH" || -z "${LAMBOOT_OFFLINE_ESP:-}" ]] || OPT_ESP_PATH="$LAMBOOT_OFFLINE_ESP"
+}
+
+_esp_check_flags() {
+    (( OPT_INCLUDE_DISK )) && OPT_INCLUDE_ESP=1
+    (( OPT_ESP_ONLY )) && OPT_INCLUDE_ESP=1
+    if [[ -n "$OPT_ENCRYPT_TO" ]] && (( ! OPT_INCLUDE_ESP )); then
+        die_usage "--encrypt-to protects an ESP archive; add --include-esp or --esp-only"
+    fi
+    if (( OPT_ESP_ONLY )) && [[ -n "$OPT_VARS_FILE" ]]; then
+        die_usage "--esp-only and --vars-file don't go together: a variable store has no ESP"
+    fi
+}
+
+# _esp_path: the ESP's mount point (--esp, else by mount point, else the one
+# an --offline DISK mounted read-only).
+_esp_path() {
+    local p="$OPT_ESP_PATH"
+    if [[ -z "$p" ]]; then
+        p=$(detect_esp) || die_not_applicable "no mounted ESP was found (looked at /boot/efi, /efi and /boot); name it with --esp PATH"
+    fi
+    [[ -d "$p" ]] || die "the ESP path $(terminal_safe "$p") isn't a directory"
+    printf '%s' "$p"
+}
+
+# _need_program PROGRAM WHY: exit 7 naming the package when PROGRAM is missing.
+_need_program() {
+    command -v "$1" >/dev/null 2>&1 && return 0
+    declare -F esp_snapshot_missing_text >/dev/null || source_lib_file lamboot-esp-snapshot.sh
+    die_prerequisite "$(esp_snapshot_missing_text "$1" "${2:-}")"
+}
+
+# _esp_device ESP: the partition device for the raw image.
+_esp_device() {
+    local d="$OPT_ESP_DEVICE"
+    if [[ -z "$d" ]]; then
+        _need_program findmnt "it finds the partition the ESP is on; or name it with --esp-device"
+        d=$(mount_source_of "$1") || d=""
+        [[ -n "$d" ]] || die "can't tell which partition the ESP $(terminal_safe "$1") is on; name it with --esp-device"
+    fi
+    printf '%s' "$d"
+}
+
+# _esp_dir_for_label LABEL: the newest backup directory whose SNAPSHOT-INFO
+# carries LABEL; prints nothing when there is none.
+_esp_dir_for_label() {
+    local label="$1" f d best=""
+    [[ -n "$label" ]] || return 0
+    _backup_dirs
+    for f in "$BK_ROOT"/lamboot-backup-*/SNAPSHOT-INFO.json; do
+        [[ -f "$f" ]] || continue
+        d="${f%/SNAPSHOT-INFO.json}"
+        [[ "$(_snapshot_field "$f" label)" == "$label" ]] || continue
+        [[ -z "$best" || "$d" > "$best" ]] && best="$d"
+    done
+    printf '%s' "$best"
+}
+
+# _resolve_esp_backup ARG: find the backup directory that holds the ESP snapshot
+# ARG names (a directory, a run id, or the label its NVRAM snapshot or its
+# directory carries). Sets ESPSRC_DIR (the esp/ subdirectory) and ESPSRC_NVRAM.
+_resolve_esp_backup() {
+    local arg="$1" d="" label
+    ESPSRC_DIR="" ESPSRC_NVRAM=""
+    if ! backup_arg_is_path "$arg" && ! [[ "$arg" =~ ^$RUN_ID_RE$ ]]; then
+        d=$(_esp_dir_for_label "$arg")
+    fi
+    if [[ -z "$d" ]]; then
+        _resolve_backup "$arg"
+        if [[ "$RES_KIND" == dir ]]; then d="$RES_PATH"
+        else
+            label=$(_snapshot_field "$RES_PATH" label)
+            d=$(_esp_dir_for_label "$label")
+            [[ -n "$d" ]] || die "no ESP snapshot belongs to $(terminal_safe "$arg"); it was saved without --include-esp"
+        fi
+    fi
+    [[ -f "$d/esp/esp-manifest.tsv" ]] || die "$(terminal_safe "$d") holds no ESP snapshot (save one with --include-esp)"
+    ESPSRC_DIR="$d/esp"
+    [[ -f "$d/nvram-snapshot.json" ]] && ESPSRC_NVRAM="$d/nvram-snapshot.json"
     return 0
 }
 
-# Extract the hex 'data' field for a variable by name+guid, or empty if absent.
-_offline_var_hex() {
-    local name="$1" guid="$2"
-    _offline_load_vars || return 1
-    # virt-fw-vars JSON has one object per var; pull the data field for the
-    # matching {name, guid} pair. We parse with awk since jq may not be present.
-    # Each var block looks like (pretty-printed):
-    #   {"name":"BootOrder","guid":"8be4df61-...","attr":7,"data":"0100"}
-    printf '%s' "$OFFLINE_VARS_JSON" \
-      | tr '{}' '\n\n' \
-      | awk -v n="$name" -v g="$guid" '
-          /"name"[[:space:]]*:[[:space:]]*"[^"]+"/ {
-              match($0, /"name"[[:space:]]*:[[:space:]]*"([^"]+)"/, m); vname=m[1]
-          }
-          /"guid"[[:space:]]*:[[:space:]]*"[^"]+"/ {
-              match($0, /"guid"[[:space:]]*:[[:space:]]*"([^"]+)"/, m); vguid=m[1]
-          }
-          /"data"[[:space:]]*:[[:space:]]*"[0-9a-fA-F]*"/ {
-              match($0, /"data"[[:space:]]*:[[:space:]]*"([0-9a-fA-F]*)"/, m); vdata=m[1]
-              if (vname==n && tolower(vguid)==tolower(g)) { print vdata; exit }
-          }
-        '
-}
-
-# Boot#### vars are little-endian UTF-16 descriptions prefixed with
-# a 4-byte attributes + 2-byte filepath-list-length header. Extracting the
-# UTF-16 label is nontrivial; for the snapshot we record them verbatim
-# (hex) + a best-effort ASCII label from the UTF-16 portion.
-_offline_decode_boot_entry() {
-    local hex="$1"
-    [[ -z "$hex" ]] && return 0
-    # Skip first 12 bytes (attributes[4] + filepath_list_length[2] + description starts at offset 6)
-    # Actually: EFI_LOAD_OPTION layout = UINT32 Attributes, UINT16 FilePathListLength, CHAR16 Description[], EFI_DEVICE_PATH_PROTOCOL FilePathList[], UINT8 OptionalData[]
-    # Description is UTF-16LE starting at byte offset 6, null-terminated.
-    local ascii=""
-    local i=12   # hex index = byte 6 * 2
-    local total=${#hex}
-    while (( i + 3 < total )); do
-        local lo="${hex:$i:2}" hi="${hex:$((i+2)):2}"
-        [[ "$lo" == "00" ]] && [[ "$hi" == "00" ]] && break
-        # Only accept printable ASCII (hi byte 0x00, lo byte 0x20-0x7e)
-        if [[ "$hi" == "00" ]]; then
-            local b=$((16#$lo))
-            if (( b >= 32 && b <= 126 )); then
-                ascii+=$(printf '\x'"$lo")
-            else
-                ascii+="?"
-            fi
-        else
-            ascii+="?"
-        fi
-        i=$((i + 4))
-    done
-    printf '%s' "$ascii"
-}
-
-_offline_read_boot_order_hex() {
-    _offline_var_hex "BootOrder" "8be4df61-93ca-11d2-aa0d-00e098032b8c"
-}
-
-_offline_read_boot_current_hex() {
-    _offline_var_hex "BootCurrent" "8be4df61-93ca-11d2-aa0d-00e098032b8c"
-}
-
-_offline_read_boot_next_hex() {
-    _offline_var_hex "BootNext" "8be4df61-93ca-11d2-aa0d-00e098032b8c"
-}
-
-_offline_read_timeout_hex() {
-    _offline_var_hex "Timeout" "8be4df61-93ca-11d2-aa0d-00e098032b8c"
-}
-
-# Convert little-endian hex UINT16 list to comma-separated 4-digit uppercase hex
-# ("0001,0003,0005") — matches efibootmgr BootOrder format.
-_offline_hex_u16_list_to_bootnums() {
-    local hex="$1" out=""
-    [[ -z "$hex" ]] && return 0
-    local total=${#hex}
-    local i=0
-    while (( i + 3 < total )); do
-        local lo="${hex:$i:2}" hi="${hex:$((i+2)):2}"
-        local bootnum="${hi^^}${lo^^}"
-        out="${out:+$out,}$bootnum"
-        i=$((i + 4))
-    done
-    printf '%s' "$out"
-}
-
-_offline_hex_u16_to_dec() {
-    local hex="$1"
-    [[ -z "$hex" ]] && return 0
-    [[ ${#hex} -ge 4 ]] || return 0
-    local lo="${hex:0:2}" hi="${hex:2:2}"
-    printf '%d' $((16#$hi * 256 + 16#$lo))
-}
-
-_offline_hex_u16_to_bootnum() {
-    local hex="$1"
-    [[ ${#hex} -ge 4 ]] || return 0
-    local lo="${hex:0:2}" hi="${hex:2:2}"
-    printf '%s%s' "${hi^^}" "${lo^^}"
-}
-
-# Synthesize efibootmgr -v output format from the offline vars JSON so the rest
-# of do_save()'s parsing loop can be source-agnostic. Emits:
-#   BootCurrent: <hex4>
-#   BootOrder: <comma-separated hex4>
-#   Timeout: <n> seconds
-#   Boot<hex4>* <label>
-#   ... one line per Boot#### variable found in the vars file.
-_offline_synthesize_efibootmgr_output() {
-    _offline_load_vars || return 1
-
-    local bc_hex bn_hex bo_hex to_hex
-    bc_hex=$(_offline_read_boot_current_hex)
-    bn_hex=$(_offline_read_boot_next_hex)
-    bo_hex=$(_offline_read_boot_order_hex)
-    to_hex=$(_offline_read_timeout_hex)
-
-    local bc bn bo to
-    bc=$(_offline_hex_u16_to_bootnum "$bc_hex")
-    bn=$(_offline_hex_u16_to_bootnum "$bn_hex")
-    bo=$(_offline_hex_u16_list_to_bootnums "$bo_hex")
-    to=$(_offline_hex_u16_to_dec "$to_hex")
-
-    [[ -n "$bc" ]] && printf 'BootCurrent: %s\n' "$bc"
-    [[ -n "$bn" ]] && printf 'BootNext: %s\n' "$bn"
-    [[ -n "$to" ]] && printf 'Timeout: %s seconds\n' "$to"
-    [[ -n "$bo" ]] && printf 'BootOrder: %s\n' "$bo"
-
-    # Enumerate Boot#### entries. Same efi global GUID.
-    # We stream the vars JSON once and emit one Boot#### line per match.
-    printf '%s' "$OFFLINE_VARS_JSON" \
-      | tr '{}' '\n\n' \
-      | awk '
-          /"name"[[:space:]]*:[[:space:]]*"Boot[0-9A-Fa-f]{4}"/ {
-              match($0, /"name"[[:space:]]*:[[:space:]]*"(Boot[0-9A-Fa-f]{4})"/, m); vname=m[1]
-          }
-          /"data"[[:space:]]*:[[:space:]]*"[0-9a-fA-F]*"/ {
-              match($0, /"data"[[:space:]]*:[[:space:]]*"([0-9a-fA-F]*)"/, m); vdata=m[1]
-              if (vname != "" && vdata != "") {
-                  print vname "\t" vdata
-                  vname=""
-              }
-          }
-        ' | while IFS=$'\t' read -r name hex; do
-            local bootnum="${name#Boot}"
-            local label active_marker="*"
-            # Attributes bytes 0-3 little-endian; LOAD_OPTION_ACTIVE = 1
-            if [[ ${#hex} -ge 8 ]]; then
-                local attr_byte="${hex:0:2}"
-                [[ $((16#$attr_byte & 1)) -eq 0 ]] && active_marker=""
-            fi
-            label=$(_offline_decode_boot_entry "$hex")
-            printf 'Boot%s%s %s\tHD(offline)\n' "$bootnum" "$active_marker" "${label:-<offline>}"
-        done
-}
-
-read_secure_boot_flag() {
-    if [[ -n "$OPT_VARS_FILE" ]]; then
-        local hex
-        hex=$(_offline_var_hex "SecureBoot" "8be4df61-93ca-11d2-aa0d-00e098032b8c")
-        [[ "$hex" == "01" ]] && printf 'true' || printf 'false'
-        return 0
-    fi
-    local sb_var="/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
-    if [[ -r "$sb_var" ]]; then
-        local val
-        val=$(od -An -t u1 -j4 -N1 "$sb_var" 2>/dev/null | tr -d ' ' || printf '0')
-        [[ "$val" == "1" ]] && printf 'true' || printf 'false'
-    else
-        printf 'false'
-    fi
-}
-
-read_setup_mode() {
-    if [[ -n "$OPT_VARS_FILE" ]]; then
-        local hex
-        hex=$(_offline_var_hex "SetupMode" "8be4df61-93ca-11d2-aa0d-00e098032b8c")
-        [[ "$hex" == "01" ]] && printf 'true' || printf 'false'
-        return 0
-    fi
-    local sm_var="/sys/firmware/efi/efivars/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c"
-    if [[ -r "$sm_var" ]]; then
-        local val
-        val=$(od -An -t u1 -j4 -N1 "$sm_var" 2>/dev/null | tr -d ' ' || printf '0')
-        [[ "$val" == "1" ]] && printf 'true' || printf 'false'
-    else
-        printf 'false'
-    fi
-}
-
-read_lamboot_nvram_state() {
-    if [[ -n "$OPT_VARS_FILE" ]]; then
-        local state_hex counter_hex
-        state_hex=$(_offline_var_hex "LamBootState" "4c414d42-4f4f-5400-0000-000000000001")
-        counter_hex=$(_offline_var_hex "LamBootCrashCount" "4c414d42-4f4f-5400-0000-000000000001")
-        if [[ -z "$state_hex" ]]; then
-            printf 'null'
-            return 0
-        fi
-        local state=$((16#${state_hex:0:2}))
-        local counter=0
-        [[ -n "$counter_hex" ]] && counter=$((16#${counter_hex:0:2}))
-        local state_name
-        case "$state" in
-            0) state_name="Fresh" ;;
-            1) state_name="Booting" ;;
-            2) state_name="BootedOK" ;;
-            3) state_name="CrashLoop" ;;
-            *) state_name="Unknown" ;;
-        esac
-        printf '{"state":"%s","state_code":%d,"crash_counter":%d}' \
-            "$state_name" "$state" "$counter"
-        return 0
-    fi
-
-    local state_var="/sys/firmware/efi/efivars/LamBootState-4c414d42-4f4f-5400-0000-000000000001"
-    if [[ ! -r "$state_var" ]]; then
-        printf 'null'
-        return 0
-    fi
-
-    local state counter state_name
-    state=$(od -An -t u1 -j4 -N1 "$state_var" 2>/dev/null | tr -d ' ' || printf '0')
-    local counter_var="/sys/firmware/efi/efivars/LamBootCrashCount-4c414d42-4f4f-5400-0000-000000000001"
-    counter=0
-    [[ -r "$counter_var" ]] && counter=$(od -An -t u1 -j4 -N1 "$counter_var" 2>/dev/null | tr -d ' ' || printf '0')
-
-    case "$state" in
-        0) state_name="Fresh" ;;
-        1) state_name="Booting" ;;
-        2) state_name="BootedOK" ;;
-        3) state_name="CrashLoop" ;;
-        *) state_name="Unknown" ;;
+# _esp_fail DIR RC MESSAGE: drop a half-made backup directory and stop with the
+# exit code that matches the library's return code.
+_esp_fail() {
+    local dir="$1" rc="$2" msg="$3"
+    if [[ -n "$dir" ]] && backup_dir_validate "$dir"; then rm -rf --one-file-system -- "$dir"; fi
+    LAMBOOT_JSON_BACKUP_DIR=""; LAMBOOT_BACKUP_REF=""
+    case "$rc" in
+        7) die_prerequisite "$msg" ;;
+        4) die_unsafe "$msg" ;;
+        *) die "$msg" ;;
     esac
-
-    printf '{"state":"%s","state_code":%d,"crash_counter":%d}' \
-        "$state_name" "$state" "$counter"
 }
 
-# ── Subcommand: save ─────────────────────────────────────────────────────
+# _save_esp_snapshot LABEL NVRAM_DOC: make the backup directory. Sets
+# ESP_SAVED_FILES and ESP_SAVED_BYTES.
+ESP_SAVED_FILES=0 ESP_SAVED_BYTES=0
+_save_esp_snapshot() {
+    local label="$1" doc="$2" esp dev dir rc=0 enc image=false nv=false lbl="null" existing
+    esp=$(_esp_path)
+    _esp_load_lib
+    if [[ -n "$label" ]]; then
+        existing=$(_esp_dir_for_label "$label")
+        [[ -z "$existing" ]] || die_unsafe "an ESP backup labeled $(terminal_safe "$label") already exists ($(terminal_safe "$existing")); choose another label or delete it first"
+        lbl="\"$(json_escape "$label")\""
+    fi
+    if (( LAMBOOT_DRY_RUN )); then
+        info "DRY-RUN: would save the files of $(terminal_safe "$esp") in a new backup directory under $(terminal_safe "$BK_ROOT")${OPT_ENCRYPT_TO:+ (encrypted)}${OPT_INCLUDE_DISK:+ and the raw partition image}"
+        return 0
+    fi
+    dir=$(backup_dir_new backup)
+    backup_adopt "$dir" || die_unsafe "the backup directory $(terminal_safe "$dir") can't be used, so nothing was saved"
+    esp_snapshot_save "$esp" "$dir/esp" ${OPT_ENCRYPT_TO:+--encrypt-to "$OPT_ENCRYPT_TO"} || rc=$?
+    (( rc == 0 )) || _esp_fail "$dir" "$rc" "the ESP snapshot of $(terminal_safe "$esp") could not be made (see above); nothing was kept"
+    ESP_SAVED_FILES="$ESP_SNAPSHOT_FILES"; ESP_SAVED_BYTES="$ESP_SNAPSHOT_BYTES"
+    if (( OPT_INCLUDE_DISK )); then
+        dev=$(_esp_device "$esp")
+        if mountpoint -q "$esp" 2>/dev/null && findmnt -n -o OPTIONS --target "$esp" 2>/dev/null | grep -qE '(^|,)rw(,|$)'; then
+            warn "the ESP is mounted read-write, so the raw image may differ between its first and last block; unmount it or remount it read-only for a certain image"
+        fi
+        esp_snapshot_image_save "$dev" "$dir/esp" || { rc=$?; _esp_fail "$dir" "$rc" "the raw image of $(terminal_safe "$dev") could not be saved; nothing was kept"; }
+        image=true
+    fi
+    if [[ -n "$doc" ]]; then
+        ( umask 077; printf '%s\n' "$doc" > "$dir/nvram-snapshot.json" ) || _esp_fail "$dir" 1 "can't write the NVRAM snapshot into $(terminal_safe "$dir")"
+        nv=true
+    fi
+    enc=$(_snapshot_field "$dir/esp/esp-snapshot.json" encrypted)
+    ( umask 077; printf '{"kind":"esp","label":%s,"created":"%s","esp_mount":"%s","nvram":%s,"image":%s,"encrypted":"%s","files":%d,"bytes":%d}\n' \
+        "$lbl" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(json_escape "$esp")" "$nv" "$image" "${enc:-none}" "$ESP_SAVED_FILES" "$ESP_SAVED_BYTES" > "$dir/SNAPSHOT-INFO.json" ) \
+        || _esp_fail "$dir" 1 "can't write SNAPSHOT-INFO.json"
+    # shellcheck disable=SC2094  # SHA256SUMS is excluded from the list it is written from
+    ( cd "$dir" && find . -type f ! -name SHA256SUMS ! -name SUCCESS.flag ! -name MANIFEST.json -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS ) \
+        || _esp_fail "$dir" 1 "can't write SHA256SUMS"
+    backup_success "$dir"
+    backup_dir_verify "$dir" || _esp_fail "$dir" 1 "the finished backup directory does not verify"
+    record_action "backup.esp.snapshot" "$esp" "ok" false "$(json_object files:="$ESP_SAVED_FILES" bytes:="$ESP_SAVED_BYTES" dir="$dir")" "$dir"
+    local note="Verified by reading the archive back against the manifest."
+    [[ -z "$OPT_ENCRYPT_TO" ]] || note+=" The archive is encrypted."
+    [[ "$image" == true ]] && note+=" The raw partition image is saved too."
+    emit_finding "backup.save.esp_complete" "backup" "info" "pass" \
+        "Saved $ESP_SAVED_FILES ESP files ($ESP_SAVED_BYTES bytes) in $dir" "$note" \
+        "$(json_object dir="$dir" files:="$ESP_SAVED_FILES" bytes:="$ESP_SAVED_BYTES" encrypted="${enc:-none}")" '{}'
+}
+
+# _restore_esp_plan ESP: print and record what restoring the ESP would do; a
+# refusal from the library ends the run before anything is written.
+ESP_PLAN_CHANGES=0
+_restore_esp_plan() {
+    local esp="$1" rc=0
+    _esp_load_lib
+    if (( OPT_INCLUDE_DISK )); then
+        esp_snapshot_image_verify "$ESPSRC_DIR" || die_unsafe "the raw image in $(terminal_safe "$ESPSRC_DIR") doesn't verify; nothing was changed"
+        ESP_PLAN_CHANGES=1
+        printf '  ESP:             the raw image would be written to %s (the whole partition)\n' "$(terminal_safe "${OPT_ESP_DEVICE:-?}")" >&2
+        return 0
+    fi
+    ESP_SNAPSHOT_IDENTITY="$OPT_IDENTITY" esp_snapshot_restore "$ESPSRC_DIR" "$esp" --dry-run || rc=$?
+    (( rc == 0 )) || _esp_fail "" "$rc" "the ESP can't be restored from $(terminal_safe "$ESPSRC_DIR") (see above); nothing was changed"
+    ESP_PLAN_CHANGES=${#ESP_SNAPSHOT_RESTORED[@]}
+    printf '  ESP:             %d file(s) would be written, %d already match, %d on the ESP not in the snapshot (%s)\n' \
+        "${#ESP_SNAPSHOT_RESTORED[@]}" "$ESP_SNAPSHOT_UNCHANGED" "${#ESP_SNAPSHOT_EXTRA[@]}" "$( (( OPT_PRUNE )) && printf 'removed' || printf 'kept')" >&2
+    local f
+    for f in "${ESP_SNAPSHOT_RESTORED[@]}"; do printf '    write  %s\n' "$(terminal_safe "$f")" >&2; done
+    for f in "${ESP_SNAPSHOT_EXTRA[@]}"; do printf '    extra  %s\n' "$(terminal_safe "$f")" >&2; done
+}
+
+# _restore_esp_apply ESP: save the ESP as it is now, then restore. The pre-image
+# is saved first, and a failure to save it ends the run before the first write.
+_restore_esp_apply() {
+    local esp="$1" rc=0 pre fargs=() pargs=()
+    (( LAMBOOT_FORCE )) && fargs+=(--force)
+    (( OPT_PRUNE )) && pargs+=(--prune)
+    if (( OPT_INCLUDE_DISK )); then
+        esp_snapshot_image_restore "$ESPSRC_DIR" "$OPT_ESP_DEVICE" ${fargs[@]+"${fargs[@]}"} || rc=$?
+        (( rc == 0 )) || _esp_fail "" "$rc" "the raw image could not be restored onto $(terminal_safe "$OPT_ESP_DEVICE") (see above)"
+        emit_finding "backup.restore.esp_image" "backup" "info" "pass" "Restored the raw ESP image onto $OPT_ESP_DEVICE" "Read back and compared." '{}' '{}'
+        return 0
+    fi
+    pre="$LAMBOOT_BACKUP_REF/esp-pre-restore"
+    esp_snapshot_save "$esp" "$pre" || { rc=$?; _esp_fail "" "$rc" "the ESP as it is now could not be saved first, so nothing was changed"; }
+    ESP_SNAPSHOT_IDENTITY="$OPT_IDENTITY" esp_snapshot_restore "$ESPSRC_DIR" "$esp" ${pargs[@]+"${pargs[@]}"} || rc=$?
+    if (( rc != 0 )); then
+        emit_finding "backup.restore.esp_failed" "backup" "error" "fail" "The ESP restore failed (code $rc)" \
+            "Written before it stopped: ${ESP_SNAPSHOT_RESTORED[*]:-nothing}. The ESP as it was is saved in $pre." '{}' '{}'
+        lamboot_finish_report "$EXIT_ERROR"
+    fi
+    emit_finding "backup.restore.esp_complete" "backup" "info" "pass" \
+        "Restored the ESP: ${#ESP_SNAPSHOT_RESTORED[@]} file(s) written, $ESP_SNAPSHOT_UNCHANGED already matched" \
+        "Read back against the manifest. Not in the snapshot: ${#ESP_SNAPSHOT_EXTRA[@]} file(s) $( (( OPT_PRUNE )) && printf 'removed' || printf 'left alone'). The ESP as it was: $pre." \
+        "$(json_object written:="${#ESP_SNAPSHOT_RESTORED[@]}" unchanged:="$ESP_SNAPSHOT_UNCHANGED" extra:="${#ESP_SNAPSHOT_EXTRA[@]}")" '{}'
+    record_action "backup.esp.restore" "$esp" "ok" true "$(json_object written:="${#ESP_SNAPSHOT_RESTORED[@]}")" "$LAMBOOT_BACKUP_REF"
+}
+
+# _confirm_restore QUESTION TOKEN [FORCE_ANSWERS]: the confirmation of a
+# restore. Released 0.9.2 let --force skip it, and that stays a supported form
+# beside --yes with no deprecation. confirm_explicit ignores --force on purpose,
+# so restore maps it here. The raw image restore passes FORCE_ANSWERS=0: there
+# --force already means "write over a partition whose PARTUUID differs", and one
+# flag shouldn't do both. delete never calls this: its --force lifts a
+# protection and is not an answer.
+_confirm_restore() {
+    local question="$1" token="$2" force_answers="${3:-1}"
+    if (( LAMBOOT_FORCE && force_answers && ! LAMBOOT_DRY_RUN && ! LAMBOOT_YES_EXPLICIT )); then
+        printf 'confirmed: %s (confirmation given by --force)\n' "$(terminal_safe "$question")" >&2
+        return 0
+    fi
+    confirm_explicit "$question" "$token"
+}
+
+# _restore_esp_only: restore only the ESP files.
+_restore_esp_only() {
+    local arg="$OPT_ID" esp="" crc=0
+    require_root
+    [[ -n "$arg" ]] || die_usage "restore needs a snapshot id or label"
+    _resolve_esp_backup "$arg"
+    if (( OPT_INCLUDE_DISK )); then
+        [[ -n "$OPT_ESP_DEVICE" ]] || die_usage "--include-disk needs --esp-device, the partition to overwrite"
+    else
+        esp=$(_esp_path)
+    fi
+    printf '\nRestore plan (ESP only):\n  Backup:          %s\n' "$(terminal_safe "$ESPSRC_DIR")" >&2
+    _restore_esp_plan "$esp"
+    if (( LAMBOOT_DRY_RUN )); then
+        emit_finding "backup.restore.dry_run" "backup" "info" "pass" "Dry run: nothing was changed" \
+            "A real run would save the ESP as it is now, then restore it from $ESPSRC_DIR." '{}' '{}'
+        lamboot_finish_report "$EXIT_OK"
+    fi
+    acquire_run_lock
+    local token=restore
+    (( OPT_INCLUDE_DISK )) && token=overwrite
+    _confirm_restore "RESTORE the ESP from $ESPSRC_DIR$( (( OPT_INCLUDE_DISK )) && printf ' by overwriting the whole partition %s' "$OPT_ESP_DEVICE")" "$token" "$(( ! OPT_INCLUDE_DISK ))" || crc=$?
+    if (( crc != 0 )); then
+        emit_finding "backup.restore.declined" "backup" "info" "skip" "Restore declined" "Nothing was changed." '{}' '{}'
+        lamboot_finish_report "$EXIT_ABORT"
+    fi
+    _backup_dirs
+    backup_before_mutation backup
+    _restore_esp_apply "$esp"
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# ── save ─────────────────────────────────────────────────────────────────
 
 do_save() {
-    local using_offline=0
-    [[ -n "$OPT_VARS_FILE" ]] && using_offline=1
-
-    if [[ ! -d /sys/firmware/efi ]] && [[ $using_offline -eq 0 ]]; then
-        emit_finding "backup.save.not_uefi" "backup" "critical" "fail" \
-            "System not in UEFI mode" \
-            "Cannot read NVRAM on a BIOS-booted system. Pass --vars-file OVMF_VARS.fd for an offline snapshot." "{}" \
-            "$(_remediation_json "backup.save.not_uefi" \
-                "Use offline mode or convert system to UEFI first" \
-                "lamboot-backup save snap.json --vars-file /path/OVMF_VARS.fd")"
-        emit_json "$EXIT_NOT_APPLICABLE"
-        exit "$EXIT_NOT_APPLICABLE"
+    local arg="$OPT_ID" target="" label="" rc=0 sb setup lamboot source=online doc entries
+    [[ -n "$OPT_OUTPUT" && -n "$arg" ]] && die_usage "give LABEL or PATH, or --output, not both"
+    _esp_check_flags
+    if [[ -n "${LAMBOOT_OFFLINE_DISK:-}" ]]; then
+        (( OPT_ESP_ONLY )) || die_usage "--offline DISK saves that disk's ESP; use it with --esp-only (a VM's NVRAM is --vars-file)"
+        require_root
+        _attach_offline_esp ro
     fi
-
-    if [[ $using_offline -eq 0 ]]; then
-        require_tool efibootmgr "install efibootmgr via your package manager"
-    else
-        # Preload offline vars so later _offline_var_hex calls don't repeat work.
-        _offline_load_vars
+    if (( OPT_ESP_ONLY )); then
+        if [[ -n "$OPT_OUTPUT" ]] || backup_arg_is_path "$arg"; then
+            die_usage "--esp-only takes a label, not a file: the ESP is saved in a backup directory"
+        fi
+        require_root
+        _backup_dirs
+        [[ -z "$arg" ]] || backup_label_path "$arg" >/dev/null || die_usage "'$(terminal_safe "$arg")' is not a valid label"
+        _save_esp_snapshot "$arg" ""
+        if (( LAMBOOT_DRY_RUN )); then
+            emit_finding "backup.save.dry_run" "backup" "info" "pass" "Dry run: nothing was saved" "Would save the ESP files of ${OPT_ESP_PATH:-the mounted ESP}." '{}' '{}'
+        fi
+        lamboot_finish_report "$EXIT_OK"
     fi
-
-    local outfile="${OPT_FILE}"
-    if [[ -z "$outfile" ]]; then
+    (( OPT_INCLUDE_ESP )) && { require_root; _backup_dirs; }
+    if [[ -n "$OPT_OUTPUT" ]]; then
+        target="$OPT_OUTPUT"
+    elif [[ -z "$arg" ]]; then
         [[ -n "$LAMBOOT_RUN_ID" ]] || generate_run_id
-        outfile="/var/backups/lamboot-backup-${LAMBOOT_RUN_ID}.json"
-    fi
-
-    # Dry-run reports the planned action without enforcing overwrite rules —
-    # the file-exists check runs only when we'd actually mutate the target.
-    if [[ -f "$outfile" ]] && [[ $LAMBOOT_FORCE -eq 0 ]] && [[ $LAMBOOT_DRY_RUN -eq 0 ]]; then
-        die "file exists: $outfile (use --force to overwrite)"
-    fi
-
-    info "Snapshotting NVRAM to $outfile$([[ $using_offline -eq 1 ]] && printf ' (offline: %s)' "$OPT_VARS_FILE")"
-
-    # Read NVRAM either from efibootmgr (online) or via virt-fw-vars JSON (offline).
-    # Both paths populate the same set of locals so the rest of the function is
-    # source-agnostic. The offline branch reconstructs efibootmgr's -v output
-    # format so the existing Boot#### parsing loop below works unchanged.
-    local efi_output
-    if [[ $using_offline -eq 1 ]]; then
-        efi_output=$(_offline_synthesize_efibootmgr_output) \
-            || die "failed to synthesize efibootmgr output from $OPT_VARS_FILE"
+        label="$LAMBOOT_RUN_ID"
+    elif backup_arg_is_path "$arg"; then
+        target="$arg"
     else
-        efi_output=$(efibootmgr -v 2>/dev/null || true)
+        label="$arg"
     fi
 
-    local boot_order boot_current boot_next timeout
-    boot_order=$(printf '%s' "$efi_output" | grep '^BootOrder:' | cut -d: -f2 | tr -d ' ' || true)
-    boot_current=$(printf '%s' "$efi_output" | grep '^BootCurrent:' | cut -d: -f2 | tr -d ' ' || true)
-    boot_next=$(printf '%s' "$efi_output" | grep '^BootNext:' | cut -d: -f2 | tr -d ' ' || true)
-    timeout=$(printf '%s' "$efi_output" | grep '^Timeout:' | sed 's/Timeout: //;s/ seconds//' | tr -d ' ' || true)
-    [[ -z "$timeout" ]] && timeout="0"
-    [[ "$timeout" =~ ^[0-9]+$ ]] || timeout="0"
-
-    local sb_flag setup_mode lamboot_nv
-    sb_flag=$(read_secure_boot_flag)
-    setup_mode=$(read_setup_mode)
-    lamboot_nv=$(read_lamboot_nvram_state)
-
-    # Build entries JSON array
-    local entries_json="[]"
-    local first=1
-    local entry_count=0
-    entries_json=""
-    while IFS= read -r line; do
-        [[ -z "$line" ]] && continue
-        local bootnum label active devpath
-        bootnum=$(printf '%s' "$line" | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p')
-        [[ -z "$bootnum" ]] && continue
-
-        if printf '%s' "$line" | grep -qE "^Boot${bootnum}\*"; then
-            active="true"
+    if [[ -n "$label" ]]; then
+        require_root
+        _backup_dirs
+        backup_label_path "$label" >/dev/null \
+            || die_usage "'$(terminal_safe "$label")' is not a valid label (letters, digits, '.', '_' and '-', up to 100, starting with a letter or digit)"
+        if (( LAMBOOT_FORCE )); then
+            target=$(backup_label_path "$label")
         else
-            active="false"
+            target=$(backup_label_path_new "$label" 2>/dev/null) || rc=$?
+            if (( rc == EXIT_UNSAFE )); then
+                die_unsafe "a backup labeled $(terminal_safe "$label") already exists in $(terminal_safe "$BK_STORE"); choose another label, use --force to replace it, or delete it first"
+            fi
+            [[ -n "$target" ]] || die "can't make a path for the label $(terminal_safe "$label")"
         fi
-
-        label=$(printf '%s' "$line" | sed "s/^Boot${bootnum}[* ]*//" | sed 's/\t.*//')
-        devpath=$(printf '%s' "$line" | grep -oP '\t\K.*$' || printf '')
-
-        local esc_label esc_devpath esc_bootnum
-        esc_label=$(json_escape "$label")
-        esc_devpath=$(json_escape "$devpath")
-        esc_bootnum=$(json_escape "$bootnum")
-
-        local entry="{\"bootnum\":\"${esc_bootnum}\",\"label\":\"${esc_label}\",\"active\":${active},\"devpath\":\"${esc_devpath}\"}"
-        if [[ $first -eq 1 ]]; then
-            entries_json="$entry"
-            first=0
-        else
-            entries_json="${entries_json},${entry}"
-        fi
-        entry_count=$((entry_count + 1))
-    done < <(printf '%s' "$efi_output" | grep '^Boot[0-9A-Fa-f]' || true)
-
-    local boot_next_field='null'
-    [[ -n "$boot_next" ]] && boot_next_field="\"$(json_escape "$boot_next")\""
-
-    [[ -n "$LAMBOOT_RUN_ID" ]] || generate_run_id
-
-    local source_label="online"
-    local vars_file_field='null'
-    if [[ $using_offline -eq 1 ]]; then
-        source_label="offline"
-        vars_file_field="\"$(json_escape "$OPT_VARS_FILE")\""
+    elif [[ -e "$target" || -L "$target" ]] && (( ! LAMBOOT_FORCE )); then
+        die_unsafe "file exists: $(terminal_safe "$target") (use --force to overwrite)"
     fi
 
-    # Compose the full snapshot JSON
-    local snapshot
-    snapshot=$(cat <<EOF
-{"schema_version":"${LAMBOOT_TOOLKIT_SCHEMA_VERSION}","tool":"lamboot-backup","version":"${LAMBOOT_TOOL_VERSION}","toolkit_version":"${LAMBOOT_TOOLKIT_VERSION}","timestamp":"$(date -u +%Y-%m-%dT%H:%M:%SZ)","host":"$(hostname)","run_id":"${LAMBOOT_RUN_ID}","source":"${source_label}","vars_file":${vars_file_field},"nvram":{"boot_order":"$(json_escape "${boot_order:-}")","boot_current":"$(json_escape "${boot_current:-}")","boot_next":${boot_next_field},"timeout_seconds":${timeout},"secure_boot_enabled":${sb_flag},"setup_mode":${setup_mode}},"entries":[${entries_json}],"lamboot_nvram":${lamboot_nv}}
-EOF
-)
-
-    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
-        printf 'DRY-RUN: would write snapshot to %s (%d entries)\n' "$outfile" "$entry_count" >&2
-        printf '%s\n' "$snapshot"
+    if [[ -n "$OPT_VARS_FILE" ]]; then
+        source=offline
+        _nvram_read_offline
+        sb=$(_offline_flag SecureBoot); setup=$(_offline_flag SetupMode); lamboot=$(_offline_lamboot_json)
     else
-        mkdir -p "$(dirname "$outfile")" || die "cannot create $(dirname "$outfile")"
-        printf '%s\n' "$snapshot" > "$outfile" || die "failed to write $outfile"
-        chmod 0600 "$outfile"
+        _efi_booted || die_not_applicable "the system isn't booted in UEFI mode, so there is no NVRAM to read (pass --vars-file OVMF_VARS.fd for a VM's variable store)"
+        _need_program efibootmgr "it reads and writes the boot entries"
+        _nvram_read_online
+        sb=$(_efi_flag SecureBoot); setup=$(_efi_flag SetupMode); lamboot=$(_lamboot_nvram_json)
     fi
+    doc=$(_snapshot_build "$label" "$sb" "$setup" "$lamboot" "$source" "$OPT_VARS_FILE")
+    (( OPT_INCLUDE_ESP )) && _save_esp_snapshot "$label" "$doc"
+    entries=$(grep -c . <<< "$NV_ENTRIES" || true)
+    entries=$(as_int "$entries")
+    [[ -n "$NV_ENTRIES" ]] || entries=0
 
-    record_action "backup.snapshot.write" "$outfile" "ok" "false" \
-        "{\"entries\":${entry_count},\"boot_order\":\"$(json_escape "${boot_order:-}")\"}" \
-        "null"
-
+    if (( LAMBOOT_DRY_RUN )); then
+        info "DRY-RUN: would write the snapshot to $(terminal_safe "$target") ($entries entries)"
+        (( LAMBOOT_JSON )) || printf '%s\n' "$doc"
+        record_action "backup.snapshot.write" "$target" "ok" false "$(json_object entries:="$entries" boot_order="$NV_ORDER")" null
+        emit_finding "backup.save.dry_run" "backup" "info" "pass" \
+            "Dry run: would save $entries boot entries to $target" "Nothing was written." \
+            "$(json_object path="$target" entries:="$entries" boot_order="$NV_ORDER")" '{}'
+        lamboot_finish_report "$EXIT_OK"
+    fi
+    _snapshot_write_file "$target" "$doc"
+    record_action "backup.snapshot.write" "$target" "ok" false "$(json_object entries:="$entries" boot_order="$NV_ORDER")" null
     emit_finding "backup.save.complete" "backup" "info" "pass" \
-        "Saved $entry_count boot entries to $outfile" \
-        "Secure Boot: ${sb_flag}. Boot order: ${boot_order:-none}." \
-        "{\"path\":\"$(json_escape "$outfile")\",\"entries\":${entry_count},\"boot_order\":\"$(json_escape "${boot_order:-}")\",\"secure_boot\":${sb_flag}}" \
-        '{}'
-
-    success "Saved NVRAM snapshot → $outfile"
-    success "$entry_count boot entries, boot order: ${boot_order:-(none)}"
-
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+        "Saved $entries boot entries to $target" \
+        "Boot order: ${NV_ORDER:-none}. Secure Boot: $sb. Restore it with: lamboot-backup restore ${label:-$target}" \
+        "$(json_object path="$target" id="${label:-$target}" entries:="$entries" boot_order="$NV_ORDER" secure_boot:="$sb")" '{}'
+    lamboot_finish_report "$EXIT_OK"
 }
 
-# ── Subcommand: show ─────────────────────────────────────────────────────
+# ── restore ──────────────────────────────────────────────────────────────
 
-_parse_snapshot_field() {
-    # Extract a top-level string field from a snapshot file using grep/sed.
-    # Field order in the JSON matters; use a regex that's tolerant.
-    local file="$1" field="$2"
-    grep -oE "\"${field}\":\"[^\"]*\"" "$file" 2>/dev/null | head -1 | cut -d'"' -f4
+# _resolve_partition PARTUUID: sets RP_DISK and RP_PART from the kernel's own
+# listing; exit 1 when no present partition has that PARTUUID.
+RP_DISK="" RP_PART=""
+_resolve_partition() {
+    local uuid="${1,,}" out name num
+    RP_DISK="" RP_PART=""
+    _need_program lsblk "it finds the partition an entry names, so the entry can be recreated"
+    out=$(lsblk -rpno NAME,PKNAME,PARTUUID 2>/dev/null) || return 1
+    out=$(awk -v u="$uuid" 'NF >= 3 && tolower($3) == u { print $1, $2; exit }' <<< "$out")
+    read -r name out <<< "$out"
+    num=$(partition_number "$name") || return 1
+    out="$out $num"
+    [[ "$out" =~ ^(/dev/[A-Za-z0-9._/-]+)\ ([0-9]+)$ ]] || return 1
+    RP_DISK="${BASH_REMATCH[1]}"; RP_PART="${BASH_REMATCH[2]}"
 }
 
-_parse_snapshot_number() {
-    local file="$1" field="$2"
-    grep -oE "\"${field}\":[0-9]+" "$file" 2>/dev/null | head -1 | cut -d: -f2
-}
+PL_CREATE=() PL_MISSING=() PL_DROPPED=() PL_EFFECTIVE=""
+declare -A PL_DISK=() PL_PART=() PL_LOADER=()
+# PL_AS maps a boot number of the snapshot to the number that entry has now, or
+# will have once recreated.
+declare -A PL_AS=()
+PL_NOTES=()
 
-_parse_snapshot_bool() {
-    local file="$1" field="$2"
-    grep -oE "\"${field}\":(true|false)" "$file" 2>/dev/null | head -1 | cut -d: -f2
-}
-
-do_show() {
-    local file="${OPT_FILE}"
-    [[ -n "$file" ]] || die "show requires a FILE argument"
-    [[ -f "$file" ]] || die "file not found: $file"
-
-    if [[ $LAMBOOT_JSON -eq 1 ]]; then
-        # Pass-through mode: emit the snapshot's JSON verbatim
-        cat "$file"
-        exit 0
+# _same_entry SAVED CURRENT-LABEL CURRENT-DEVPATH CURRENT-DATA CURRENT-LOADOPTION:
+# whether the two are the same entry: partition, loader path and options, or
+# for the firmware's own and network entries the device path.
+_same_entry() {
+    local n="$1" label="$2" dev="$3" data="$4" lo="$5" kind loader uuid dp
+    local saved="${SN_DEVPATH[$1]:-}"
+    [[ -n "$saved" ]] || return 1
+    if [[ -n "${SN_LOAD[$n]:-}" && -n "$lo" ]]; then
+        load_option_split "${SN_LOAD[$n]}" || return 1
+        kind="$LO_HD" loader="${LO_LOADER,,}" dp="$LO_DP" uuid="$LO_DATA"
+        load_option_split "$lo" || return 1
+        [[ "$uuid" == "$LO_DATA" ]] || return 1
+        # A short-form entry names no partition, and matches by its loader.
+        if [[ -n "$loader" && ( -z "$kind" || -z "$LO_HD" ) ]]; then [[ "$loader" == "${LO_LOADER,,}" ]]; else [[ "$dp" == "$LO_DP" ]]; fi
+        return
     fi
-
-    local timestamp host source boot_order boot_current timeout sb setup_mode
-    timestamp=$(_parse_snapshot_field "$file" "timestamp")
-    host=$(_parse_snapshot_field "$file" "host")
-    source=$(_parse_snapshot_field "$file" "source")
-    boot_order=$(_parse_snapshot_field "$file" "boot_order")
-    boot_current=$(_parse_snapshot_field "$file" "boot_current")
-    timeout=$(_parse_snapshot_number "$file" "timeout_seconds")
-    sb=$(_parse_snapshot_bool "$file" "secure_boot_enabled")
-    setup_mode=$(_parse_snapshot_bool "$file" "setup_mode")
-
-    printf '\nBoot Configuration Snapshot: %s\n' "$file"
-    printf '%s\n' "$(printf '=%.0s' {1..72})"
-    printf '  Created:      %s\n' "${timestamp:-unknown}"
-    printf '  Host:         %s\n' "${host:-unknown}"
-    printf '  Source:       %s\n' "${source:-unknown}"
-    printf '  Secure Boot:  %s\n' "${sb:-unknown}"
-    printf '  Setup Mode:   %s\n' "${setup_mode:-unknown}"
-    printf '  Boot Order:   %s\n' "${boot_order:-(none)}"
-    printf '  Boot Current: %s\n' "${boot_current:-(none)}"
-    printf '  Timeout:      %ss\n' "${timeout:-0}"
-    printf '\n  Entries:\n'
-
-    # Parse entries — iterate bootnums and extract nearby label/active
-    # (avoids fragile brace-balancing when devpaths contain `{...}` tokens)
-    local bootnums
-    bootnums=$(grep -oE '"bootnum":"[0-9A-Fa-f]{4}"' "$file" 2>/dev/null | cut -d'"' -f4)
-    if [[ -n "$bootnums" ]]; then
-        # Extract per-entry fields by scanning the full file once and
-        # correlating label+active with each bootnum in order of appearance.
-        local tmp
-        tmp=$(mktemp) || die "mktemp failed"
-        # Reformat: split on },{ so each entry occupies one line
-        sed 's/},{/}\n{/g' "$file" > "$tmp"
-
-        while IFS= read -r bn; do
-            [[ -z "$bn" ]] && continue
-            local line lbl act marker
-            # Find the line containing this bootnum
-            line=$(grep -F "\"bootnum\":\"$bn\"" "$tmp" | head -1)
-            lbl=$(printf '%s' "$line" | grep -oE '"label":"[^"]*"' | head -1 | cut -d'"' -f4)
-            act=$(printf '%s' "$line" | grep -oE '"active":(true|false)' | head -1 | cut -d: -f2)
-            marker=" "
-            [[ "$act" == "true" ]] && marker="*"
-            printf '    Boot%s%s %s\n' "$bn" "$marker" "${lbl:-(unlabeled)}"
-        done <<< "$bootnums"
-        rm -f "$tmp"
+    _devpath_split "$saved"
+    kind="$DP_KIND" loader="${DP_LOADER,,}" uuid="$DP_UUID"
+    _devpath_split "$dev"
+    if [[ -n "$loader" || -n "$DP_LOADER" ]]; then
+        # An older snapshot of efibootmgr 17 output has the options glued to
+        # the device path, so only its start can be compared.
+        if [[ -z "$loader" ]]; then [[ -n "$dev" && "$saved" == "$dev"* ]]; return; fi
+        [[ "$loader" == "${DP_LOADER,,}" ]] || return 1
+        [[ "$kind" != disk || "$DP_KIND" != disk || "$uuid" == "$DP_UUID" ]] || return 1
+        # Older snapshots either recorded no options or all of them.
+        [[ -z "${SN_DATA[$n]:-}" && $SN_FORMAT -lt 2 ]] || [[ "${SN_DATA[$n]:-}" == "$data" ]]
+    else
+        [[ "$saved" == "$dev" || "${SN_LABEL[$n]}" == "$label" ]]
     fi
-
-    # LamBoot NVRAM if present
-    local lamboot_section
-    lamboot_section=$(grep -oE '"lamboot_nvram":\{[^}]*\}' "$file" 2>/dev/null | head -1)
-    if [[ -n "$lamboot_section" ]] && [[ "$lamboot_section" != '"lamboot_nvram":null' ]]; then
-        local state counter
-        state=$(printf '%s' "$lamboot_section" | grep -oE '"state":"[^"]*"' | cut -d'"' -f4)
-        counter=$(printf '%s' "$lamboot_section" | grep -oE '"crash_counter":[0-9]+' | cut -d: -f2)
-        printf '\n  LamBoot NVRAM:\n'
-        printf '    State:         %s\n' "${state:-unknown}"
-        printf '    Crash counter: %s\n' "${counter:-0}"
-    fi
-    printf '\n'
-
-    emit_finding "backup.show.parsed" "backup" "info" "pass" \
-        "Snapshot displayed" "" \
-        "{\"path\":\"$(json_escape "$file")\"}" '{}'
 }
 
-# ── Subcommand: restore ──────────────────────────────────────────────────
-
-# Build the little-endian hex representation of a UINT16 from a decimal.
-_u16_dec_to_hex_le() {
-    local n="$1"
-    local lo=$((n & 0xFF))
-    local hi=$(((n >> 8) & 0xFF))
-    printf '%02x%02x' "$lo" "$hi"
-}
-
-# Build LE hex UINT16 list from "0001,0003,0005" style bootnum list.
-_bootnum_list_to_hex_le() {
-    local list="$1" out=""
-    local IFS=','
-    local bn
-    for bn in $list; do
-        # bn is 4-hex-char bootnum like "0001"
-        [[ ${#bn} -eq 4 ]] || continue
-        # Bootnum is already big-endian hex; convert to LE byte order.
-        local hi_byte="${bn:0:2}" lo_byte="${bn:2:2}"
-        # efibootmgr and firmware store BootOrder as UINT16 LE, so order is:
-        # LSB first. For bootnum 0x0001, bytes are 01 00.
-        out+="${lo_byte,,}${hi_byte,,}"
+# _match_entries: a boot number says nothing about what an entry is (the
+# firmware hands out the same numbers again after its variables are lost), so
+# saved entries are found by what they start.
+_match_entries() {
+    local n rec num label dev data lo pick claimed=" "
+    PL_AS=(); PL_NOTES=()
+    # Those still under their own number first: two entries may start the same
+    # thing, and one mustn't take the other's.
+    for n in "${SN_NUMS[@]}"; do
+        [[ -n "${NV_HAVE[$n]:-}" ]] || continue
+        rec=$(awk -F"$US" -v n="$n" '$1 == n' <<< "$NV_ENTRIES")
+        IFS="$US" read -r num _ label dev _ data lo <<< "$rec"
+        data="${data// /}"; data="${data,,}"
+        if _same_entry "$n" "$label" "$dev" "$data" "$lo"; then PL_AS[$n]="$n"; claimed+="$n "; fi
     done
-    printf '%s' "$out"
+    for n in "${SN_NUMS[@]}"; do
+        [[ -z "${PL_AS[$n]:-}" ]] || continue
+        pick=""
+        while IFS= read -r rec; do
+            [[ -n "$rec" ]] || continue
+            IFS="$US" read -r num _ label dev _ data lo <<< "$rec"
+            data="${data// /}"; data="${data,,}"
+            [[ "$claimed" != *" $num "* ]] || continue
+            _same_entry "$n" "$label" "$dev" "$data" "$lo" || continue
+            [[ -n "$pick" ]] || pick="$num"
+        done <<< "$NV_ENTRIES"
+        # A snapshot without device paths has only the number to go by.
+        [[ -z "$pick" && -z "${SN_DEVPATH[$n]:-}" && -n "${NV_HAVE[$n]:-}" ]] && pick="$n"
+        [[ -n "$pick" ]] || continue
+        PL_AS[$n]="$pick"; claimed+="$pick "
+        [[ "$pick" == "$n" ]] || PL_NOTES+=("Boot$n of the snapshot ($(_entry_label "$n")) is Boot$pick now")
+    done
+    return 0
 }
 
-_do_restore_offline() {
-    local file="$1"
-
-    local saved_order saved_timeout
-    saved_order=$(_parse_snapshot_field "$file" "boot_order")
-    saved_timeout=$(_parse_snapshot_number "$file" "timeout_seconds")
-
-    [[ -n "$saved_order" ]] || die "no boot_order in snapshot $file"
-
-    local boot_order_hex
-    boot_order_hex=$(_bootnum_list_to_hex_le "$saved_order")
-    [[ -n "$boot_order_hex" ]] || die "could not convert boot_order '$saved_order' to hex"
-
-    info "Restore plan (offline):"
-    info "  Snapshot:      $file"
-    info "  Vars file:     $OPT_VARS_FILE"
-    info "  Boot order:    $saved_order  (hex: $boot_order_hex)"
-    [[ -n "$saved_timeout" ]] && info "  Timeout:       ${saved_timeout}s"
-
-    if ! confirm "RESTORE NVRAM to $OPT_VARS_FILE" "yes"; then
-        record_action "backup.restore.aborted" "$file" "abort" "false" '{}' "null"
-        emit_json "$EXIT_ABORT"
-        exit "$EXIT_ABORT"
+# _assign_number SAVED: the saved number if it is free, else the first that is.
+_assign_number() {
+    local n="$1" i=0 used=" ${PL_AS[*]:-} "
+    if [[ -n "${NV_HAVE[$n]:-}" || "$used" == *" $n "* ]]; then
+        while :; do
+            printf -v n '%04X' "$i"
+            [[ -z "${NV_HAVE[$n]:-}" && -z "${SN_LABEL[$n]+x}" && "$used" != *" $n "* ]] && break
+            i=$((i + 1))
+        done
     fi
+    PL_AS[$1]="$n"
+    [[ "$n" == "$1" ]] || PL_NOTES+=("Boot$1 is taken by another entry now, so $(_entry_label "$1") comes back as Boot$n")
+}
 
-    # Back up the vars file before writing
-    local backup
-    backup="${OPT_VARS_FILE}.pre-restore.$(date -u +%Y%m%d-%H%M%S)"
-    cp "$OPT_VARS_FILE" "$backup" || die "cannot back up vars file to $backup"
-    info "Pre-restore vars file backup: $backup"
+# _entry_label NUM: the label for a message, safe for a terminal.
+_entry_label() { terminal_safe "${SN_LABEL[$1]:-}"; }
 
-    # virt-fw-vars writes the var in-place. GUID for global vars:
-    local GUID="8be4df61-93ca-11d2-aa0d-00e098032b8c"
+# _restore_plan: decide, from the snapshot and the NVRAM now, which entries
+# come back, which can't and why, and the BootOrder that results. Writes
+# nothing.
+_restore_plan() {
+    local n reason
+    PL_CREATE=(); PL_MISSING=(); PL_DROPPED=(); PL_EFFECTIVE=""
+    PL_DISK=(); PL_PART=(); PL_LOADER=()
+    _match_entries
+    for n in "${SN_NUMS[@]}"; do
+        [[ -n "${PL_AS[$n]:-}" ]] && continue
+        _devpath_split "${SN_DEVPATH[$n]:-}"
+        reason=""
+        if [[ -z "$DP_LOADER" && "${SN_DEVPATH[$n]:-}" == HD\(*/File\(* ]]; then
+            reason="the snapshot holds its loader path and options run together (efibootmgr 17, before this version)"
+        elif [[ "$DP_KIND" == firmware ]]; then
+            reason="a firmware-created entry; the firmware rebuilds it itself, efibootmgr can't recreate it"
+        elif [[ "$DP_KIND" != disk ]]; then
+            reason="its device path (${SN_DEVPATH[$n]:-not recorded}) isn't one efibootmgr can recreate"
+        elif [[ -z "$DP_LOADER" ]]; then
+            reason="the snapshot has no loader path for it"
+        elif (( ! OPT_INCLUDE_ENTRIES )); then
+            reason="not in the firmware; --include-entries recreates it from the snapshot"
+        elif ! _resolve_partition "$DP_UUID"; then
+            reason="its partition (PARTUUID $DP_UUID) isn't present on this machine"
+        else
+            PL_CREATE+=("$n"); PL_DISK[$n]="$RP_DISK"; PL_PART[$n]="$RP_PART"; PL_LOADER[$n]="$DP_LOADER"
+            _assign_number "$n"
+            continue
+        fi
+        if [[ "$DP_KIND" != disk && $OPT_INCLUDE_ENTRIES -eq 0 ]]; then
+            reason="$reason (--include-entries doesn't change that)"
+        fi
+        PL_MISSING+=("$n$US$reason")
+    done
+    for n in ${SN_ORDER//,/ }; do
+        [[ -n "${NV_HAVE[$n]:-}" || -n "${SN_LABEL[$n]+x}" ]] && continue
+        PL_MISSING+=("$n${US}the snapshot lists it in the boot order but holds no record of it")
+    done
+    _restore_effective
+    _keep_others
+}
 
-    # BootOrder: raw LE hex bytes
-    lamboot_run virt-fw-vars \
-        --input "$OPT_VARS_FILE" \
-        --output "$OPT_VARS_FILE" \
-        --set-var "BootOrder:${GUID}=${boot_order_hex}" \
-        || { warn "first set-var syntax failed; trying alternate virt-fw-vars syntax"; \
-             lamboot_run virt-fw-vars \
-                --input "$OPT_VARS_FILE" \
-                --output "$OPT_VARS_FILE" \
-                --set-variable-bytes "BootOrder" "$GUID" "$boot_order_hex" \
-                || die "virt-fw-vars set BootOrder failed"; }
+# _keep_others: entries that are in the order now and not in the saved one stay,
+# behind the saved ones.
+_keep_others() {
+    local n
+    PL_DROPPED=()
+    [[ -n "$PL_EFFECTIVE" ]] || return 0
+    for n in ${NV_ORDER//,/ }; do
+        [[ ",$PL_EFFECTIVE," == *",$n,"* || -z "${NV_HAVE[$n]:-}" ]] && continue
+        PL_EFFECTIVE+=",$n"; PL_DROPPED+=("$n")
+    done
+}
 
-    record_action "nvram.boot_order.set_offline" "$saved_order" "ok" "true" \
-        "{\"vars_file\":\"$(json_escape "$OPT_VARS_FILE")\",\"backup\":\"$(json_escape "$backup")\"}" "null"
+# _restore_effective: the saved order without the entries that won't exist.
+_restore_effective() {
+    local n m created=" ${PL_CREATE[*]:-} "
+    PL_EFFECTIVE=""
+    for n in ${SN_ORDER//,/ }; do
+        m="${PL_AS[$n]:-}"
+        # A number the snapshot holds no record of can only be taken as it is.
+        [[ -n "$m" || -n "${SN_LABEL[$n]+x}" ]] || m="$n"
+        [[ -n "$m" ]] || continue
+        if [[ -n "${NV_HAVE[$m]:-}" || "$created" == *" $n "* ]]; then
+            PL_EFFECTIVE+="${PL_EFFECTIVE:+,}$m"
+        fi
+    done
+}
 
-    if [[ -n "$saved_timeout" ]] && [[ "$saved_timeout" =~ ^[0-9]+$ ]]; then
-        local timeout_hex
-        timeout_hex=$(_u16_dec_to_hex_le "$saved_timeout")
-        lamboot_run virt-fw-vars \
-            --input "$OPT_VARS_FILE" \
-            --output "$OPT_VARS_FILE" \
-            --set-var "Timeout:${GUID}=${timeout_hex}" \
-            || lamboot_run virt-fw-vars \
-                --input "$OPT_VARS_FILE" \
-                --output "$OPT_VARS_FILE" \
-                --set-variable-bytes "Timeout" "$GUID" "$timeout_hex" \
-            || warn "virt-fw-vars set Timeout failed (non-fatal)"
-        record_action "nvram.timeout.set_offline" "$saved_timeout" "ok" "true" \
-            "{\"vars_file\":\"$(json_escape "$OPT_VARS_FILE")\"}" "null"
-    fi
+_missing_text() {
+    local rec n text=""
+    for rec in "${PL_MISSING[@]}"; do
+        n="${rec%%"$US"*}"
+        text+="${text:+; }Boot$n ($(_entry_label "$n")): $(terminal_safe "${rec#*"$US"}")"
+    done
+    printf '%s' "$text"
+}
 
-    emit_finding "backup.restore.complete" "backup" "info" "pass" \
-        "Restored boot order + timeout from snapshot (offline)" \
-        "Wrote to: $OPT_VARS_FILE. Pre-restore backup: $backup." \
-        "{\"file\":\"$(json_escape "$file")\",\"vars_file\":\"$(json_escape "$OPT_VARS_FILE")\",\"backup\":\"$(json_escape "$backup")\"}" '{}'
+# _starts_by_itself LOADER: whether it is a boot loader that needs no options.
+# Anything else may be a kernel, which can't boot without its command line.
+_starts_by_itself() {
+    local name="${1##*\\}"
+    case "${name,,}" in
+        shim*.efi|grub*.efi|systemd-boot*.efi|bootmgfw.efi|lamboot*.efi|boot*.efi|mmx64.efi|mmaa64.efi|fbx64.efi|fbaa64.efi) return 0 ;;
+    esac
+    return 1
+}
 
-    success "Restored boot order: $saved_order (offline; vars file: $OPT_VARS_FILE)"
-    [[ -n "$saved_timeout" ]] && success "Restored timeout: ${saved_timeout}s"
-
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+# _create_argv SAVED [DATA-FILE]: the options go through a file, since they are
+# bytes, not text.
+_create_argv() {
+    local n="$1"
+    printf '%s\n' efibootmgr --create --bootnum "${PL_AS[$n]}" --disk "${PL_DISK[$n]}" --part "${PL_PART[$n]}" \
+        --label "${SN_LABEL[$n]}" --loader "${PL_LOADER[$n]}"
+    [[ -z "${SN_DATA[$n]:-}" ]] || printf '%s\n' --append-binary-args "${2:-SAVED-OPTIONS-OF-Boot$n}"
 }
 
 do_restore() {
-    local using_offline=0
-    [[ -n "$OPT_VARS_FILE" ]] && using_offline=1
-
-    local file="${OPT_FILE}"
-    [[ -n "$file" ]] || die "restore requires a FILE argument"
-    [[ -f "$file" ]] || die "file not found: $file"
-
-    if [[ $using_offline -eq 1 ]]; then
-        [[ -f "$OPT_VARS_FILE" ]] || die "vars file not found: $OPT_VARS_FILE"
-        [[ -w "$OPT_VARS_FILE" ]] || die "vars file not writable: $OPT_VARS_FILE"
-        require_tool virt-fw-vars "install virt-firmware (provides virt-fw-vars)"
-        _do_restore_offline "$file"
-        return
+    local arg="$OPT_ID" n rec argv=() need_order=0 need_timeout=0 current_order current_timeout rc=0
+    _esp_check_flags
+    if [[ -n "${LAMBOOT_OFFLINE_DISK:-}" ]]; then
+        (( OPT_ESP_ONLY )) || die_usage "--offline DISK restores that disk's ESP; use it with --esp-only (a VM's NVRAM is --vars-file)"
+        (( OPT_INCLUDE_DISK )) && die_not_applicable "a raw ESP image can't be written while the disk is attached with its ESP mounted; restore the files, or write the partition image of an unmounted disk with --esp-device"
+        require_root
+        _attach_offline_esp rw-esp
     fi
-
+    if [[ -n "$OPT_VARS_FILE" ]]; then
+        (( OPT_INCLUDE_ESP )) && die_usage "--vars-file restores a variable store; it has no ESP"
+        _restore_offline
+    fi
     require_root
-
-    if [[ ! -d /sys/firmware/efi ]]; then
-        emit_finding "backup.restore.not_uefi" "backup" "critical" "fail" \
-            "System not in UEFI mode" \
-            "Cannot write NVRAM on a BIOS-booted system. Pass --vars-file for offline restore." "{}" \
-            "$(_remediation_json "backup.restore.not_uefi" \
-                "Convert to UEFI first or use --vars-file" \
-                "sudo lamboot-migrate to-uefi")"
-        emit_json "$EXIT_NOT_APPLICABLE"
-        exit "$EXIT_NOT_APPLICABLE"
+    (( OPT_ESP_ONLY )) && _restore_esp_only
+    [[ -n "$arg" ]] || die_usage "restore needs a snapshot id, label or path"
+    local esp=""
+    if (( OPT_INCLUDE_ESP )); then
+        _resolve_esp_backup "$arg"
+        if [[ "$RES_KIND" == dir ]]; then
+            [[ -n "$ESPSRC_NVRAM" ]] || die "$(terminal_safe "$arg") was saved with --esp-only and has no NVRAM snapshot; restore it with --esp-only"
+            arg="$ESPSRC_NVRAM"
+        fi
+        if (( OPT_INCLUDE_DISK )); then
+            [[ -n "$OPT_ESP_DEVICE" ]] || die_usage "--include-disk needs --esp-device, the partition to overwrite"
+        else
+            esp=$(_esp_path)
+        fi
     fi
+    _efi_booted || die_not_applicable "the system isn't booted in UEFI mode, so there is no NVRAM to write (pass --vars-file OVMF_VARS.fd to restore a VM's variable store)"
+    _need_program efibootmgr "it reads and writes the boot entries"
+    _resolve_backup "$arg"
+    [[ "$RES_KIND" == snapshot ]] || die_usage "$(terminal_safe "$arg") is a backup directory, not an NVRAM snapshot"
+    _snapshot_load "$RES_PATH"
+    [[ -n "$SN_ORDER$SN_TIMEOUT" ]] || die "$(terminal_safe "$RES_PATH") holds neither a boot order nor a timeout"
 
-    require_tool efibootmgr
+    _nvram_read_online
+    current_order="$NV_ORDER"; current_timeout="$NV_TIMEOUT"
+    local pre_doc pre_sb pre_setup pre_lamboot
+    pre_sb=$(_efi_flag SecureBoot); pre_setup=$(_efi_flag SetupMode); pre_lamboot=$(_lamboot_nvram_json)
+    [[ -n "$LAMBOOT_RUN_ID" ]] || generate_run_id
+    pre_doc=$(_snapshot_build "pre-restore-$LAMBOOT_RUN_ID" "$pre_sb" "$pre_setup" "$pre_lamboot" online "")
 
-    local saved_order saved_timeout
-    saved_order=$(_parse_snapshot_field "$file" "boot_order")
-    saved_timeout=$(_parse_snapshot_number "$file" "timeout_seconds")
-
-    [[ -n "$saved_order" ]] || die "no boot_order in snapshot $file"
-
-    local current_order current_timeout
-    current_order=$(efibootmgr 2>/dev/null | grep '^BootOrder:' | cut -d: -f2 | tr -d ' ' || true)
-    current_timeout=$(efibootmgr 2>/dev/null | grep '^Timeout:' | sed 's/Timeout: //;s/ seconds//' | tr -d ' ' || true)
-    [[ -z "$current_timeout" ]] && current_timeout="0"
-
-    local need_order=0 need_timeout=0
-    [[ "$current_order" != "$saved_order" ]] && need_order=1
-    [[ -n "$saved_timeout" ]] && [[ "$current_timeout" != "$saved_timeout" ]] && need_timeout=1
-
-    if [[ $need_order -eq 0 ]] && [[ $need_timeout -eq 0 ]]; then
-        emit_finding "backup.restore.noop" "backup" "info" "pass" \
-            "Current NVRAM already matches snapshot" \
-            "Boot order and timeout unchanged." "{}" '{}'
-        info "Nothing to restore."
-        emit_json "$EXIT_NOOP"
-        exit "$EXIT_NOOP"
+    _restore_plan
+    if [[ -n "$SN_ORDER" && -z "$PL_EFFECTIVE" ]]; then
+        emit_finding "backup.restore.empty_order" "backup" "critical" "fail" \
+            "Restore refused: it would leave the boot order empty" \
+            "None of the entries in the saved order ($SN_ORDER) exists and none can be recreated, so BootOrder would be empty and the machine might not boot. Nothing was changed. $(_missing_text)" \
+            "$(json_object saved_order="$SN_ORDER" current_order="$current_order")" \
+            "$(remediation_json backup.restore.empty_order "Recreate the entries first, or restore a different snapshot" "lamboot-backup list")"
+        lamboot_finish_report "$EXIT_UNSAFE"
     fi
+    [[ -n "$SN_ORDER" ]] && [[ "$PL_EFFECTIVE" != "$current_order" ]] && need_order=1
+    [[ -z "$PL_EFFECTIVE" ]] && need_order=0
+    [[ "$SN_TIMEOUT" =~ ^[0-9]+$ && "$SN_TIMEOUT" != "$current_timeout" ]] && need_timeout=1
 
-    cat <<EOF >&2
-
-Restore plan:
-  Snapshot:       $file
-  Current order:  $current_order
-  Restore order:  $saved_order
-EOF
-    if [[ $need_timeout -eq 1 ]]; then
-        printf '  Current timeout: %s\n' "$current_timeout" >&2
-        printf '  Restore timeout: %s\n' "$saved_timeout" >&2
-    fi
+    printf '\nRestore plan:\n  Snapshot:        %s\n  Current order:   %s\n  Order to write:  %s\n' \
+        "$(terminal_safe "$RES_PATH")" "${current_order:-(none)}" "${PL_EFFECTIVE:-(unchanged)}" >&2
+    (( need_timeout )) && printf '  Timeout:         %s -> %s\n' "${current_timeout:-unset}" "$SN_TIMEOUT" >&2
+    for n in "${PL_CREATE[@]}"; do
+        mapfile -t argv < <(_create_argv "$n")
+        printf '  Recreate Boot%s (%s): %s\n' "${PL_AS[$n]}" "$(_entry_label "$n")" "$(shell_quote_argv "${argv[@]}")" >&2
+    done
+    ((${#PL_NOTES[@]})) && printf '  %s\n' "${PL_NOTES[@]}" >&2
+    ((${#PL_DROPPED[@]})) && printf '  Entries in the order now that the saved order doesn'"'"'t have stay, behind it: %s\n' "${PL_DROPPED[*]}" >&2
     printf '\n' >&2
 
-    if ! confirm "RESTORE NVRAM" "yes"; then
-        record_action "backup.restore.aborted" "$file" "abort" "false" '{}' "null"
-        emit_json "$EXIT_ABORT"
-        exit "$EXIT_ABORT"
+    (( OPT_INCLUDE_ESP )) && _restore_esp_plan "$esp"
+    if (( ${#PL_CREATE[@]} == 0 && need_order == 0 && need_timeout == 0 && ESP_PLAN_CHANGES == 0 )); then
+        if (( ${#PL_MISSING[@]} )); then
+            emit_finding "backup.restore.missing_entries" "backup" "warning" "warn" \
+                "${#PL_MISSING[@]} boot entries from the snapshot are not in the firmware" "$(_missing_text)" \
+                "$(json_object count:="${#PL_MISSING[@]}")" \
+                "$(remediation_json backup.restore.missing_entries "Recreate them from the snapshot where it can be done" "sudo lamboot-backup restore $arg --include-entries")"
+            emit_finding "backup.restore.nothing_to_change" "backup" "info" "pass" \
+                "The boot order and timeout already match the snapshot" "Only the missing entries differ." '{}' '{}'
+            lamboot_finish_report "$EXIT_PARTIAL"
+        fi
+        emit_finding "backup.restore.noop" "backup" "info" "pass" \
+            "The current NVRAM already matches the snapshot" "Boot order and timeout are unchanged." '{}' '{}'
+        lamboot_finish_report "$EXIT_NOOP"
     fi
 
-    local missing_entries=""
-    # Warn on entries referenced in saved order but absent from current NVRAM
-    for bn in ${saved_order//,/ }; do
-        if ! efibootmgr 2>/dev/null | grep -qE "^Boot${bn}"; then
-            missing_entries="${missing_entries:+${missing_entries} }$bn"
+    if (( LAMBOOT_DRY_RUN )); then
+        local would=""
+        for n in "${PL_CREATE[@]}"; do
+            mapfile -t argv < <(_create_argv "$n")
+            would+="${would:+; }$(shell_quote_argv "${argv[@]}")"
+        done
+        (( need_order )) && would+="${would:+; }efibootmgr --bootorder $PL_EFFECTIVE"
+        (( need_timeout )) && would+="${would:+; }efibootmgr --timeout $SN_TIMEOUT"
+        (( OPT_INCLUDE_ESP )) && would+="${would:+; }restore the ESP ($ESP_PLAN_CHANGES file(s))"
+        emit_finding "backup.restore.dry_run" "backup" "info" "pass" \
+            "Dry run: nothing was changed" "A real run would save the current state first, then: $would" \
+            "$(json_object order="$PL_EFFECTIVE" timeout="$SN_TIMEOUT" create:="${#PL_CREATE[@]}")" '{}'
+        ((${#PL_MISSING[@]})) && emit_finding "backup.restore.missing_entries" "backup" "warning" "warn" \
+            "${#PL_MISSING[@]} boot entries from the snapshot would stay missing" "$(_missing_text)" \
+            "$(json_object count:="${#PL_MISSING[@]}")" \
+            "$(remediation_json backup.restore.missing_entries "Recreate them from the snapshot where it can be done" "sudo lamboot-backup restore $arg --include-entries")"
+        record_action "nvram.restore.plan" "$RES_PATH" "ok" false "$(json_object order="$PL_EFFECTIVE")" null
+        (( ${#PL_MISSING[@]} )) && rc="$EXIT_PARTIAL"
+        lamboot_finish_report "$rc"
+    fi
+
+    acquire_run_lock
+    local crc=0
+    local token=restore
+    (( OPT_INCLUDE_DISK )) && token=overwrite
+    _confirm_restore "RESTORE NVRAM from $RES_PATH" "$token" "$(( ! OPT_INCLUDE_DISK ))" || crc=$?
+    if (( crc != 0 )); then
+        record_action "backup.restore.aborted" "$RES_PATH" "abort" false '{}' null
+        emit_finding "backup.restore.declined" "backup" "info" "skip" "Restore declined" "Nothing was changed." '{}' '{}'
+        lamboot_finish_report "$EXIT_ABORT"
+    fi
+
+    # The current state is saved twice, before the first write: as a label
+    # that this tool restores, and as the 5.5 backup directory every other tool
+    # uses. A failure of either refuses the run (exit 4).
+    _backup_dirs
+    backup_before_mutation backup --nvram
+    local pre_path
+    pre_path=$(backup_label_path "pre-restore-$LAMBOOT_RUN_ID") || die "can't name the pre-restore snapshot"
+    _snapshot_write_file "$pre_path" "$pre_doc" || die_unsafe "the current state could not be saved first, so nothing was changed"
+    info "the current state is saved as pre-restore-$LAMBOOT_RUN_ID (restore it to undo this) and in $LAMBOOT_BACKUP_REF"
+    (( OPT_INCLUDE_ESP )) && _restore_esp_apply "$esp"
+
+    local created_ok=() out m optfile="" incomplete=0
+    for n in "${PL_CREATE[@]}"; do
+        m="${PL_AS[$n]}"
+        if [[ -n "${SN_DATA[$n]:-}" ]]; then
+            [[ -n "$optfile" ]] || make_temp_file optfile boot-options || die "can't make a file for the entry's options"
+            write_hex "${SN_DATA[$n]}" "$optfile"
+        fi
+        mapfile -t argv < <(_create_argv "$n" "$optfile")
+        if out=$(lamboot_run "${argv[@]}" 2>&1); then
+            if [[ "${SN_ACTIVE[$n]:-1}" == 0 ]]; then lamboot_run efibootmgr --bootnum "$m" --inactive >/dev/null 2>&1 || warn "couldn't mark Boot$m inactive"; fi
+            created_ok+=("$n")
+            record_action "nvram.entry.create" "Boot$m" "ok" true "$(json_object label="${SN_LABEL[$n]}" disk="${PL_DISK[$n]}" part="${PL_PART[$n]}" loader="${PL_LOADER[$n]}")" "$LAMBOOT_BACKUP_REF"
+            if (( SN_FORMAT >= 2 )); then
+                emit_finding "backup.restore.entry_recreated" "backup" "info" "pass" \
+                    "Recreated Boot$m ($(_entry_label "$n"))" "Partition ${PL_PART[$n]} of ${PL_DISK[$n]}, loader ${PL_LOADER[$n]}${SN_DATA[$n]:+, with its saved options ($(( ${#SN_DATA[$n]} / 2 )) bytes)}." \
+                    "$(json_object bootnum="$m" disk="${PL_DISK[$n]}" part="${PL_PART[$n]}" loader="${PL_LOADER[$n]}")" '{}'
+            elif ! _starts_by_itself "${PL_LOADER[$n]}"; then
+                incomplete=1
+                emit_finding "backup.restore.entry_recreated" "backup" "warning" "warn" \
+                    "Created Boot$m ($(_entry_label "$n")) without options" "${PL_LOADER[$n]} isn't a known boot loader, and a kernel can't boot without its command line, which this snapshot (0.9.2 or earlier) doesn't record. Add it with efibootmgr before you boot this entry." \
+                    "$(json_object bootnum="$m" disk="${PL_DISK[$n]}" part="${PL_PART[$n]}" loader="${PL_LOADER[$n]}")" '{}'
+            else
+                emit_finding "backup.restore.entry_recreated" "backup" "info" "pass" \
+                    "Created Boot$m ($(_entry_label "$n"))" "Partition ${PL_PART[$n]} of ${PL_DISK[$n]}, loader ${PL_LOADER[$n]}. This snapshot (0.9.2 or earlier) records no options: if the entry had any, add them by hand." \
+                    "$(json_object bootnum="$m" disk="${PL_DISK[$n]}" part="${PL_PART[$n]}" loader="${PL_LOADER[$n]}")" '{}'
+            fi
+        else
+            unset "PL_AS[$n]"
+            PL_MISSING+=("$n${US}efibootmgr refused to create it: $(terminal_safe "${out%%$'\n'*}")")
+            record_action "nvram.entry.create" "Boot$m" "error" false '{}' "$LAMBOOT_BACKUP_REF"
         fi
     done
-
-    if [[ -n "$missing_entries" ]]; then
-        emit_finding "backup.restore.missing_entries" "backup" "warning" "warn" \
-            "Some saved boot entries are missing from NVRAM" \
-            "Missing: $missing_entries. v1.0 does not recreate entries; pass --include-entries (experimental, v0.3+) or recreate manually." \
-            "{\"missing\":\"$(json_escape "$missing_entries")\"}" \
-            "$(_remediation_json "backup.restore.missing_entries" \
-                "Re-create missing boot entries" \
-                "sudo lamboot-repair")"
+    PL_CREATE=("${created_ok[@]}")
+    _nvram_read_online
+    _restore_effective
+    _keep_others
+    need_order=0
+    [[ -n "$PL_EFFECTIVE" && "$PL_EFFECTIVE" != "$NV_ORDER" ]] && need_order=1
+    if (( need_order )); then
+        if ! out=$(lamboot_run efibootmgr --bootorder "$PL_EFFECTIVE" 2>&1); then
+            emit_finding "backup.restore.order_failed" "backup" "error" "fail" \
+                "efibootmgr refused the boot order $PL_EFFECTIVE" "$(terminal_safe "${out%%$'\n'*}"). The current state is saved as pre-restore-$LAMBOOT_RUN_ID." \
+                "$(json_object order="$PL_EFFECTIVE")" '{}'
+            lamboot_finish_report "$EXIT_ERROR"
+        fi
+        record_action "nvram.boot_order.set" "$PL_EFFECTIVE" "ok" true "$(json_object previous="$current_order")" "$LAMBOOT_BACKUP_REF"
+    fi
+    if (( need_timeout )); then
+        if out=$(lamboot_run efibootmgr --timeout "$SN_TIMEOUT" 2>&1); then
+            record_action "nvram.timeout.set" "$SN_TIMEOUT" "ok" true "$(json_object previous="$current_timeout")" "$LAMBOOT_BACKUP_REF"
+        else
+            emit_finding "backup.restore.timeout_failed" "backup" "warning" "warn" "efibootmgr refused the timeout $SN_TIMEOUT" "$(terminal_safe "${out%%$'\n'*}")" '{}' '{}'
+        fi
     fi
 
-    if [[ $need_order -eq 1 ]]; then
-        lamboot_run efibootmgr --bootorder "$saved_order" --quiet \
-            || die "efibootmgr --bootorder failed"
-        record_action "nvram.boot_order.set" "$saved_order" "ok" "true" \
-            "{\"previous\":\"$(json_escape "$current_order")\"}" "null"
+    _nvram_read_online
+    local wrong=""
+    [[ -z "$PL_EFFECTIVE" || "$NV_ORDER" == "$PL_EFFECTIVE" ]] || wrong="the boot order reads $NV_ORDER, expected $PL_EFFECTIVE"
+    for n in "${PL_CREATE[@]}"; do
+        m="${PL_AS[$n]}"
+        if [[ -z "${NV_HAVE[$m]:-}" ]]; then
+            wrong+="${wrong:+; }Boot$m isn't there"
+        elif [[ -n "${SN_DATA[$n]:-}" ]]; then
+            local got
+            got=$(awk -F"$US" -v n="$m" '$1 == n { print $6 }' <<< "$NV_ENTRIES")
+            got="${got// /}"; got="${got,,}"
+            [[ "$got" == "${SN_DATA[$n]}" ]] || wrong+="${wrong:+; }the options of Boot$m differ from the saved ones"
+        fi
+    done
+    if [[ -n "$wrong" ]]; then
+        emit_finding "backup.restore.verify_failed" "backup" "error" "fail" \
+            "The firmware doesn't hold what was written" "$wrong. The previous state is saved as pre-restore-$LAMBOOT_RUN_ID." '{}' '{}'
+        lamboot_finish_report "$EXIT_ERROR"
     fi
-
-    if [[ $need_timeout -eq 1 ]]; then
-        lamboot_run efibootmgr --timeout "$saved_timeout" --quiet \
-            || warn "efibootmgr --timeout failed (non-fatal)"
-        record_action "nvram.timeout.set" "$saved_timeout" "ok" "true" \
-            "{\"previous\":\"$current_timeout\"}" "null"
-    fi
-
     emit_finding "backup.restore.complete" "backup" "info" "pass" \
-        "Restored boot order + timeout from snapshot" \
-        "Missing entries were warned but not recreated." \
-        "{\"file\":\"$(json_escape "$file")\"}" '{}'
-
-    success "Restored boot order: $saved_order"
-    [[ $need_timeout -eq 1 ]] && success "Restored timeout: ${saved_timeout}s"
-
-    local exit_code="$EXIT_OK"
-    [[ -n "$missing_entries" ]] && exit_code="$EXIT_PARTIAL"
-    emit_json "$exit_code"
-    exit "$exit_code"
+        "Restored the boot configuration from the snapshot" \
+        "Boot order ${PL_EFFECTIVE:-unchanged}, timeout ${SN_TIMEOUT:-unchanged}, ${#PL_CREATE[@]} entries recreated. The previous state: pre-restore-$LAMBOOT_RUN_ID." \
+        "$(json_object file="$RES_PATH" order="$PL_EFFECTIVE" recreated:="${#PL_CREATE[@]}")" '{}'
+    if (( ${#PL_MISSING[@]} )); then
+        emit_finding "backup.restore.missing_entries" "backup" "warning" "warn" \
+            "${#PL_MISSING[@]} boot entries from the snapshot are not in the firmware" "$(_missing_text)" \
+            "$(json_object count:="${#PL_MISSING[@]}")" \
+            "$(remediation_json backup.restore.missing_entries "Recreate them where it can be done" "sudo lamboot-backup restore $arg --include-entries")"
+        rc="$EXIT_PARTIAL"
+    fi
+    (( incomplete )) && rc="$EXIT_PARTIAL"
+    lamboot_finish_report "$rc"
 }
 
-# ── Subcommand: list ─────────────────────────────────────────────────────
+# ── show ─────────────────────────────────────────────────────────────────
 
-do_list() {
-    local dir="/var/backups"
-    local found=0
-
-    if [[ ! -d "$dir" ]]; then
-        emit_finding "backup.list.no_dir" "backup" "info" "skip" \
-            "No /var/backups directory" "" "{}" '{}'
-        [[ $LAMBOOT_JSON -eq 1 ]] && emit_json "$EXIT_OK"
+do_show() {
+    local rec num act label dev marker lbl ts host source order current timeout sb setup state counter
+    [[ -n "$OPT_ID" ]] || die_usage "show needs a snapshot id, label or path"
+    _resolve_backup "$OPT_ID"
+    if [[ "$RES_KIND" == dir ]]; then
+        _show_backup_dir
+    fi
+    if (( LAMBOOT_JSON )); then
+        cat -- "$RES_PATH"
         exit "$EXIT_OK"
     fi
+    local f="$RES_PATH" verified
+    ts=$(_snapshot_field "$f" timestamp); host=$(_snapshot_field "$f" host); source=$(_snapshot_field "$f" source)
+    order=$(_snapshot_field "$f" boot_order); current=$(_snapshot_field "$f" boot_current)
+    timeout=$(_snapshot_number "$f" timeout_seconds); sb=$(_snapshot_bool "$f" secure_boot_enabled); setup=$(_snapshot_bool "$f" setup_mode)
+    lbl=$(_snapshot_field "$f" label)
+    verified=$(_snapshot_verdict "$f")
+    printf '\nBoot Configuration Snapshot: %s\n' "$(terminal_safe "$f")"
+    printf '%s\n' "$(printf '=%.0s' {1..72})"
+    printf '  Created:      %s\n' "$(terminal_safe "${ts:-unknown}")"
+    [[ -n "$lbl" ]] && printf '  Label:        %s\n' "$(terminal_safe "$lbl")"
+    printf '  Host:         %s\n' "$(terminal_safe "${host:-unknown}")"
+    printf '  Source:       %s\n' "$(terminal_safe "${source:-unknown}")"
+    printf '  Secure Boot:  %s\n' "${sb:-unknown}"
+    printf '  Setup Mode:   %s\n' "${setup:-unknown}"
+    printf '  Boot Order:   %s\n' "$(terminal_safe "${order:-(none)}")"
+    printf '  Boot Current: %s\n' "$(terminal_safe "${current:-(none)}")"
+    printf '  Timeout:      %ss\n' "${timeout:-0}"
+    printf '  Integrity:    %s\n' "$verified"
+    printf '\n  Entries:\n'
+    while IFS= read -r rec; do
+        [[ -n "$rec" ]] || continue
+        IFS="$US" read -r num act label dev _ _ <<< "$rec"
+        marker=" "; [[ "$act" == 1 ]] && marker="*"
+        _devpath_split "$dev"
+        printf '    Boot%s%s %s' "$num" "$marker" "$(terminal_safe "${label:-(unlabeled)}")"
+        [[ -n "$DP_LOADER" ]] && printf '  %s' "$(terminal_safe "$DP_LOADER")"
+        printf '\n'
+    done < <(_snapshot_entry_records "$f")
+    if grep -q '"lamboot_nvram":{' "$f"; then
+        state=$(grep -oE '"lamboot_nvram":\{[^}]*\}' "$f" | grep -oE '"state":"[^"]*"' | head -n 1 | cut -d'"' -f4)
+        counter=$(grep -oE '"lamboot_nvram":\{[^}]*\}' "$f" | grep -oE '"crash_counter":[0-9]+' | head -n 1 | cut -d: -f2)
+        printf '\n  LamBoot NVRAM:\n    State:         %s\n    Crash counter: %s\n' "$(terminal_safe "${state:-unknown}")" "${counter:-0}"
+    fi
+    printf '\n'
+    emit_finding "backup.show.parsed" "backup" "info" "pass" "Snapshot displayed" "" \
+        "$(json_object path="$f")" '{}'
+    emit_json "$EXIT_OK"
+    exit "$EXIT_OK"
+}
 
-    [[ $LAMBOOT_JSON -eq 0 ]] && printf '\nSnapshots in %s:\n\n' "$dir"
+# _snapshot_verdict FILE: a word for show and list.
+_snapshot_verdict() {
+    local rc=0
+    _snapshot_check_sum "$1" || rc=$?
+    case "$rc" in
+        0) printf 'ok (checksum matches)' ;;
+        2) printf 'unchecked (written by 0.9.2 or earlier: no checksum)' ;;
+        *) printf 'FAILED (the checksum does not match)' ;;
+    esac
+}
 
-    # Newest first
-    # shellcheck disable=SC2012
-    while IFS= read -r f; do
-        [[ -z "$f" ]] && continue
-        [[ -f "$f" ]] || continue
+_register_store_subcommands() {
+    register_subcommand \
+        --name "verify" \
+        --category "Backup" \
+        --summary "Check that a snapshot or a backup directory is intact" \
+        --syntax "lamboot-backup verify ID|LABEL|PATH [--backup-dir DIR]" \
+        --arg "ID:A run id, a label or a path" \
+        --example "lamboot-backup verify pre-migration" \
+        --notes "A snapshot carries its own SHA-256, so a changed byte fails. A backup directory is checked against its manifest, SUCCESS.flag and SHA256SUMS. Exit 0 intact, 2 a checksum doesn't match, 4 the structure is invalid. A snapshot from lamboot-backup 0.9.2 or earlier has no checksum, so only its structure is checked, and the result says so." \
+        --offline-capable "false" \
+        --requires-root "false" \
+        --see-also "save,list" \
+        --maturity "stable"
 
-        local ts host entries_count mtime_human
-        ts=$(_parse_snapshot_field "$f" "timestamp")
-        host=$(_parse_snapshot_field "$f" "host")
-        entries_count=$(grep -oE '"bootnum":"[^"]*"' "$f" 2>/dev/null | wc -l | tr -d ' ')
-        [[ "$entries_count" =~ ^[0-9]+$ ]] || entries_count=0
-        mtime_human=$(date -r "$f" -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'unknown')
+    register_subcommand \
+        --name "delete" \
+        --category "Backup" \
+        --summary "Delete a backup from the store" \
+        --syntax "lamboot-backup delete ID|LABEL [--force] [--backup-dir DIR]" \
+        --arg "ID:A run id or a label; a path is refused" \
+        --arg "--force:Allow deleting the newest successful backup of a tool" \
+        --example "sudo lamboot-backup delete pre-migration" \
+        --example "sudo lamboot-backup delete pre-migration --yes" \
+        --notes "Only items inside the store are deleted. The prompt wants the word delete typed unless --yes answers it; --force doesn't, it only lifts the newest-backup protection. The newest successful backup directory of each tool is protected unless --force. Every deletion is recorded in delete.log in the store." \
+        --offline-capable "false" \
+        --requires-root "true" \
+        --see-also "list,verify" \
+        --maturity "stable"
+}
 
-        emit_finding "backup.list.snapshot" "backup" "info" "pass" \
-            "$f" "${ts:-unknown} on ${host:-unknown}; ${entries_count} entries" \
-            "{\"path\":\"$(json_escape "$f")\",\"timestamp\":\"$(json_escape "${ts:-}")\",\"host\":\"$(json_escape "${host:-}")\",\"entry_count\":${entries_count}}" \
-            '{}'
+# ── list, verify, delete ─────────────────────────────────────────────────
 
-        if [[ $LAMBOOT_JSON -eq 0 ]]; then
-            printf '  %s\n' "$f"
-            printf '    timestamp: %s  host: %s  entries: %s\n\n' \
-                "${ts:-unknown}" "${host:-unknown}" "${entries_count}"
+# _run_id_stamp RUNID: 2026-12-24T23-10-25-a1b2c3 -> 2026-12-24T23:10:25Z
+_run_id_stamp() {
+    local id="$1" d="${1:0:10}" t="${1:11:8}"
+    printf '%sT%sZ' "$d" "${t//-/:}"
+}
+
+# _snapshot_structure_problem FILE: print what is wrong with the structure of a
+# snapshot, or nothing when it is fine.
+_snapshot_structure_problem() {
+    local f="$1" order num rec size
+    [[ -f "$f" && ! -L "$f" ]] || { printf 'not a regular file'; return; }
+    size=$(stat -c %s -- "$f" 2>/dev/null || printf 0)
+    (( size > 0 && size <= 4194304 )) || { printf 'empty or too large'; return; }
+    grep -q '"tool":"lamboot-backup"' "$f" || { printf 'not a lamboot-backup snapshot'; return; }
+    [[ "$(_snapshot_field "$f" schema_version)" == "v1" ]] || { printf 'schema_version is not v1'; return; }
+    grep -q '"nvram":{' "$f" || { printf 'no nvram section'; return; }
+    order=$(_snapshot_field "$f" boot_order)
+    [[ -z "$order" || "$order" =~ ^[0-9A-Fa-f]{4}(,[0-9A-Fa-f]{4})*$ ]] || { printf 'boot_order is not a list of boot numbers'; return; }
+    while IFS= read -r rec; do
+        [[ -n "$rec" ]] || continue
+        num="${rec%%"$US"*}"
+        [[ "$num" =~ ^[0-9A-F]{4}$ ]] || { printf 'an entry has a bad boot number'; return; }
+    done < <(_snapshot_entry_records "$f")
+}
+
+_dir_problem() {
+    local d="$1"
+    backup_dir_validate "$d" || { printf 'not a private lamboot backup directory (name, owner or mode)'; return 4; }
+    [[ -f "$d/MANIFEST.json" ]] || { printf 'MANIFEST.json is missing'; return 4; }
+    [[ -f "$d/SUCCESS.flag" ]] || { printf 'SUCCESS.flag is missing: the backup never finished'; return 4; }
+    if [[ -f "$d/SHA256SUMS" ]]; then
+        ( cd "$d" && sha256sum --check --strict --quiet SHA256SUMS >/dev/null 2>&1 ) || { printf 'a stored file does not match SHA256SUMS'; return 2; }
+    fi
+    return 0
+}
+
+do_verify() {
+    local problem rc=0 unchecked=0
+    [[ -n "$OPT_ID" ]] || die_usage "verify needs a snapshot id, label or path"
+    _resolve_backup "$OPT_ID"
+    if [[ "$RES_KIND" == dir ]]; then
+        problem=$(_dir_problem "$RES_PATH") || rc=$?
+        if (( rc == 0 )); then _verify_dir_extras || rc=$?; problem="${VERIFY_EXTRA:-}"; fi
+    else
+        problem=$(_snapshot_structure_problem "$RES_PATH")
+        if [[ -n "$problem" ]]; then
+            rc=4
+        else
+            local src=0
+            _snapshot_check_sum "$RES_PATH" || src=$?
+            case "$src" in
+                0) ;;
+                2) unchecked=1
+                   emit_finding "backup.verify.unchecked" "backup" "warning" "warn" \
+                       "$RES_ID has no checksum" "It was written by lamboot-backup 0.9.2 or earlier, which didn't write one. Its structure is valid; its bytes can't be checked." \
+                       "$(json_object path="$RES_PATH")" '{}' ;;
+                *) problem="the checksum does not match: the file was changed after it was written"; rc=2 ;;
+            esac
         fi
+    fi
+    if (( rc == 0 )); then
+        (( unchecked )) || emit_finding "backup.verify.ok" "backup" "info" "pass" "$RES_ID is intact" "$(terminal_safe "$RES_PATH")" "$(json_object path="$RES_PATH")" '{}'
+        lamboot_finish_report "$EXIT_OK"
+    fi
+    emit_finding "backup.verify.failed" "backup" "error" "fail" "$RES_ID failed verification" "$problem" \
+        "$(json_object path="$RES_PATH" problem="$problem")" \
+        "$(remediation_json backup.verify.failed "Don't restore from it; use another backup" "lamboot-backup list")"
+    lamboot_finish_report "$rc"
+}
 
-        found=$((found + 1))
-    done < <(ls -1t "$dir"/lamboot-backup-*.json 2>/dev/null)
+VERIFY_EXTRA=""
+_verify_dir_extras() {
+    local rc=0
+    VERIFY_EXTRA=""
+    [[ -f "$RES_PATH/esp/esp-manifest.tsv" ]] || return 0
+    _esp_load_lib
+    esp_snapshot_verify "$RES_PATH/esp" || rc=$?
+    if (( rc != 0 )); then
+        VERIFY_EXTRA="the ESP snapshot in esp/ does not verify (the details are above)"
+        (( rc == 2 )) && return 2
+        return 4
+    fi
+    if [[ -f "$RES_PATH/esp/esp-image.img.gz" ]]; then
+        esp_snapshot_image_verify "$RES_PATH/esp" || { VERIFY_EXTRA="the raw image does not verify (the details are above)"; return 2; }
+    fi
+    return 0
+}
 
-    if [[ $found -eq 0 ]]; then
-        emit_finding "backup.list.empty" "backup" "info" "skip" \
-            "No snapshots found" \
-            "No lamboot-backup-*.json files in $dir." "{}" '{}'
-        [[ $LAMBOOT_JSON -eq 0 ]] && printf '  (none)\n'
+_show_backup_dir() {
+    local d="$RES_PATH" st="incomplete"
+    [[ -f "$d/SUCCESS.flag" ]] && st="complete (SUCCESS.flag present)"
+    printf '\nBackup directory: %s\n%s\n' "$(terminal_safe "$d")" "$(printf '=%.0s' {1..72})"
+    printf '  Tool:      %s\n  Run id:    %s\n  Status:    %s\n' \
+        "$(terminal_safe "$(_snapshot_field "$d/MANIFEST.json" tool)")" "$(terminal_safe "$(_snapshot_field "$d/MANIFEST.json" run_id)")" "$st"
+    printf '  Created:   %s\n  Command:   %s\n' \
+        "$(terminal_safe "$(_snapshot_field "$d/MANIFEST.json" timestamp)")" "$(terminal_safe "$(_snapshot_field "$d/MANIFEST.json" command)")"
+    if [[ -f "$d/SNAPSHOT-INFO.json" ]]; then
+        printf '  ESP:       %s file(s), %s bytes, from %s; encrypted: %s; raw image: %s\n' \
+            "$(_snapshot_number "$d/SNAPSHOT-INFO.json" files)" "$(_snapshot_number "$d/SNAPSHOT-INFO.json" bytes)" \
+            "$(terminal_safe "$(_snapshot_field "$d/SNAPSHOT-INFO.json" esp_mount)")" "$(_snapshot_field "$d/SNAPSHOT-INFO.json" encrypted)" \
+            "$(_snapshot_bool "$d/SNAPSHOT-INFO.json" image)"
+        [[ "$(_snapshot_field "$d/SNAPSHOT-INFO.json" label)" == "" ]] || printf '  Label:     %s\n' "$(terminal_safe "$(_snapshot_field "$d/SNAPSHOT-INFO.json" label)")"
+    fi
+    printf '  Files:\n'
+    ( cd "$d" && find . -type f -printf '    %P (%s bytes)\n' | LC_ALL=C sort ) | while IFS= read -r l; do printf '%s\n' "$(terminal_safe "$l")"; done
+    printf '\n'
+    emit_finding "backup.show.parsed" "backup" "info" "pass" "Backup directory displayed" "" "$(json_object path="$d")" '{}'
+    emit_json "$EXIT_OK"
+    exit "$EXIT_OK"
+}
+
+# _list_row KEY ID LABEL DATE TOOL KIND VERIFIED PATH ENTRIES HOST: one record.
+_list_row() { local IFS="$US"; printf '%s\n' "$*"; }
+
+# _list_rows: one US-separated line per backup: sort key, id, label, date,
+# tool, kind, verified, path, entries, host.
+_list_rows() {
+    local f name id tool kind verdict d base run label
+    if [[ -d "$BK_STORE" ]]; then
+        for f in "$BK_STORE"/*.json; do
+            [[ -f "$f" && ! -L "$f" ]] || continue
+            name="${f##*/}"
+            [[ "$BK_STORE" == "$BK_ROOT" ]] && _is_legacy_name "$name" && continue
+            id="${name%.json}"
+            _list_snapshot_row "$f" "$id" "$id"
+        done
+    fi
+    if [[ -d "$BK_ROOT" ]]; then
+        for f in "$BK_ROOT"/lamboot-backup-*.json; do
+            [[ -f "$f" && ! -L "$f" ]] || continue
+            name="${f##*/}"
+            _is_legacy_name "$name" || continue
+            id="${name#lamboot-backup-}"; id="${id%.json}"
+            _list_snapshot_row "$f" "$id" "-"
+        done
+        for d in "$BK_ROOT"/lamboot-*; do
+            [[ -d "$d" && ! -L "$d" ]] || continue
+            base="${d##*/}"
+            [[ "$base" =~ ^lamboot-([a-z0-9][a-z0-9-]*)-($RUN_ID_RE)$ ]] || continue
+            tool="${BASH_REMATCH[1]}"; run="${BASH_REMATCH[2]}"
+            kind=run; label="-"
+            [[ -f "$d/SNAPSHOT-INFO.json" ]] && { kind=esp; label=$(_snapshot_field "$d/SNAPSHOT-INFO.json" label); [[ -n "$label" ]] || label="-"; }
+            if backup_dir_verify "$d"; then verdict="ok"
+            elif [[ ! -f "$d/SUCCESS.flag" ]]; then verdict="INCOMPLETE"
+            else verdict="FAILED"; fi
+            _list_row "$(_run_id_stamp "$run")" "$run" "$label" "$(_run_id_stamp "$run")" "$tool" "$kind" "$verdict" "$d" "" ""
+        done
+    fi
+}
+
+_list_snapshot_row() {
+    local f="$1" id="$2" label="$3" ts host ent verdict v src=0
+    ts=$(_snapshot_field "$f" timestamp); host=$(_snapshot_field "$f" host)
+    ent=$(_snapshot_entry_records "$f" | grep -c . || true); ent=$(as_int "$ent")
+    if [[ -n "$(_snapshot_structure_problem "$f")" ]]; then verdict="FAILED"
+    else
+        _snapshot_check_sum "$f" || src=$?
+        case "$src" in 0) verdict="ok" ;; 2) verdict="unchecked" ;; *) verdict="FAILED" ;; esac
+    fi
+    _list_row "${ts:-0}" "$id" "$label" "${ts:-unknown}" backup nvram "$verdict" "$f" "$ent" "$host"
+}
+
+# _list_disk_copies: on live media the backups of a converted system are on its
+# disk, where lamboot-migrate copies them. Each filesystem is mounted read-only
+# to be read and unmounted again. A copy of a run that is here is not shown.
+LIST_DISK_ROWS=""
+_can_mount_disks() { [[ $EUID -eq 0 ]]; }
+_list_disk_copies() {
+    local disk seen=" "
+    [[ -z "$LAMBOOT_BACKUP_DIR_OPT" ]] && _detect_running_from_live_media || return 0
+    if ! _can_mount_disks; then
+        warn "this is live media: run list with sudo to see the backups that are on the disks too"
+        return 0
+    fi
+    lamboot_on_exit migrate_unmount_probes
+    migrate_found_backup() {
+        local dir="$1" name="${1##*/}" run verdict stamp
+        run="${name#lamboot-migrate-}"
+        [[ ! -e "$BK_ROOT/$name" && "$seen" != *" $run "* ]] || return 0
+        seen+="$run "
+        if [[ ! -f "$dir/SUCCESS.flag" ]]; then verdict="INCOMPLETE"
+        elif [[ -f "$dir/SHA256SUMS" ]] && ! (cd "$dir" && sha256sum --check --strict --quiet SHA256SUMS >/dev/null 2>&1); then verdict="FAILED"
+        else verdict="ok"; fi
+        stamp=$(_run_id_stamp "$run")
+        LIST_DISK_ROWS+=$(_list_row "$stamp" "$run" "copy on $2" "$stamp" migrate run "$verdict" "" "" "")$'\n'
+    }
+    while read -r disk; do
+        migrate_disk_backups ro,noload "$disk"
+    done < <(migrate_other_disks)
+}
+
+do_list() {
+    local rows row id label date tool kind verdict path ent host n=0
+    _backup_dirs
+    _list_disk_copies
+    rows=$({ _list_rows; printf '%s' "$LIST_DISK_ROWS"; } | LC_ALL=C sort -r -t "$US" -k1,1)
+    if (( ! LAMBOOT_JSON )); then
+        printf '\nBackups in %s:\n\n' "$(terminal_safe "$BK_STORE")"
+        [[ "$BK_STORE" != "$BK_ROOT" ]] && printf '(and the run directories in %s)\n\n' "$(terminal_safe "$BK_ROOT")"
+        if [[ -n "$rows" ]]; then
+            printf '  %-31s %-20s %-21s %-10s %-6s %s\n' ID LABEL DATE TOOL KIND VERIFIED
+        fi
+    fi
+    while IFS= read -r row; do
+        [[ -n "$row" ]] || continue
+        IFS="$US" read -r _ id label date tool kind verdict path ent host <<< "$row"
+        n=$((n + 1))
+        emit_finding "backup.list.snapshot" "backup" "info" "pass" "$id" "${date} ${tool} ${kind}, verified: ${verdict}" \
+            "$(json_object id="$id" label="$label" path="$path" timestamp="$date" tool="$tool" kind="$kind" verified="$verdict" host="$host" entry_count:="$(as_int "$ent")")" '{}'
+        if (( ! LAMBOOT_JSON )); then
+            printf '  %-31s %-20s %-21s %-10s %-6s %s\n' "$(terminal_safe "$id")" "$(terminal_safe "$label")" "$(terminal_safe "$date")" \
+                "$(terminal_safe "$tool")" "$kind" "$verdict"
+        fi
+    done <<< "$rows"
+    if (( n == 0 )); then
+        emit_finding "backup.list.empty" "backup" "info" "skip" "No backups found" "Nothing in $BK_STORE or $BK_ROOT." '{}' '{}'
+        (( LAMBOOT_JSON )) || printf '  (none)\n'
+    fi
+    (( LAMBOOT_JSON )) || printf '\n'
+    emit_json "$EXIT_OK"
+    exit "$EXIT_OK"
+}
+
+# _newest_good_backup TOOL: the newest backup directory of TOOL that finished.
+_newest_good_backup() {
+    local tool="$1" d best=""
+    for d in "$BK_ROOT"/lamboot-"$tool"-*; do
+        [[ -d "$d" && ! -L "$d" && -f "$d/SUCCESS.flag" ]] || continue
+        [[ "${d##*/}" =~ ^lamboot-$tool-$RUN_ID_RE$ ]] || continue
+        [[ -z "$best" || "$d" > "$best" ]] && best="$d"
+    done
+    printf '%s' "$best"
+}
+
+do_delete() {
+    local path kind tool="" base newest crc=0
+    require_root
+    [[ -n "$OPT_ID" ]] || die_usage "delete needs a run id or a label"
+    backup_arg_is_path "$OPT_ID" && die_usage "delete takes an id or a label from the store, not a path"
+    _resolve_backup "$OPT_ID"
+    path="$RES_PATH"; kind="$RES_KIND"
+    # Nothing outside the store and its root is ever removed.
+    case "$kind" in
+        snapshot)
+            [[ "$(dirname -- "$path")" == "$BK_STORE" || "$(dirname -- "$path")" == "$BK_ROOT" ]] || die_unsafe "$(terminal_safe "$path") is not inside the store" ;;
+        dir)
+            backup_dir_validate "$path" || die_unsafe "$(terminal_safe "$path") is not a private lamboot backup directory inside $(terminal_safe "$BK_ROOT")" ;;
+    esac
+    base="${path##*/}"
+    if [[ "$kind" == dir && "$base" =~ ^lamboot-([a-z0-9][a-z0-9-]*)-$RUN_ID_RE$ ]]; then
+        tool="${BASH_REMATCH[1]}"
+    elif _is_legacy_name "$base"; then
+        tool="backup"
+    fi
+    if [[ -n "$tool" && "$kind" == dir ]] && (( ! LAMBOOT_FORCE )); then
+        newest=$(_newest_good_backup "$tool")
+        if [[ "$newest" == "$path" ]]; then
+            die_unsafe "$(terminal_safe "$base") is the newest successful backup of $tool; it is the one a rollback needs. Use --force to delete it anyway"
+        fi
+    fi
+    acquire_run_lock
+    confirm_explicit "DELETE the backup $path" delete || crc=$?
+    if (( crc == 2 )); then
+        emit_finding "backup.delete.dry_run" "backup" "info" "pass" "Dry run: nothing was deleted" "Would delete $path" "$(json_object path="$path")" '{}'
+        lamboot_finish_report "$EXIT_OK"
+    elif (( crc != 0 )); then
+        emit_finding "backup.delete.declined" "backup" "info" "skip" "Delete declined" "Nothing was deleted." '{}' '{}'
+        lamboot_finish_report "$EXIT_ABORT"
+    fi
+    if [[ "$kind" == dir ]]; then
+        rm -rf --one-file-system -- "$path" || die "couldn't remove $(terminal_safe "$path")"
+    else
+        rm -f -- "$path" || die "couldn't remove $(terminal_safe "$path")"
+    fi
+    ( umask 077; printf '%s deleted %s by uid %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$path" "$EUID" >> "$BK_STORE/delete.log" ) 2>/dev/null \
+        || warn "couldn't append to $BK_STORE/delete.log"
+    record_action "backup.delete" "$path" "ok" false '{}' null
+    emit_finding "backup.delete.complete" "backup" "info" "pass" "Deleted $RES_ID" "$path" "$(json_object path="$path")" '{}'
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# ── The offline form: an OVMF_VARS.fd file ───────────────────────────────
+#
+# Every virt-fw-vars command line lives in lib/lamboot-varstore.sh. 0.9.2 called
+# options that don't exist (--output json wrote a file named "json",
+# --set-var and --set-variable-bytes were never options), so its offline
+# restore couldn't work.
+#
+# A store has the variables the firmware (and LamBoot) wrote into it, read with
+# varstore_variable, so an offline snapshot records Secure Boot, Setup Mode and
+# the LamBoot state. A variable the store doesn't hold is null (unknown), never
+# a guessed false.
+
+# The reads (virt-fw-vars --print) go to VARS_VIEW: the store itself when it is
+# a file, or a private copy of a block device (a zvol holding a VM's variables,
+# up to 64 MiB), which the library's reader refuses to open by its /dev name.
+# The writes go to the device through varstore_modify, after a backup made with
+# --device. LIBRARY REQUEST: varstore_valid and the readers accept a block
+# device, so this copy can go.
+VARS_VIEW="" VARS_COPY="" VARS_IS_DEVICE=0
+_varstore_load() {
+    declare -F varstore_print >/dev/null || source_lib_file lamboot-varstore.sh
+    varstore_require
+    VARS_VIEW="$OPT_VARS_FILE" VARS_IS_DEVICE=0
+    if _lamboot_is_block "$OPT_VARS_FILE"; then
+        local size
+        VARS_IS_DEVICE=1
+        size=$(_lamboot_device_size "$OPT_VARS_FILE") || die "can't read the size of $(terminal_safe "$OPT_VARS_FILE")"
+        (( size > 0 && size <= 67108864 )) || die "$(terminal_safe "$OPT_VARS_FILE") is $size bytes; a variable store device is at most 64 MiB"
+        [[ -n "$VARS_COPY" ]] || make_temp_file VARS_COPY varstore-view || die "can't make a private copy to read $(terminal_safe "$OPT_VARS_FILE")"
+        head -c "$size" -- "$OPT_VARS_FILE" > "$VARS_COPY" 2>/dev/null || die "can't read $(terminal_safe "$OPT_VARS_FILE")"
+        VARS_VIEW="$VARS_COPY"
+    fi
+    varstore_valid "$VARS_VIEW" || die "$(terminal_safe "$OPT_VARS_FILE") is not a variable store virt-fw-vars can read (a regular file or a block device, not a symlink to a file)"
+}
+
+_EFI_GLOBAL_GUID=8be4df61-93ca-11d2-aa0d-00e098032b8c
+
+# _offline_flag NAME: true, false or null for a one-byte EFI global flag.
+_offline_flag() {
+    local hex
+    hex=$(varstore_variable "$VARS_VIEW" "$1" "$_EFI_GLOBAL_GUID") || { printf 'null'; return 0; }
+    [[ "${hex:0:2}" == 01 ]] && printf 'true' || printf 'false'
+}
+
+# _offline_lamboot_json: the LamBoot state as the online form records it, or null.
+_offline_lamboot_json() {
+    local hex cc="00" code name
+    hex=$(varstore_variable "$VARS_VIEW" LamBootState "$LAMBOOT_VENDOR_GUID") || { printf 'null'; return 0; }
+    code=$((16#${hex:0:2}))
+    case "$code" in 0) name=Fresh ;; 1) name=Booting ;; 2) name=BootedOK ;; 3) name=CrashLoop ;; *) name=Unknown ;; esac
+    cc=$(varstore_variable "$VARS_VIEW" LamBootCrashCount "$LAMBOOT_VENDOR_GUID") || cc=00
+    printf '{"state":"%s","state_code":%d,"crash_counter":%d}' "$name" "$code" "$((16#${cc:0:2}))"
+}
+
+_nvram_read_offline() {
+    local text order entries out num title path timeout_hex="" line
+    _varstore_load
+    order=$(varstore_boot_order "$VARS_VIEW") || die "can't read the boot order from $(terminal_safe "$OPT_VARS_FILE")"
+    entries=$(varstore_boot_entries "$VARS_VIEW") || die "can't read the boot entries from $(terminal_safe "$OPT_VARS_FILE")"
+    text="BootOrder: $order"$'\n'
+    out=$(varstore_print "$VARS_VIEW") || die "can't read $(terminal_safe "$OPT_VARS_FILE")"
+    while IFS= read -r line; do
+        if [[ "$line" =~ ^Timeout[[:space:]]*:[[:space:]]*word:[[:space:]]*0x([0-9a-fA-F]+) ]]; then
+            timeout_hex="${BASH_REMATCH[1]}"
+        fi
+    done <<< "$out"
+    [[ -n "$timeout_hex" ]] && text+="Timeout: $((16#$timeout_hex)) seconds"$'\n'
+    while IFS=$'\t' read -r num title path; do
+        [[ -n "$num" ]] || continue
+        text+="Boot${num^^}* $title"$'\t'"FilePath($path)"$'\n'
+    done <<< "$entries"
+    _nvram_parse_text "$text"
+    _nvram_add_load_options offline
+}
+
+# _restore_offline: restore into the variable store file. The same plan as the
+# online form; an entry comes back through varstore_modify add-boot-entry, byte
+# for byte where the snapshot holds its load option, else with its label and
+# loader path, and the boot order is set afterwards.
+_restore_offline() {
+    local arg="$OPT_ID" n rec crc=0 rc=0 vars_real
+    [[ -n "$arg" ]] || die_usage "restore needs a snapshot id, label or path"
+    [[ -w "$OPT_VARS_FILE" ]] || die "the variable store $(terminal_safe "$OPT_VARS_FILE") isn't writable"
+    _resolve_backup "$arg"
+    [[ "$RES_KIND" == snapshot ]] || die_usage "$(terminal_safe "$arg") is a backup directory, not an NVRAM snapshot"
+    _snapshot_load "$RES_PATH"
+    _nvram_read_offline
+    local current_order="$NV_ORDER" current_timeout="$NV_TIMEOUT" need_timeout=0 need_order=0
+    PL_CREATE=(); PL_MISSING=(); PL_DISK=(); PL_PART=(); PL_LOADER=()
+    _match_entries
+    for n in "${SN_NUMS[@]}"; do
+        [[ -n "${PL_AS[$n]:-}" ]] && continue
+        _devpath_split "${SN_DEVPATH[$n]:-}"
+        if [[ "$DP_KIND" == firmware ]]; then
+            PL_MISSING+=("$n${US}a firmware-created entry; the firmware rebuilds it itself")
+        elif [[ -z "$DP_LOADER" ]]; then
+            PL_MISSING+=("$n${US}the snapshot has no loader path for it")
+        elif (( ! OPT_INCLUDE_ENTRIES )); then
+            PL_MISSING+=("$n${US}not in the variable store; --include-entries recreates it from the snapshot")
+        else
+            PL_CREATE+=("$n"); PL_LOADER[$n]="$DP_LOADER"
+            _assign_number "$n"
+        fi
+    done
+    _restore_effective
+    _keep_others
+    if [[ -n "$SN_ORDER" && -z "$PL_EFFECTIVE" ]]; then
+        emit_finding "backup.restore.empty_order" "backup" "critical" "fail" \
+            "Restore refused: it would leave the boot order empty" "None of the entries in the saved order ($SN_ORDER) exists in $OPT_VARS_FILE and none can be recreated. Nothing was changed. $(_missing_text)" \
+            "$(json_object saved_order="$SN_ORDER")" '{}'
+        lamboot_finish_report "$EXIT_UNSAFE"
+    fi
+    [[ -n "$PL_EFFECTIVE" && "$PL_EFFECTIVE" != "$current_order" ]] && need_order=1
+    [[ "$SN_TIMEOUT" =~ ^[0-9]+$ && "$SN_TIMEOUT" != "$current_timeout" ]] && need_timeout=1
+
+    printf '\nRestore plan (offline):\n  Snapshot:       %s\n  Variable store: %s\n  Current order:  %s\n  Order to write: %s\n' \
+        "$(terminal_safe "$RES_PATH")" "$(terminal_safe "$OPT_VARS_FILE")" "${current_order:-(none)}" "${PL_EFFECTIVE:-(unchanged)}" >&2
+    (( need_timeout )) && printf '  Timeout:        %s -> %s\n' "${current_timeout:-unset}" "$SN_TIMEOUT" >&2
+    for n in "${PL_CREATE[@]}"; do printf '  Recreate Boot%s from %s\n' "${PL_AS[$n]}" "${PL_LOADER[$n]}" >&2; done
+    ((${#PL_NOTES[@]})) && printf '  %s\n' "${PL_NOTES[@]}" >&2
+    printf '\n' >&2
+
+    if (( ${#PL_CREATE[@]} == 0 && need_order == 0 && need_timeout == 0 )); then
+        if (( ${#PL_MISSING[@]} )); then
+            emit_finding "backup.restore.missing_entries" "backup" "warning" "warn" \
+                "${#PL_MISSING[@]} boot entries from the snapshot are not in the variable store" "$(_missing_text)" '{}' '{}'
+            lamboot_finish_report "$EXIT_PARTIAL"
+        fi
+        emit_finding "backup.restore.noop" "backup" "info" "pass" "The variable store already matches the snapshot" "Boot order and timeout are unchanged." '{}' '{}'
+        lamboot_finish_report "$EXIT_NOOP"
+    fi
+    if (( LAMBOOT_DRY_RUN )); then
+        emit_finding "backup.restore.dry_run" "backup" "info" "pass" "Dry run: nothing was changed" \
+            "A real run would back up $OPT_VARS_FILE, then set the boot order to ${PL_EFFECTIVE:-(unchanged)}, the timeout to ${SN_TIMEOUT:-(unchanged)} and recreate ${#PL_CREATE[@]} entries." '{}' '{}'
+        ((${#PL_MISSING[@]})) && { emit_finding "backup.restore.missing_entries" "backup" "warning" "warn" \
+            "${#PL_MISSING[@]} boot entries from the snapshot would stay missing" "$(_missing_text)" '{}' '{}'; rc="$EXIT_PARTIAL"; }
+        lamboot_finish_report "$rc"
     fi
 
-    [[ $LAMBOOT_JSON -eq 1 ]] && emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+    acquire_run_lock
+    _confirm_restore "RESTORE the variable store $OPT_VARS_FILE from $RES_PATH" restore || crc=$?
+    if (( crc != 0 )); then
+        emit_finding "backup.restore.declined" "backup" "info" "skip" "Restore declined" "Nothing was changed." '{}' '{}'
+        lamboot_finish_report "$EXIT_ABORT"
+    fi
+    vars_real=$(realpath -e -- "$OPT_VARS_FILE")
+    if (( VARS_IS_DEVICE )); then
+        backup_before_mutation backup --device "$vars_real"
+    else
+        backup_before_mutation backup "$vars_real"
+    fi
+    info "the variable store is saved in $LAMBOOT_BACKUP_REF"
+
+    local created_numbers=() title incomplete=0
+    for n in "${PL_CREATE[@]}"; do
+        title="${SN_LABEL[$n]:-Boot$n}"
+        (( ${#title} <= 100 )) || title="${title:0:100}"
+        local m="${PL_AS[$n]}" raw=()
+        [[ -z "${SN_LOAD[$n]:-}" ]] || raw=("${SN_LOAD[$n]}")
+        if varstore_modify "$OPT_VARS_FILE" add-boot-entry "$m" "$title" "${PL_LOADER[$n]}" "${raw[@]}"; then
+            created_numbers+=("$n")
+            if (( SN_FORMAT >= 2 )) || _starts_by_itself "${PL_LOADER[$n]}"; then
+                emit_finding "backup.restore.entry_recreated" "backup" "info" "pass" \
+                    "Recreated Boot$m ($title)" "Loader ${PL_LOADER[$n]}. It joins the boot order below." \
+                    "$(json_object bootnum="$m" label="$title" loader="${PL_LOADER[$n]}")" '{}'
+            else
+                incomplete=1
+                emit_finding "backup.restore.entry_recreated" "backup" "warning" "warn" \
+                    "Created Boot$m ($title) without options" "${PL_LOADER[$n]} isn't a known boot loader, and a kernel can't boot without its command line, which this snapshot (0.9.2 or earlier) doesn't record." \
+                    "$(json_object bootnum="$m" label="$title" loader="${PL_LOADER[$n]}")" '{}'
+            fi
+            record_action "nvram.entry.create_offline" "Boot$m" "ok" true "$(json_object label="$title")" "$LAMBOOT_BACKUP_REF"
+        else
+            unset "PL_AS[$n]"
+            PL_MISSING+=("$n${US}virt-fw-vars refused to add it")
+        fi
+    done
+    local final
+    PL_CREATE=("${created_numbers[@]}")
+    _restore_effective
+    _keep_others
+    final="$PL_EFFECTIVE"
+    if [[ -n "$final" ]]; then
+        varstore_modify "$OPT_VARS_FILE" set-boot-order "$final" || die "virt-fw-vars could not set the boot order $final; $(terminal_safe "$OPT_VARS_FILE") is unchanged by that step (the original is in $LAMBOOT_BACKUP_REF)"
+        record_action "nvram.boot_order.set_offline" "$final" "ok" true "$(json_object vars_file="$OPT_VARS_FILE")" "$LAMBOOT_BACKUP_REF"
+    fi
+    if (( need_timeout )); then
+        varstore_modify "$OPT_VARS_FILE" set-timeout "$SN_TIMEOUT" || warn "couldn't set the timeout in $(terminal_safe "$OPT_VARS_FILE")"
+        record_action "nvram.timeout.set_offline" "$SN_TIMEOUT" "ok" true "$(json_object vars_file="$OPT_VARS_FILE")" "$LAMBOOT_BACKUP_REF"
+    fi
+    _nvram_read_offline
+    if [[ -n "$final" && "$NV_ORDER" != "$final" ]]; then
+        emit_finding "backup.restore.verify_failed" "backup" "error" "fail" "The variable store doesn't hold what was written" \
+            "The boot order reads $NV_ORDER, expected $final. The original is in $LAMBOOT_BACKUP_REF." '{}' '{}'
+        lamboot_finish_report "$EXIT_ERROR"
+    fi
+    emit_finding "backup.restore.complete" "backup" "info" "pass" "Restored the boot configuration into the variable store" \
+        "Boot order ${final:-unchanged}, timeout ${SN_TIMEOUT:-unchanged}. The original file is saved in $LAMBOOT_BACKUP_REF." \
+        "$(json_object vars_file="$OPT_VARS_FILE" order="$final")" '{}'
+    if (( ${#PL_MISSING[@]} )); then
+        emit_finding "backup.restore.missing_entries" "backup" "warning" "warn" \
+            "${#PL_MISSING[@]} boot entries from the snapshot are not in the variable store" "$(_missing_text)" '{}' '{}'
+        rc="$EXIT_PARTIAL"
+    fi
+    (( incomplete )) && rc="$EXIT_PARTIAL"
+    lamboot_finish_report "$rc"
 }
 
 # ── CLI ──────────────────────────────────────────────────────────────────
 
-parse_args() {
-    local positional=()
-    while [[ $# -gt 0 ]]; do
-        parse_common_flag "$1"
-        local rc=$?
-        case $rc in
-            1) shift; continue ;;
-            2) _register_subcommands; dispatch_help; exit 0 ;;
-            3) printf 'lamboot-backup %s (lamboot-tools %s)\n' \
-                "$LAMBOOT_TOOL_VERSION" "$LAMBOOT_TOOLKIT_VERSION"; exit 0 ;;
-            4) printf '{"$schema":"https://github.com/lamco-admin/lamboot-tools"}\n'; exit 0 ;;
-            5) shift
-               [[ $# -gt 0 ]] || die "--offline requires a disk path"
-               offline_setup "$1"
-               shift
-               continue ;;
-            0) ;;
-        esac
+# The handler lamboot_parse_args calls for every word that isn't a common flag.
+# It returns how many words it used.
+_backup_option() {
+    case "$1" in
+        save|restore|show|list|verify|delete|help)
+            if [[ -z "$OPT_SUBCOMMAND" ]]; then
+                OPT_SUBCOMMAND="$1"
+            else
+                _backup_positional "$1"
+            fi
+            return 1 ;;
+        --vars-file|--output|--esp|--esp-device|--encrypt-to|--identity)
+            need_value "$@"
+            _backup_assign "$1" "$2"
+            return 2 ;;
+        --vars-file=*|--output=*|--esp=*|--esp-device=*|--encrypt-to=*|--identity=*)
+            _backup_assign "${1%%=*}" "${1#*=}"
+            return 1 ;;
+        --include-entries) OPT_INCLUDE_ENTRIES=1; return 1 ;;
+        --include-esp)     OPT_INCLUDE_ESP=1; return 1 ;;
+        --esp-only)        OPT_ESP_ONLY=1; return 1 ;;
+        --include-disk)    OPT_INCLUDE_DISK=1; return 1 ;;
+        --prune)           OPT_PRUNE=1; return 1 ;;
+        -*) return 0 ;;
+        *)  _backup_positional "$1"; return 1 ;;
+    esac
+}
 
-        case "$1" in
-            --include-entries) OPT_INCLUDE_ENTRIES=1; shift ;;
-            --vars-file)
-                [[ $# -ge 2 ]] || die "--vars-file requires a path argument"
-                OPT_VARS_FILE="$2"; shift 2 ;;
-            save|restore|show|list|help)
-                if [[ -z "$OPT_SUBCOMMAND" ]]; then
-                    OPT_SUBCOMMAND="$1"
-                else
-                    positional+=("$1")
-                fi
-                shift ;;
-            -*)  die "unknown option: $1" ;;
-            *)   positional+=("$1"); shift ;;
+_backup_assign() {
+    case "$1" in
+        --vars-file)   OPT_VARS_FILE="$2" ;;
+        --output)      OPT_OUTPUT="$2" ;;
+        --esp)         OPT_ESP_PATH="$2" ;;
+        --esp-device)  OPT_ESP_DEVICE="$2" ;;
+        --encrypt-to)  OPT_ENCRYPT_TO="$2" ;;
+        --identity)    OPT_IDENTITY="$2" ;;
+    esac
+}
+
+BACKUP_ARGS=()
+_backup_positional() {
+    if [[ "$OPT_SUBCOMMAND" == help ]]; then
+        BACKUP_ARGS+=("$1")
+    elif [[ -z "$OPT_ID" ]]; then
+        OPT_ID="$1"
+    else
+        die_usage "unexpected argument: $(terminal_safe "$1")"
+    fi
+}
+
+parse_args() {
+    local word subcmd=""
+    for word in "$@"; do
+        case "$word" in
+            save|restore|show|list|verify|delete) [[ -z "$subcmd" ]] && subcmd="$word" ;;
+            --help|-h)
+                _register_subcommands
+                dispatch_help ${subcmd:+"$subcmd"}
+                exit $? ;;
+            --) break ;;
         esac
     done
-
-    if [[ "$OPT_SUBCOMMAND" == "help" ]]; then
+    lamboot_parse_args _backup_option "$@"
+    if [[ "$OPT_SUBCOMMAND" == help ]]; then
         _register_subcommands
-        if [[ ${#positional[@]} -gt 0 ]]; then
-            dispatch_help "${positional[0]}"
-        else
-            dispatch_help
-        fi
-        exit 0
+        if [[ ${#BACKUP_ARGS[@]} -gt 0 ]]; then dispatch_help "${BACKUP_ARGS[0]}"; else dispatch_help; fi
+        exit $?
     fi
-
-    # First positional after subcommand becomes OPT_FILE
-    [[ ${#positional[@]} -gt 0 ]] && OPT_FILE="${positional[0]}"
+    if [[ ${#LAMBOOT_POSITIONAL[@]} -gt 0 ]]; then
+        [[ -z "$OPT_ID" ]] || die_usage "unexpected argument after --: $(terminal_safe "${LAMBOOT_POSITIONAL[0]}")"
+        OPT_ID="${LAMBOOT_POSITIONAL[0]}"
+    fi
+    case "$OPT_SUBCOMMAND" in
+        show|list|verify|delete) require_offline_form "$OPT_SUBCOMMAND" "snapshots are files in the store; use --vars-file for a VM's variable store" ;;
+    esac
 }
 
 main() {
     parse_args "$@"
-
-    [[ -z "$OPT_SUBCOMMAND" ]] && die "no subcommand (try: lamboot-backup help)"
-
+    [[ -n "$OPT_SUBCOMMAND" ]] || die_usage "no subcommand (try: lamboot-backup help)"
     case "$OPT_SUBCOMMAND" in
         save)    do_save ;;
         restore) do_restore ;;
         show)    do_show ;;
         list)    do_list ;;
-        *)       die "unknown subcommand: $OPT_SUBCOMMAND" ;;
+        verify)  do_verify ;;
+        delete)  do_delete ;;
+        *)       die_usage "unknown subcommand: $OPT_SUBCOMMAND" ;;
     esac
 }
 
-main "$@"
+# Run main only when this file is executed, not when a test sources it.
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi

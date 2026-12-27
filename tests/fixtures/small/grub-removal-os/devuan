@@ -1,0 +1,5 @@
+NAME="Devuan GNU/Linux"
+PRETTY_NAME="Devuan GNU/Linux 6 (excalibur)"
+ID=devuan
+ID_LIKE=debian
+VERSION_ID="6"

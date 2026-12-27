@@ -10,6 +10,491 @@ Versioning: hybrid model per `SPEC-LAMBOOT-TOOLKIT-V1.md` §8 — unified
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-27
+
+This release makes the tools that change a system safer to run, and adds the
+commands and flags the documentation had promised. The first section lists what
+behaves differently for someone who used 0.9.2.
+
+### Read this first: confirmations
+
+`--yes` answers the confirmation of the operation you named on the command
+line. `--auto` runs routine steps and doesn't answer that confirmation, except
+for `lamboot-repair`'s plan and its ESP unmount. `--force` answers routine
+questions only, except in `lamboot-backup restore`. A step beyond what you
+named asks for a typed word that no flag answers: Rolling back onto the
+running disk, removing GRUB at once, erasing a partition that holds data for
+Method C, a critical doctor step or a package install, and each VM's power
+change under `lamboot-pve-migrate run --manage-power`.
+
+- Breaking: `--auto` and `--force` alone no longer answer `lamboot-migrate
+  to-uefi`. Scripts need `--yes`.
+- Breaking: `lamboot-migrate rollback` asks for the word `rollback` where 0.9.2
+  took `yes`. A script that piped `yes` needs `--yes`.
+- Breaking: `lamboot-migrate to-lamboot --remove-grub` no longer removes GRUB
+  in the same run. It arms the removal; `--remove-grub=now` is the immediate
+  form.
+- `lamboot-esp clean --apply --auto` removes the tool's own temporary files
+  only. Anything else needs `--yes`.
+- A typed word can be piped in. Off a terminal the tool waits 120 seconds
+  (`LAMBOOT_CONFIRM_TIMEOUT`) and then declines.
+
+### `to-uefi`: A converted disk keeps booting, and never ends without a loader
+
+- Fixed: A converted disk didn't boot under Legacy firmware, although `to-uefi`, `verify` and the guide said it did. The conversion now makes a BIOS boot partition and installs GRUB for BIOS into it, and puts the old first MiB back when that fails or is interrupted. When it can't keep Legacy boot, it says so before anything is written.
+- Fixed: `--bootloader lamboot` without `lamboot-install` converted the disk and left it with no loader the firmware finds. It's now refused before anything is written, and no run finishes without a loader at `\EFI\BOOT\BOOTX64.EFI`.
+- Fixed: `to-uefi --bootloader lamboot` stopped when `lamboot-install` installed LamBoot and left something to do, before the disk had a loader that UEFI could start. It now finishes, names what is left and exits 2. `to-lamboot` does the same.
+- Fixed: Under Method B the backup lay only in the live system's memory and was gone after a restart, so `rollback` had nothing to work from. It's now also copied to `/var/backups` on the converted disk. The run says so, or exits 2 with the command that copies it. `rollback` and `--stage` fetch it back on live media, and `status` and `lamboot-backup list` show it there.
+- Fixed: `rollback` stopped on a BIOS boot, and wherever `efibootmgr` was missing or failed, because its own safety backup needed the firmware entries. It now skips them, says so, and saves the start of the disk and its table with the files.
+- Fixed: `rollback` from live media wrote the converted system's `fstab` into the live system. It now mounts the converted system, also for a Method B backup.
+- Fixed: `rollback` refused the backup of a disk that was already GPT, with no serial or WWN, because nothing in it identified the disk. The GPT identifier is now recorded at backup time.
+- Fixed: Rolling back a disk that was GPT before left it without its backup table.
+- Fixed: `rollback` left a filesystem the run had shrunk at its smaller size. It now grows it back to its partition, or prints the command.
+- Fixed: On Debian, Ubuntu and their derivatives, `rollback` left the system without `grub-pc`, which the conversion had removed, so GRUB updates no longer reached the BIOS boot code. `rollback` now installs it again. Where `apt-get` would change anything beyond the GRUB packages, as with Proxmox VE's `proxmox-grub`, it prints the command instead, and so does a Method C rollback.
+- Fixed: On Debian a converted system couldn't have Secure Boot on, because the conversion didn't install the signed GRUB. Debian and Ubuntu now get `grub-efi-amd64-signed` where apt offers it.
+- Fixed: An MBR `PARTUUID` name in `fstab`, `crypttab`, the kernel command line or a boot loader configuration stopped matching after the conversion. It's now listed, rewritten and restored by `rollback`, or the conversion is refused.
+- Fixed: `lamboot-repair rollback` under BIOS, without efivarfs or with a failing `efibootmgr` left the firmware entries as they were without saying so. It now restores the files and the ESP, and says which part it left.
+- Fixed: A `to-uefi` dry run reported steps as done and ended with "Migration complete." It now says what a real run would do.
+- Fixed: `status` said no boot loader was installed on a BIOS system that
+  starts GRUB from the boot sector.
+- Changed: The loader packages are proven before the first write (`preflight` has the package manager resolve the transaction), and Fedora, RHEL and openSUSE packages are installed before the disk is changed, so no step after the point of no return depends on the network.
+- Changed: `rollback` and `verify` choose a backup by the disk's identity and refuse with a list when it isn't clear. A root filesystem that spans several disks is refused.
+- Changed: LamBoot's boot entry is called `LamBoot`, the name `lamboot-install` looks for, and no longer `LamBoot-migrated` and a date. `rollback` still removes the old form.
+- Changed: With shim, the `LamBoot` entry starts shim, is the only one and is first
+  in `BootOrder`. `rollback` removes every `LamBoot` entry on the ESP the run
+  created, and names them.
+- Changed: `to-lamboot`, on a system whose `LamBoot` entry starts LamBoot
+  directly with shim beside it, makes the entry through shim and removes the
+  direct one. With Secure Boot on and no certificate, what boots today stays
+  first.
+- Changed: After a BIOS-booted run with LamBoot, the run says how to enroll LamBoot's certificate before you turn Secure Boot on.
+- `--bootloader lamboot` installs shim and the signed LamBoot when both are there, and otherwise says before converting that Secure Boot must stay off.
+- The fallback path gets the distribution's shim with its signed GRUB when both are there, so the first UEFI boot can have Secure Boot on; otherwise the run says it must stay off.
+- A disk that is already GPT with GRUB in a BIOS boot partition gets an ESP and the loader only; the run no longer calls that a partition table conversion.
+- A failing `update-grub`, `grub2-mkconfig`, `grub-mkconfig` or `update-bootloader` ends the run.
+- Changed: A missing program is reported with your system's install command,
+  and `preflight` goes on to report whether there's room for the ESP.
+- `--keep-legacy-mbr` is still accepted and changes nothing.
+- New: `--method B` shrinks a single-device btrfs, checked before and after, before it shrinks the partition, so a disk whose btrfs root runs to the last sector (Fedora) can be converted from live media. This has run on a Fedora 45 MBR disk and on the GPT disk a default install makes. From the running system the refusal names the reason and the ways out.
+- New: `--root-partition` names the target's root for Method B when the tool
+  can't tell, and `--shrink-partition` allows a partition that isn't the root
+  to be shrunk for the ESP. A data partition is no longer shrunk without it,
+  and a preflight or dry run that would need to shrink a mounted root exits 4.
+- New: Method C (`--method C --esp-disk`) puts the ESP on a second disk and
+  never writes the root disk. Under UEFI such a system needs both disks in the
+  firmware's boot order, or GRUB stops at a `grub>` prompt. `preflight` runs
+  every check and changes nothing, `--stage` resumes an interrupted run,
+  including one stopped before the new ESP was formatted, and `--reboot` and
+  `--cmdline` are new too.
+- New: The boot entry a BIOS-booted run can't write is made at the first UEFI boot by a one-shot (`boot-entry-armed`).
+- New: `status` and `verify` say through what LamBoot is started, with the
+  command that puts a direct entry right, and say when shim still starts an
+  older signed copy.
+- New: The conversion's check and `verify` report a `grub.cfg` on the ESP that
+  searches for a filesystem `/boot` isn't on.
+- Method B finds a btrfs root in a subvolume.
+- The GRUB removal's first proof, and `diagnose`'s last-boot verdict, no longer pass on a `LoaderInfo` left by an earlier boot.
+
+### GRUB removal
+
+- `to-lamboot --remove-grub` arms the removal for the first boot where LamBoot
+  proves it booted the system. `remove-grub status`, `--disarm` and `rollback`
+  follow it.
+- Where the package manager can't remove GRUB's packages with shim kept, GRUB
+  is disabled instead of the run being refused: Its boot entries and ESP files
+  go, the packages stay, and the tool says "disabled". Both forms move the
+  distribution's `BOOT*.CSV` to the backup, write LamBoot's own, and leave no
+  GRUB that the firmware's fallback path would start.
+- `status`, `verify` and `lamboot-diagnose` report what a package update puts
+  back.
+- The removal asks the engine before it installs LamBoot, so a removal that
+  would be refused changes nothing.
+- Where there's no GRUB for the system on the ESP, the run and its dry run say
+  there's nothing to remove and exit 3.
+- An armed removal that can't run is reported by every `lamboot-migrate`
+  command and in the journal.
+
+### Changes you'll notice
+
+- `lamboot-doctor`: `--auto` and `--yes` no longer apply a critical step or
+  install a package. Those steps ask for the typed word, and no flag answers
+  it. The doctor exits 2 while an error or critical finding is unresolved, runs
+  every fix as an argument list (no text goes to a shell), and keeps `clean`
+  and `restore` inside the ESP. `clean` and `restore` exit 2 when a step failed
+  or still needs you, and `clean` removes nothing from the ESP unless every file
+  was copied first. It runs `lamboot-repair` once for all the findings that one run
+  answers, and no longer calls a run with nothing left to do a failed step.
+- `lamboot-diagnose`: Without root, what it can't read is reported as
+  "requires root" instead of a false critical. Secure Boot off is a warning,
+  setup mode is its own finding, and kernels and bootloaders are counted
+  wherever the layout keeps them (a BLS-only, UKI-only or `EFI/GRUB` system is
+  no longer called broken). The crash counter is judged against the policy
+  threshold, so a count of 2 isn't critical. `--offline DISK` scans the target
+  and nothing of the host, and refuses a target it can't read with exit 4. An
+  LVM volume, which has no partition devices of its own, works as a target. A
+  disk a running VM holds open, or the host has mounted or built on, is only
+  read, never written. A root filesystem inside LVM or encryption on that disk
+  isn't opened, and the checks that need it say so.
+- `lamboot-migrate`: `rollback` checks the whole backup before it writes
+  anything, and refuses one that is incomplete or isn't a `to-uefi` backup
+  with exit 4, without calling `sgdisk`. A GRUB removal asks for a typed word
+  that no flag answers. Partition names come from the kernel, so `nbd`, `md`,
+  `zd` and by-id devices work. A guard that can't read the disk refuses
+  instead of passing. `--backup-dir` names one exact backup directory.
+- `lamboot-repair` and `lamboot-esp`: Nothing runs `fsck` on a mounted ESP; a
+  read-only ESP is unmounted for the check only with `--auto`, `--yes` or the
+  typed word `unmount`, and mounted again with its own options. `esp deploy --dry-run` writes, mounts and removes
+  nothing. `esp clean` lists exactly what it would remove, keeps `.bak` files,
+  and asks before it deletes (`--yes`, `--auto` and `--force` answer for what
+  0.9.2 removed). A healthy mounted ESP is no longer called
+  damaged. Offline BLS regeneration refuses with exit 6 instead of running guest
+  code on the host.
+- `lamboot-repair`: When LamBoot is on the ESP and no firmware entry starts it, it
+  creates one, without putting it first where Secure Boot would refuse it. A problem it repaired is reported as repaired, not as failed, and a
+  run that leaves a critical or error problem unrepaired exits 2.
+- `lamboot-repair`: A shim fallback with `fbx64.efi` beside it (stock Fedora)
+  is no longer reported as broken, and a real GRUB is no longer taken for
+  shim. It adds `run`, `preview`, `rollback`, `--category`, `--finding`,
+  `--reset-counter` and `--interactive`. Before a filesystem repair it saves an
+  image of the ESP, which `rollback --restore-image` writes back. `lamboot-esp` adds `status`,
+  `list --files`, `mount`, `repair` and more `clean` categories. Both name the
+  package of a missing program, and `help` of an unknown name exits 1.
+- `lamboot-backup`: `restore` says what it would do on a dry run, recreates a
+  deleted entry, and refuses an order that would leave no entry before it
+  writes anything. `restore` and `delete` take `--yes`, and `restore --force`
+  answers as in 0.9.2. A sample systemd timer and service for a scheduled
+  `save` ships under the examples. A missing program is named with its package.
+- `lamboot-nvram`: Reads every device-path form `efibootmgr` prints, treats an
+  entry whose path it can't read as unknown (never a duplicate or dead), and
+  restores an entry in place. A bare `--` stops option parsing. `clean --apply`
+  and `restore --apply` run as in 0.9.2 when no terminal is on standard input
+  (the backup comes first), ask for the word at a terminal, and take `--yes`.
+  A normal user finds `efibootmgr` in `/usr/sbin`, and a missing program is
+  named with its package. It has `help`, `help SUBCOMMAND`, and `--version`
+  prints the toolkit version like the other tools.
+- `lamboot-signing-keys`: `generate-hierarchy` never overwrites existing keys
+  (exit 4, naming the files). `--passphrase` takes `prompt`, `file:`, `fd:` and
+  `env:`, and a literal secret is refused so it never reaches a command line.
+  `mok-enroll` checks a certificate by what it says, DER or PEM.
+- `lamboot-uki-build`: The objcopy backend places each section from the
+  stub's own layout, builds kernels past 16 MiB, and re-reads its output.
+- `lamboot-inspect`: `dump` writes a private, redacted bundle by default. A
+  file it can't read or parse is never reported as passing. The post-boot
+  verdict service is hardened (it runs read-only with no network and a system
+  call filter) and is skipped, not failed, on a host with no trust log.
+- Every tool: A value flag with no value is an error, and a usage error exits
+  1. `--json-schema` prints the real envelope schema with the tool's name. The
+  `command` field of the JSON holds the argument list that ran, with secrets
+  and webhook tokens replaced by `***`. A second run of a tool that changes
+  something exits 8 while the first holds the lock. Exit codes 8 and 127 are
+  documented.
+- Installing: `make install` puts down every library file, the verdict service
+  and the examples; `make uninstall` removes everything `make install`,
+  `make install-inlined` and `make install-pve` put down; the single-file tools
+  load with no library directory.
+- `lamboot-signing-keys` and `lamboot-uki-build`: A passphrase is asked for
+  only when standard input is a terminal and neither `--yes` nor `--auto` was
+  given; otherwise the run exits 7 and names `file:`, `fd:` and `env:`.
+  `mok-delete --yes` works again, as in 0.9.2.
+- `lamboot-pve-setup`, `-fleet` and `-migrate`: Nothing is changed on a node
+  without cluster quorum, and a dry run there exits 1. A declined rollback or
+  conversion reports a failure and no longer a pass. A missing `--hookscript`
+  is refused with exit 7 before anything changes.
+- `lamboot-pve-monitor`: A run of one VM no longer becomes the fleet's
+  baseline, and a repeated change from OVMF to SeaBIOS alerts again. The
+  monitor units start on a node with no `/var/log/lamboot`, and name the
+  monitor where it was installed.
+- `lamboot-diagnose`: The fallback loader is named by what the file holds
+  (or said to be unknown), no longer by the files beside it.
+
+### Added
+
+- `lamboot-migrate to-uki` builds, signs and places a unified kernel image and
+  sets up the kernel-update hook for it; `rollback` removes what it set up.
+- `lamboot-uki-build measure`, `install`, `remove` and `install-hook`, with
+  kernel-update hooks for Debian, kernel-install and pacman.
+- `lamboot-signing-keys export`, `enroll`, `backup`, `restore-backup`,
+  `sbat-bump` and `mok-enrollment-wizard`; `status` reads PK, KEK, db and dbx.
+- `lamboot-pve-fleet audit`, `lamboot-pve-migrate preflight` and `run`,
+  `lamboot-pve-setup status` and `verify-ovmf`, and the units
+  `lamboot-monitor.timer` and `lamboot-pve-monitor.service`, installed and left
+  off.
+- `help` and `help SUBCOMMAND` in every tool, including `lamboot-inspect`, the
+  Proxmox monitor and the OVMF builder, which also gained `--version` and
+  `--dump-registry`. `lamboot-inspect --dump-registry` prints JSON like the
+  others; `--dump-registry=records` keeps the old form. The man pages have
+  OPTIONS and EXAMPLES.
+- A page for every finding id, at
+  `https://lamco.ai/products/lamboot-tools/findings/<id>/`, which is the
+  address findings carry. `lamboot-toolkit explain` also takes an instance id
+  of a family, and `explain --list` names every id.
+- `lamboot-diagnose --fail-on LEVEL`, `--min-severity LEVEL`, category words
+  (`lamboot-diagnose nvram`) beside `--category`, a closing summary line,
+  `--with-remediation` and `--suggest-next-command`. New findings compare the
+  installed kernels with the boot entries, check each entry's files, say when
+  the fallback loader can't boot under Secure Boot, and report LamBoot's
+  version.
+- `lamboot-toolkit list` and `list --json` (every tool), `status --json`,
+  `doctor`, `explain` and `update --check`, which prints the installed version
+  and never uses the network. `run` takes only `lamboot-*` tools, and `verify`
+  exits non-zero when a tool is missing.
+- `lamboot-backup save LABEL` with a backup store (labels, ids, `list`,
+  `show`, `verify`, `delete`, `--backup-dir`), snapshots of the ESP as a tree
+  or a raw image with `--encrypt-to`, `restore --include-entries`, and an
+  offline form for an OVMF variable store. The snapshot code is in
+  `lib/lamboot-esp-snapshot.sh` for the other tools.
+- `lib/lamboot-varstore.sh`, one adapter for `virt-fw-vars` that backup,
+  repair and signing-keys share, with the boot order and timeout settable.
+- Every bash tool: `--dump-registry` prints the help registry as JSON. `lamboot-repair`
+  and `lamboot-esp` take a backup before they change anything, refuse when they
+  can't, and take `--backup-dir` to choose where it goes.
+- Sample units in the examples directory for a scheduled central diagnosis
+  report.
+- Packages: `lamboot-toolkit-pve` (the Proxmox tools, their units, the VM
+  hookscript, a sample `fleet.toml` and a logrotate file), a standalone
+  `lamboot-migrate` package, and an arm64 `lamboot-tools` package from
+  apt.lamco.ai. The Proxmox tools install with `scripts/install-pve`, which
+  needs no `make` (a stock Proxmox node has none). The Debian, RPM and Arch packages
+  enable the `lamboot-inspect` verdict service on install.
+- `scripts/help-to-man` and man pages for `lamboot-pve-monitor` and
+  `lamboot-pve-ovmf-vars`.
+
+### Changed
+
+- The bundled `lamboot-capcheck` is 0.1.8 (was 0.1.2) and the bundled
+  `lamboot-reader` is 0.2.1 (was 0.1.0), both built from their published
+  tags. The reader's exit codes changed: A usage error exits 1 (it was 2),
+  and 2 now means only that `compare-cmdline` found drift. A selector that
+  matches nothing exits 0 with the first entry and a warning on stderr. It
+  finds GRUB's files under `/boot/grub2` on its own, and where `grub.cfg`
+  loads its entries with `blscfg` (Fedora, RHEL) and the answer can't be
+  known, it refuses instead of naming a wrong entry.
+  `lamboot-capcheck` kept its exit codes and JSON fields: A warning still
+  exits 2, which its help and man page now say. Three check texts were
+  reworded (setup mode, the TPM permission skip, kernel command line drift).
+  The third-party license notices of both were regenerated.
+- `lamboot-diagnose`: `bootloader.grub.default_entry` and `.cmdline_drift` say
+  "Not readable on this system" (info, `context.reason` `blscfg-unread`) where
+  the reader refuses for `blscfg`. The default entry is a fallback warning only
+  when the reader reports a selector that matched nothing, a `grub.cfg` naming
+  another default than `/etc/default/grub` is its own warning, and the reader's
+  other warnings are listed in `context.reader_warnings`. A GRUB directory the
+  user can't search is reported with the reader's reason, not as a missing
+  `grub.cfg`.
+- `lamboot-migrate`: The preflight's GRUB drift check is an info skip on a
+  `blscfg` system, not a warning, and `migrate.reader.cmdline_drift` carries the
+  two command lines instead of the first line of the reader's JSON.
+- `publish/vendor-binaries.sh` finds its build output under `CARGO_TARGET_DIR`
+  when that is set.
+
+### Fixed
+
+- `to-uefi` on a system without `partprobe` (a stock Debian, which doesn't install parted) stopped after it had converted
+  the disk to GPT, because the kernel didn't show the new ESP.
+- `lamboot-migrate rollback` says that the UEFI packages the conversion installed stay installed.
+- `--offline` took a qcow2 image for a raw disk where the `file` program isn't installed.
+- `lamboot-diagnose` skipped the check that a bootloader is an intact UEFI program where the `file` program isn't installed.
+- `lamboot-signing-keys mok-enroll` and `mok-delete` take a PEM certificate (the `.crt` that `generate` writes), which
+  mokutil refused, and no longer report a request as staged when mokutil skipped it.
+- `lamboot-nvram clean` removed entries that start the same kernel with different options, as duplicates. It now
+  removes an entry only when partition, loader and options are all the same, and keeps BootCurrent's.
+- `lamboot-nvram restore` gives a recreated entry its options back, and finds an entry by what it starts, not
+  by its number.
+- `lamboot-backup restore --include-entries` brings an entry back with its options, byte for byte, also on
+  efibootmgr 17 and from an `OVMF_VARS` file. An entry is found by what it starts, not by its number.
+- `lamboot-doctor --offline`: A fallback or fstab step is given to run on the
+  system itself, since an offline repair has neither.
+- `lamboot-repair --offline`: A boot entry that doesn't name the disk's own
+  root filesystem is no longer written. Under `--regen auto` the host writer
+  takes over from a `kernel-install` that got it wrong.
+- `--offline`: The help says a virtual machine's disk needs the machine off, on
+  every node of a cluster.
+- `make install` as root from your own checkout or tarball leaves root's files.
+  Before, the Python packages kept your ownership, and `lamboot-repair
+  --offline` refused to write boot entries.
+- `lamboot-doctor --offline`: A fallback, fstab or filesystem check step is
+  given to run on the system itself, since an offline repair has none of them.
+- `lamboot-diagnose --offline`: An ESP that the disk's own fstab mounts is no
+  longer reported as missing from it.
+- `lamboot-repair`: A run that only warns no longer says the system appears
+  healthy.
+- `lamboot-doctor clean` and `restore`: A preview names each file, an ESP with
+  nothing stale ends clean, and a file that was written whole is no longer
+  counted as failed because FAT can't keep its owner.
+- `lamboot-diagnose` and `lamboot-doctor`: An empty BootOrder names
+  `lamboot-repair`, which sets it, and no longer says no command applies.
+- `lamboot-doctor --json`: The report of a repair it runs goes to standard
+  error, so standard output is one JSON document.
+- `lamboot-migrate to-lamboot` and `to-uefi` print nothing but the JSON on
+  standard output under `--json`; installer messages go to standard error.
+- `lamboot-diagnose` warns when LamBoot is on the ESP and no boot entry starts
+  it, as after a firmware reset, and `lamboot-doctor` points to
+  `lamboot-repair`.
+- `lamboot-diagnose` no longer reports a healthy BIOS system as critical for
+  having no EFI System Partition, and on such a system an MBR disk isn't a
+  warning. On a UEFI system whose ESP isn't mounted it says to mount it, not
+  to run `to-uefi`.
+- A snapshot taken while openSUSE was converted doesn't boot after a rollback:
+  its `fstab` or its initrd still names the ESP. Where the boot menu starts
+  btrfs snapshots, `to-uefi` now writes the ESP's `fstab` line with `nofail`
+  (which doesn't help an initrd that waits for the ESP), and `rollback` names
+  the snapshots made since the conversion, which may not boot.
+- On openSUSE, `verify` no longer exits 2 after a conversion, and
+  `lamboot-repair`, `lamboot-esp` and the loader identification know the names
+  its ESP uses, `shim.efi` and `grub.efi`.
+- A conversion of openSUSE sets `LOADER_TYPE="grub2-efi"` and
+  `SECURE_BOOT="yes"`, so its package updates reach the ESP. GRUB for BIOS
+  stays at the version it has then. `rollback` restores the file.
+- Method C takes a GPT root disk that has no ESP, the default of openSUSE and
+  Fedora under BIOS. It was refused as not being an MBR disk.
+- The refusal for lack of room no longer offers Method B where the last
+  partition can't give the room. For a swap partition it prints the commands
+  that free it.
+- `--disk` and `--esp-disk` naming two disks now say what to type.
+- `lamboot-migrate rollback` no longer leaves a kernel that can't boot. On
+  openSUSE, and elsewhere dracut stores device waits (Ubuntu 26.04), a kernel
+  installed after the conversion got an initrd that waited for the ESP, so
+  after the rollback the boot ended in dracut's emergency shell. 0.9.2 has the
+  fault too. Rollback now rebuilds such initrds, exits 2 and prints the command
+  when it can't. Where the boot menu names a removed kernel or lacks an installed
+  one, rollback makes it again, and exits 2 when it can't.
+- After a rollback that needs a repair first, the closing lines say so, and only
+  then what to switch or detach.
+- `rollback` removes every firmware entry on the ESP it deletes, also the ones
+  the distribution's updates made (openSUSE's `opensuse-secureboot`), with one
+  disk and with the ESP on a second one.
+- `lamboot-pve-setup setup --role` and `--fleet-id` were lost at the VM's first start, when the hookscript rewrote the per-VM JSON from `fleet.toml` and tags alone, and a VM with neither got an empty role and fleet id. The values now stay until `setup` runs without the option or `teardown` removes them.
+- `lamboot-pve-fleet exec` (0.9.2 too) dropped the guest tool's error output when it also printed something else, and said nothing when the command was still running after 60 seconds or the guest agent gave no answer. It now passes the errors to stderr and says why there is no result, and `verify` says when it timed out.
+- `lamboot-pve-migrate prep-uefi --method B` (0.9.2 too) replaced whatever was on `ide2`, usually the cloud-init drive, `finalize-uefi` emptied it, and the live ISO could end up last in the boot order. The ISO now goes in a free slot, `finalize-uefi` puts the boot order back, and the machine type stays as it is (`--machine q35` sets it), because q35 renames the guest's network card. A SCSI controller UEFI firmware can't read and a missing ISO are refused before anything changes.
+- `lamboot-pve-migrate prep-uefi --method C` put the ESP disk at `scsi9` (0.9.2 too), which UEFI firmware on Proxmox VE doesn't read, so the VM didn't boot from it. It now goes on `scsi7` or lower, and a VM whose SCSI controller or boot disk the firmware can't read is refused before anything changes.
+- `lamboot-pve-migrate prep-uefi --dry-run` passed a VM with a disk that can't be snapshotted. It now names the disk and its storage.
+- `lamboot-pve-migrate prep-uefi` and `finalize-uefi` read a guest's
+  configuration once, not once for every possible disk name (over a hundred
+  calls, a minute and a half on a small node), and check the quorum first. A
+  snapshot that Proxmox refuses is reported with its reason.
+- `to-lamboot` refuses a system that starts only from unified kernel images.
+  LamBoot's installer writes entries without an initrd there and puts LamBoot
+  first, and the machine didn't boot.
+- `status` no longer says "Ready" about a conversion it hasn't checked. It names
+  `preflight`, for a GPT disk too.
+- `lamboot-migrate verify` knows systemd-boot, rEFInd and Limine as installed
+  loaders. It called the fallback foreign on a healthy systemd-boot system. It
+  also no longer adds up files, boot entries and images as if each were a kernel.
+- The scan, the ESP inventory and `status` recognize Limine by its program under
+  any name and by `limine.conf`. They looked only for `limine.cfg`, which
+  versions before 8 used.
+- A refused `preflight` says how to see the way out of each refusal, and the
+  commands in a fix are printed on lines of their own.
+- A Method C rollback from live media no longer mounts the second disk's ESP as
+  the converted system's root.
+- The Method C plan no longer promises a boot with the second disk detached on
+  a system whose next initrd would wait for that disk.
+- `make install` over an older install replaces every file on systems whose
+  `install` is uutils coreutils (Ubuntu 26.04), where the old library files
+  stayed in place. An install step that fails now stops the install with an
+  error, for the Proxmox tools too.
+- `lamboot-pve-setup` asks for hookscript 0.8.5 or later (an older one can
+  block a VM start), refuses one with no version line, and names the command
+  that installs it.
+- Every `help SUBCOMMAND` page gives its tool's reference page on lamco.ai.
+- The `doc_url` that `lamboot-doctor` attaches to a capcheck check finding is
+  `https://github.com/lamco-admin/lamboot-tools/<domain>`. The slash before
+  the domain was missing, which glued the domain onto the repository name.
+- `make install` installs `lamboot-capcheck-bridge.sh`. It was left out, so
+  an installation made with the Makefile never used `lamboot-capcheck` in
+  `lamboot-doctor`, even with the program on `PATH`. The packages installed
+  it themselves and weren't affected.
+- A tool whose shared library can't be loaded says so and exits 127. It used
+  to carry on without its functions and loop forever on "command not found",
+  holding a CPU core. A build made with one `PREFIX` and installed under
+  another was enough to get there.
+- `lamboot-diagnose --json` is valid JSON when the MOK list is empty, and
+  `lamboot-doctor --json` carries the findings. `lamboot-esp` stops pointing
+  at a `lamboot-repair --apply` flag that doesn't exist, and reads the
+  version the installer writes.
+- `lamboot-migrate` finds the ESP without `sgdisk`, reports a check that
+  couldn't run instead of passing it, rewrites `fstab` through a file beside it
+  (a line indented or with no final newline no longer breaks it), and registers
+  the loader the GRUB installer wrote under a label for what it boots.
+- A JSON envelope is valid UTF-8 whatever the input held, and a control
+  character in a path can't forge output or a prompt.
+
+### Packaging fixes
+
+- Every install and package now holds the findings pages, so
+  `lamboot-diagnose explain` and `lamboot-toolkit explain` work on an installed
+  system. They also hold the doctor's policy table.
+- `make install-inlined` installs the library directory too, and an install for
+  any prefix sets the paths in its units.
+- The packages no longer depend on gawk. The RPMs require `/usr/bin/awk`, the
+  Arch package depends on `awk`, and the deb packages declare no awk.
+- The release script writes and checks every place the version is written. The
+  standalone `lamboot-migrate` spec carries the tool's version again.
+- The RPM spec built the source package but not the binaries. Three lines of a
+  file list sat in the install step. The spec, the prebuilt spec and the
+  standalone spec now build, and the prebuilt and source specs install the same
+  files.
+- The apt.lamco.ai version is `0.10.0+lamco1-1`, which sorts above Debian's
+  `0.10.0+ds-1`. A plain `-1` revision sorted below it, so a host with both
+  sources installed Debian's package, which has no capcheck, reader or inspect.
+- One table (`packaging/dependencies.tsv`) decides each channel's dependencies.
+  `openssl`, `binutils`, `parted`, `virt-firmware` and `bubblewrap` are
+  recommended now; the tools call them and declared them nowhere.
+- Man pages carry the build's date and no clock time or path, and an
+  apostrophe is written the way groff expects. The release tarball and the
+  standalone `lamboot-migrate` tarball are byte-identical for the same tree.
+- The Arch package verifies the release signature, and its `.SRCINFO` matches
+  its `PKGBUILD`. One tool, `publish/release-version.py`, writes the version
+  into every file that carries it and checks they agree.
+- Every mirrored file (lamboot-inspect and its package, `esp-deploy.sh`, the
+  Proxmox monitor, OVMF builder, hookscript and units) is tracked, and a
+  test compares each with its source at the commit the checksum file records.
+
+### Known limits
+
+- What has run on virtual machines: Conversion and rollback on Debian 13 with
+  GRUB, including interrupted runs, rescue and Secure Boot; on Debian 13 with
+  LamBoot, with Secure Boot; on Ubuntu 26.04, with Secure Boot; Method B on
+  Fedora 45 MBR and GPT disks from live media, and from another Debian system;
+  Method C on a Fedora 45 MBR disk and on openSUSE Leap 16.0's default layout;
+  Method A on openSUSE after its swap was removed or made smaller; a rollback
+  after kernel updates on openSUSE, Ubuntu and Fedora; and on Proxmox VE, a conversion
+  booted under BIOS and the refusal to remove `proxmox-grub`.
+- Not yet proven on a real guest: Secure Boot on a converted Fedora or
+  openSUSE, LamBoot with Method B or C or outside Debian, Method C outside
+  Fedora and openSUSE, the UEFI boot of a converted Proxmox VE node, and the
+  rescue steps with a separate `/boot` or LVM.
+- Root on LVM or dm-crypt, a hybrid MBR, a disk with Windows, and a btrfs
+  filesystem on several devices aren't converted or shrunk.
+- `rollback` refuses a backup that 0.9.2 made. Restoring by hand from its files
+  leaves a shrunk filesystem at its smaller size.
+- After GRUB removal or disabling, a lost LamBoot boot entry is made again
+  only where `\EFI\BOOT\` holds shim with its fallback program. The plan, the
+  dry run and `status` say when it isn't.
+- rEFInd, Limine and Windows are recognized and checked by their files and
+  firmware entries. No release test has booted a machine with them.
+- LamBoot 0.17.1 doesn't start a system that has only unified kernel images, and
+  `to-lamboot` refuses one.
+- A run under BIOS can't enroll LamBoot's certificate, so Secure Boot with
+  LamBoot needs the certificate already trusted, or enrolled afterward.
+
+### Tool versions
+
+Every tool of this repository that changed since 0.9.2 has a new version of its
+own, so `--version`, the JSON `version` field and the man pages tell it from
+0.9.2's: `lamboot-backup 0.8.0`, `lamboot-diagnose 0.8.0`,
+`lamboot-doctor 0.9.0`, `lamboot-esp 0.8.0`, `lamboot-migrate 0.8.0`,
+`lamboot-nvram 0.2.0`, `lamboot-pve-fleet 0.9.0`, `lamboot-pve-migrate 0.2.0`,
+`lamboot-pve-setup 0.8.0`, `lamboot-repair 0.8.0`,
+`lamboot-signing-keys 0.8.0`, `lamboot-toolkit 0.8.0` and
+`lamboot-uki-build 0.8.0`. `lamboot-inspect`, `lamboot-pve-monitor` and
+`lamboot-pve-ovmf-vars` carry LamBoot's version.
+
+### Testing
+
+- The nightly fleet-test workflow never ran a fleet test: it ended successfully
+  without testing anything. It's switched off, and nothing is posted from it.
+
 ## [0.9.2] — 2026-12-02 — installs beside LamBoot's package; lamboot-nvram installed; capcheck 0.1.2
 
 A fix release that goes with LamBoot 0.17.0. The toolkit and LamBoot's own
@@ -889,7 +1374,7 @@ first post-`to-uefi` end-to-end test) immediately after v0.7.0 cut.
 Empirically derived from 9 commits + uncommitted changes since `v0.3.0`,
 covering three minor-version-worthy features and ~18 bug fixes.
 Also normalizes per-tool `LAMBOOT_TOOL_VERSION` drift back onto the
-umbrella per `~/lamco-admin/projects/lamboot/VERSIONING-POLICY.md` §5
+umbrella per the project's versioning policy (§5)
 (`lamboot-migrate` 1.0.0 → 0.7.0; `lamboot-pve-{setup,fleet}` 0.2.0 → 0.7.0).
 
 ### Added
@@ -1059,8 +1544,8 @@ rewrite).
 - `lamboot-tools-0.2.0.tar.gz` → `0d876863a13c5cd4aabd0e557727f4c49dad517d0eb78b85707df0e40d701e6b`
 - `lamboot-migrate-1.0.0.tar.gz` → `600db8bf9f43019d25e9626dbc70ea717a0cbfd73e4d80b3bc442354d97558b2`
 
-**Post-release distribution channels are owned by lamco-admin** and are
-out of dev-repo scope. Tracked at `~/lamco-admin/pipelines/lamboot-tools/`:
+**Post-release distribution channels are handled by the release procedure**
+and are out of dev-repo scope:
 - Copr publishing (RELEASE.md §13) — two Copr projects per R22 dual-packaging
 - Announcement (RELEASE.md §14) — blog, social, downstream email
 

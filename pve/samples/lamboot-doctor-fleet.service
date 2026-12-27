@@ -1,0 +1,14 @@
+[Unit]
+Description=LamBoot doctor, report only, in every running guest
+Documentation=https://github.com/lamco-admin/lamboot-tools
+
+[Service]
+Type=oneshot
+# Report only: --dry-run changes nothing in any guest. The JSON goes to the
+# journal; a run that finds a critical problem exits 2 and shows as failed.
+ExecStart=/usr/bin/lamboot-pve-fleet exec --all -- lamboot-doctor --dry-run --json
+User=root
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

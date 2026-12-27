@@ -1,0 +1,17 @@
+#!/usr/bin/bash
+# Stands in for a distro's kernel-install: writes the entry the host writer
+# would write for the Debian fixture, from files it reads in the guest root.
+[[ "$1" == add && -n "$2" ]] || exit 2
+ver="$2"
+read -r mid < /etc/machine-id
+read -r opts < /etc/kernel/cmdline
+{
+    echo "title      Debian GNU/Linux forky/sid ($ver)"
+    echo "version    $ver"
+    echo "machine-id $mid"
+    echo "sort-key   debian"
+    echo "linux      /boot/vmlinuz-$ver"
+    echo "initrd     /boot/initrd.img-$ver"
+    echo "options    $opts"
+} > "/boot/efi/loader/entries/debian-$ver.conf"
+echo "argv: $*" > /boot/efi/ran.txt

@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:lamco:lamboot-tools:envelope:v1",
+  "title": "lamboot-tools JSON envelope",
+  "description": "The document every lamboot-tools tool prints with --json. Fields not listed here may appear (additive changes keep schema_version v1).",
+  "type": "object",
+  "required": [
+    "schema_version", "tool", "version", "toolkit_version", "timestamp", "host",
+    "run_id", "command", "dry_run", "exit_code", "summary", "findings",
+    "actions_taken", "backup_dir"
+  ],
+  "properties": {
+    "schema_version": {"const": "v1"},
+    "tool": {"type": "string", "minLength": 1},
+    "version": {"type": "string"},
+    "toolkit_version": {"type": "string"},
+    "timestamp": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "host": {"type": "string"},
+    "run_id": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9a-f]{6}$"},
+    "command": {"type": "string"},
+    "dry_run": {"type": "boolean"},
+    "exit_code": {"type": "integer", "minimum": 0, "maximum": 255},
+    "summary": {
+      "type": "object",
+      "required": ["status", "findings_total", "findings_by_severity"],
+      "properties": {
+        "status": {"enum": ["pass", "warn", "fail", "noop", "error", "unsafe", "abort"]},
+        "findings_total": {"type": "integer", "minimum": 0},
+        "findings_by_severity": {
+          "type": "object",
+          "required": ["critical", "error", "warning", "info"],
+          "properties": {
+            "critical": {"type": "integer", "minimum": 0},
+            "error": {"type": "integer", "minimum": 0},
+            "warning": {"type": "integer", "minimum": 0},
+            "info": {"type": "integer", "minimum": 0}
+          }
+        },
+        "fail_on": {"enum": ["info", "warning", "error", "critical", "none"], "description": "Present when the tool filters: the lowest severity that makes the run fail."},
+        "min_severity": {"enum": ["info", "warning", "error", "critical", "none"], "description": "Present when the tool filters: findings below it are counted but left out of findings[]."},
+        "findings_hidden": {"type": "integer", "minimum": 0, "description": "Present when the tool filters: how many findings min_severity left out of findings[]."}
+      }
+    },
+    "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
+    "actions_taken": {"type": "array", "items": {"$ref": "#/$defs/action"}},
+    "backup_dir": {"type": ["string", "null"]},
+    "data": {"type": "object", "description": "Tool-specific detail block (lamboot-nvram, lamboot-inspect)."}
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "required": ["id", "category", "severity", "status", "title", "message", "context", "remediation"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "category": {"type": "string"},
+        "severity": {"enum": ["critical", "error", "warning", "info"]},
+        "status": {"enum": ["pass", "warn", "fail", "skip"]},
+        "title": {"type": "string"},
+        "message": {"type": "string"},
+        "context": {"type": "object"},
+        "remediation": {"type": ["object", "null"], "properties": {
+          "summary": {"type": "string"},
+          "command": {"type": "string"},
+          "doc_url": {"type": "string"},
+          "action": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "The fix as an argv a program can run without a shell; never sudo."},
+          "risk": {"enum": ["safe", "moderate", "destructive"]}
+        }}
+      }
+    },
+    "action": {
+      "type": "object",
+      "required": ["action", "target", "result", "reversible", "backup_ref", "dry_run", "details"],
+      "properties": {
+        "action": {"type": "string"},
+        "target": {"type": "string"},
+        "result": {"enum": ["ok", "fail", "skipped", "abort"]},
+        "reversible": {"type": "boolean"},
+        "backup_ref": {"type": ["string", "null"]},
+        "dry_run": {"type": "boolean"},
+        "details": {"type": "object"}
+      }
+    }
+  }
+}

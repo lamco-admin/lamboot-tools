@@ -35,12 +35,12 @@ tests/fixtures/*.img
 # Coverage + bats output
 .bats-tmp/
 coverage/
-# Mirrored files at release-build time (canonical source in lamboot-dev)
-tools/lamboot-inspect
-tools/lamboot-inspect-alternative
-tools/lamboot_inspect/
-man/lamboot-inspect.1
-website/tools/lamboot-inspect.md
+# The mirrored files (lamboot-inspect and its package, esp-deploy.sh, the pve
+# monitor, OVMF builder, hookscript and units) are tracked: publish/mirror-*.sh
+# refreshes them and tests/packaging-mirrors.bats compares them with their
+# source at the commit MIRROR-CHECKSUMS.txt records.
+.pytest_cache/
+.benchmarks/
 # Cargo build outputs for crates/
 crates/*/target/
 crates/*/Cargo.lock

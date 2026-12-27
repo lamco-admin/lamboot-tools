@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    remove|deconfigure)
+        # An armed GRUB removal runs this program at the next boot: cancel it, which
+        # removes nothing from the system.
+        armed=/var/lib/lamboot-tools/remove-grub.armed.json
+        if [ -f "$armed" ] && grep -qF '"/usr/bin/lamboot-migrate"' "$armed"; then
+            lamboot-migrate remove-grub --disarm ||
+                echo "warning: the armed GRUB removal could not be canceled; remove $armed" >&2
+        fi
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

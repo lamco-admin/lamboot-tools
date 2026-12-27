@@ -1,0 +1,2 @@
+UUID=3333-4444 /boot/efi vfat defaults 0 2
+UUID=a3db4e2c-e3cc-4961-b0f5-240f153e6722 / btrfs defaults 0 0

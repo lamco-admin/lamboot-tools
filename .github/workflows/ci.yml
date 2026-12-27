@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Run by hand on any branch, so a branch can be checked before it is merged:
+  #   gh workflow run ci.yml --ref BRANCH
+  workflow_dispatch:
 
 jobs:
   shellcheck:
@@ -29,7 +32,7 @@ jobs:
           #   SC2317  "command appears unreachable": dispatch tables and
           #           register_subcommand callbacks are invoked indirectly
           failures=0
-          for f in lib/*.sh tools/lamboot-* pve/tools/lamboot-* .githooks/pre-commit scripts/* publish/*.sh; do
+          for f in lib/*.sh tools/lamboot-* pve/tools/lamboot-* .githooks/pre-commit scripts/* publish/*.sh packaging/*/*.sh; do
             [ -f "$f" ] || continue
             case "$f" in *.py|*.pyc) continue ;; esac
             if head -1 "$f" | grep -qE '^#!.*(bash|sh)'; then
@@ -54,7 +57,7 @@ jobs:
       - name: bash syntax check
         run: |
           failures=0
-          for f in lib/*.sh tools/lamboot-* pve/tools/lamboot-* .githooks/pre-commit scripts/* publish/*.sh; do
+          for f in lib/*.sh tools/lamboot-* pve/tools/lamboot-* .githooks/pre-commit scripts/* publish/*.sh packaging/*/*.sh; do
             [ -f "$f" ] || continue
             case "$f" in *.py|*.pyc) continue ;; esac
             if head -1 "$f" | grep -qE '^#!.*(bash|sh)'; then
@@ -93,6 +96,13 @@ jobs:
             bash -n "$t"
           done
 
+      - name: Inlined tools run with no library directory
+        run: |
+          for t in build/inlined/lamboot-*; do
+            env -i PATH=/usr/bin:/bin LAMBOOT_LIB_DIR=/nonexistent "$t" --version >/dev/null \
+              || { echo "::error file=$t::an inlined tool needs a library directory"; exit 1; }
+          done
+
       - uses: actions/upload-artifact@v4
         with:
           name: build-artifacts
@@ -126,12 +136,19 @@ jobs:
       - name: Install bats-core + dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bats jq file util-linux
+          # Every program a test declares with lbt_need, so nothing is skipped here:
+          # partitioning, signing, firmware variables, the sandbox, and the
+          # package builds that the packaging tests run.
+          sudo apt-get install -y bats jq file util-linux fdisk gdisk dosfstools mtools \
+            efibootmgr openssl python3 python3-virt-firmware sbsigntool binutils \
+            systemd-ukify systemd-boot-efi gnupg bubblewrap logrotate parallel xxd ovmf \
+            rpm cpio dpkg-dev debhelper dh-python python3-all python3-pytest lintian fakeroot
 
       - name: Run bats suite (core CLI)
         run: |
           if ls tests/*.bats >/dev/null 2>&1; then
-            bats tests/*.bats
+            # GNU parallel is installed above; the suites run this way in development too.
+            bats --jobs 4 tests/*.bats
           else
             echo "No core bats tests found; skipping"
           fi
@@ -172,21 +189,26 @@ jobs:
         if: startsWith(matrix.image, 'ubuntu')
         run: |
           apt-get update
-          apt-get install -y make util-linux coreutils bash efibootmgr file
+          apt-get install -y make util-linux coreutils findutils bash efibootmgr file
 
       - name: Install dependencies (Fedora)
         if: startsWith(matrix.image, 'fedora')
         run: |
-          dnf install -y make util-linux coreutils bash efibootmgr file
+          dnf install -y make util-linux coreutils findutils bash efibootmgr file
 
       - name: Install dependencies (openSUSE)
         if: startsWith(matrix.image, 'opensuse')
+        # A minimal openSUSE container may have no awk, which the tools call; gawk
+        # is the distribution's usual provider. Nothing here needs GNU awk.
         run: |
-          zypper install -y make util-linux coreutils bash efibootmgr file
+          zypper install -y make util-linux coreutils findutils gawk bash efibootmgr file
 
       - name: make install
         run: |
-          make install PREFIX=/tmp/install
+          make install PREFIX=/tmp/install ENABLE_UNITS=0
+          make install-pve PREFIX=/tmp/install
+          # The Proxmox tools run from their own prefix with nothing set.
+          env -i PATH=/usr/bin:/bin /tmp/install/bin/lamboot-pve-setup --version
 
       - name: Substantive smoke tests (exercise real behavior)
         run: |
@@ -212,8 +234,10 @@ jobs:
             # 2. --json-schema: emits schema envelope
             if out=$($tool --json-schema 2>/dev/null); then
               case "$out" in
-                *'"$schema"'*'github.com/lamco-admin/lamboot-tools'*) ;;
-                *) echo "::error::$tool --json-schema missing schema URL"; fail=1 ;;
+                # The envelope schema is a JSON Schema whose $id is a URN (it was a
+                # repository URL until 0.10.0).
+                *'"$schema"'*'urn:lamco:lamboot-tools:envelope:v1'*) ;;
+                *) echo "::error::$tool --json-schema doesn't print the envelope schema (no \$schema, or no urn:lamco:lamboot-tools:envelope:v1 id)"; fail=1 ;;
               esac
             fi
 
@@ -266,14 +290,38 @@ jobs:
 
       - name: make uninstall
         run: |
-          make uninstall PREFIX=/tmp/install
-          # Verify removal
-          remaining=$(find /tmp/install -name 'lamboot-*' 2>/dev/null | wc -l)
+          make uninstall PREFIX=/tmp/install ENABLE_UNITS=0
+          # Verify removal: no file at all, not only lamboot-* names
+          remaining=$(find /tmp/install ! -type d 2>/dev/null | wc -l)
           if [ "$remaining" -gt 0 ]; then
             echo "::error::uninstall left $remaining files behind"
-            find /tmp/install -name 'lamboot-*'
+            find /tmp/install ! -type d
             exit 1
           fi
+
+  packaging:
+    name: packaging (ship rule, specs, debs, version sites)
+    runs-on: ubuntu-latest
+    needs: [shellcheck, syntax]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bats jq file rpm cpio dpkg-dev debhelper dh-python python3-all lintian fakeroot
+
+      - name: Packaging tests
+        run: |
+          # The library ship rule, a staged install and uninstall, a real
+          # offline rpmbuild and dpkg-buildpackage (amd64 and arm64), lintian,
+          # the dependency table, the mirror checksums and the Copr, PPA and
+          # Homebrew files. None contacts a package service.
+          bats tests/packaging-*.bats
+
+      - name: Version sites agree
+        run: |
+          if [ -f publish/release-version.py ]; then python3 publish/release-version.py check; else echo "publish/ isn't in this tree"; fi
 
   verify-claims:
     name: verify claims appendix

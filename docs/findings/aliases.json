@@ -1,0 +1,32 @@
+[
+ {
+  "old": "backup.list.no_dir",
+  "new": "backup.list.empty",
+  "status": "renamed",
+  "since": "0.10.0"
+ },
+ {
+  "old": "backup.restore.not_uefi",
+  "new": "toolkit.not_applicable",
+  "status": "retired",
+  "since": "0.10.0"
+ },
+ {
+  "old": "backup.save.not_uefi",
+  "new": "toolkit.not_applicable",
+  "status": "retired",
+  "since": "0.10.0"
+ },
+ {
+  "old": "kernel.VER.initrd",
+  "new": "kernel.initrd",
+  "status": "renamed",
+  "since": "0.10.0"
+ },
+ {
+  "old": "migrate.method_c.no_second_disk",
+  "new": "migrate.method_c.carrier_refused",
+  "status": "renamed",
+  "since": "0.10.0"
+ }
+]

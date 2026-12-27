@@ -3,7 +3,7 @@
 # Updated by: tests/fixtures/regen/<fixture>.sh (commit this file after regen).
 #
 # These hashes were generated on 2026-04-22 by running regen-all.sh on
-# pve.a.lamco.io (sgdisk + sfdisk + mkfs.fat + mkfs.ext4 + cryptsetup +
+# a build host (sgdisk + sfdisk + mkfs.fat + mkfs.ext4 + cryptsetup +
 # losetup + python3). Each image is a synthetic disk designed to trip a
 # specific check in lamboot-diagnose / lamboot-esp / lamboot-migrate.
 #

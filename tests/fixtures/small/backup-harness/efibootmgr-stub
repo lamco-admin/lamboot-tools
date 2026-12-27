@@ -1,0 +1,119 @@
+#!/bin/bash
+# A stand-in for efibootmgr that keeps its firmware state in plain files.
+#
+#   STUB_NVRAM   state directory:  order, timeout, current, entries/NNNN
+#   STUB_LOG     every call is appended here, one line
+#   STUB_STYLE   18 (default): no File(...) in the path, "dp:" lines under -v,
+#                              refuses a BootOrder naming a missing entry
+#                17: File(...) paths, no "dp:" lines, accepts any BootOrder
+#   STUB_LAX     1: accept any BootOrder whatever the style (a firmware that
+#                doesn't refuse); the tool's own check must catch the order
+#   STUB_FAIL    a word (create, bootorder, timeout, delete, list): that call fails
+#
+# An entry file holds the exact "-v" lines of the entry (header, then dp: lines
+# in style 18). Created entries need STUB_NVRAM/parts: "PARTUUID DISK PART".
+nv="${STUB_NVRAM:?}"
+style="${STUB_STYLE:-18}"
+printf '%s\n' "efibootmgr $*" >> "${STUB_LOG:-/dev/null}"
+
+fail_if() { [[ "${STUB_FAIL:-}" == "$1" ]] && { printf 'efibootmgr: stub failure (%s)\n' "$1" >&2; exit 1; }; return 0; }
+
+show() {
+    local verbose="$1" f hdr
+    [[ -f "$nv/current" ]] && printf 'BootCurrent: %s\n' "$(cat "$nv/current")"
+    [[ -f "$nv/timeout" ]] && printf 'Timeout: %s seconds\n' "$(cat "$nv/timeout")"
+    [[ -f "$nv/next" ]] && printf 'BootNext: %s\n' "$(cat "$nv/next")"
+    [[ -f "$nv/order" ]] && printf 'BootOrder: %s\n' "$(cat "$nv/order")"
+    for f in "$nv"/entries/*; do
+        [[ -f "$f" ]] || continue
+        if [[ "$verbose" == 1 ]]; then
+            if [[ "$style" == 17 ]]; then
+                # old style: no dp:/data: lines, loader as File(...)
+                grep -v '^ ' "$f" | awk -F'\t' '{
+                    if (match($2, /\)\/\\/)) { pre = substr($2, 1, RSTART); rest = substr($2, RSTART + 2); print $1 "\t" pre "/File(" rest ")" }
+                    else print }'
+            else
+                cat "$f"
+            fi
+        else
+            head -n 1 "$f" | cut -f1
+        fi
+    done
+}
+
+order_ok() {
+    local list="$1" n
+    [[ "${STUB_LAX:-0}" == 1 || "$style" == 17 ]] && return 0
+    IFS=',' read -ra items <<< "$list"
+    for n in "${items[@]}"; do
+        if [[ ! -f "$nv/entries/${n^^}" ]]; then
+            printf 'Invalid BootOrder order entry value%s\n' "$list" >&2
+            printf 'efibootmgr: entry %s does not exist\n' "$n" >&2
+            exit 1
+        fi
+    done
+}
+
+verbose=0 create=0 extra="" bootnum="" disk="" part="" label="" loader="" delete=0 setorder="" settimeout="" deltimeout=0 active="" inactive=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --version) printf 'efibootmgr version %s\n' "$style"; exit 0 ;;
+        -v|--verbose) verbose=1 ;;
+        -q|--quiet) ;;
+        -c|--create) create=1 ;;
+        -b|--bootnum) bootnum="${2^^}"; shift ;;
+        -@|--append-binary-args) extra=$(od -An -tx1 -v -- "$2" | tr -s ' \n' ' '); shift ;;
+        -d|--disk) disk="$2"; shift ;;
+        -p|--part) part="$2"; shift ;;
+        -L|--label) label="$2"; shift ;;
+        -l|--loader) loader="$2"; shift ;;
+        -B|--delete-bootnum) delete=1 ;;
+        -o|--bootorder) setorder="$2"; shift ;;
+        -t|--timeout) settimeout="$2"; shift ;;
+        -T|--delete-timeout) deltimeout=1 ;;
+        -a|--active) active=1 ;;
+        -A|--inactive) inactive=1 ;;
+        *) printf 'efibootmgr: unknown option %s\n' "$1" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+mkdir -p "$nv/entries"
+if (( create )); then
+    fail_if create
+    [[ -n "$bootnum" && -n "$disk" && -n "$part" && -n "$loader" ]] || { printf 'efibootmgr: create needs -b -d -p -l\n' >&2; exit 2; }
+    [[ -f "$nv/entries/$bootnum" ]] && { printf 'efibootmgr: Boot%s already exists\n' "$bootnum" >&2; exit 1; }
+    uuid=$(awk -v d="$disk" -v p="$part" '$2 == d && $3 == p { print $1; exit }' "$nv/parts" 2>/dev/null)
+    [[ -n "$uuid" ]] || { printf 'efibootmgr: could not find %s partition %s\n' "$disk" "$part" >&2; exit 1; }
+    # style 18 prints the loader straight after the partition, style 17 inside File()
+    printf 'Boot%s* %s\tHD(%s,GPT,%s,0x800,0x1e8000)/%s\n      dp: 04 01 2a 00 (stub)\n' "$bootnum" "$label" "$part" "$uuid" "$loader" > "$nv/entries/$bootnum"
+    [[ -z "$extra" ]] || printf '    data:%s\n' "${extra% }" >> "$nv/entries/$bootnum"
+    if [[ -f "$nv/order" ]]; then printf '%s,%s\n' "$bootnum" "$(cat "$nv/order")" > "$nv/order"; else printf '%s\n' "$bootnum" > "$nv/order"; fi
+    exit 0
+fi
+if (( delete )); then
+    fail_if delete
+    [[ -f "$nv/entries/$bootnum" ]] || { printf 'efibootmgr: entry %s does not exist\n' "$bootnum" >&2; exit 1; }
+    rm -f "$nv/entries/$bootnum"
+    [[ -f "$nv/order" ]] && printf '%s\n' "$(tr ',' '\n' < "$nv/order" | grep -vx "$bootnum" | paste -sd,)" > "$nv/order"
+    exit 0
+fi
+if [[ -n "$bootnum" && ( $inactive -eq 1 || -n "$active" ) ]]; then
+    f="$nv/entries/$bootnum"; [[ -f "$f" ]] || exit 1
+    if (( inactive )); then awk -v n="Boot$bootnum" 'NR==1 && index($0, n "*") == 1 { sub(/\*/, " ") } { print }' "$f" > "$f.new" && mv "$f.new" "$f"; fi
+    exit 0
+fi
+if [[ -n "$setorder" ]]; then
+    fail_if bootorder
+    order_ok "$setorder"
+    printf '%s\n' "${setorder^^}" > "$nv/order"
+    exit 0
+fi
+if [[ -n "$settimeout" ]]; then
+    fail_if timeout
+    printf '%s\n' "$settimeout" > "$nv/timeout"
+    exit 0
+fi
+(( deltimeout )) && { rm -f "$nv/timeout"; exit 0; }
+fail_if list
+show "$verbose"

@@ -1,0 +1,22 @@
+# Every file in lib/ is listed here, as "ship" or "noship". The Makefile reads
+# this list to decide what `make install` puts in the library directory, and
+# tests/packaging-ship-rule.bats fails when a file in lib/ appears in neither
+# list, appears twice, or is listed without existing. A new library file needs
+# one line here and no other packaging edit: the Makefile, the RPM %files globs
+# and every package that runs `make install` pick it up.
+#
+# ship    NAME           installed in the library directory (executable for .py)
+# noship  NAME  REASON   stays in the source tree only
+
+ship    lamboot-toolkit-lib.sh
+ship    lamboot-toolkit-help.sh
+ship    esp-deploy.sh
+ship    lamboot-capcheck-bridge.sh
+ship    lamboot-varstore.sh
+ship    lamboot-esp-snapshot.sh
+ship    lamboot-grub-removal.sh
+ship    lamboot-offline-sandbox.sh
+ship    lamboot-reader-bridge.sh
+ship    lamboot-finding-families.tsv
+ship    _nvram_set_first_boot.py
+noship  lamboot-envelope.schema.json  Embedded in the library and in lamboot_toolkit/envelope.py by tests/support/embed-schema.py; the packages ship the embedded copy.

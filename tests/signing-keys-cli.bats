@@ -16,11 +16,11 @@ teardown() {
 }
 
 require_jq() {
-    command -v jq >/dev/null 2>&1 || skip "jq not installed"
+    lbt_need jq
 }
 
 require_openssl() {
-    command -v openssl >/dev/null 2>&1 || skip "openssl not installed"
+    lbt_need openssl
 }
 
 @test "signing-keys --version prints tool + toolkit version" {
@@ -190,7 +190,10 @@ require_openssl() {
 @test "signing-keys generate actually creates RSA-2048 keypair" {
     require_openssl
     # Generate with a known passphrase via stdin
-    run bash -c "echo 'test-pass-$$' | $TOOL generate --type db --output '$TMP_DIR/it' --force <<EOF
+    # setsid: the tool asks for the passphrase on the controlling terminal, never on
+    # stdin, so with a terminal attached this waited for someone to type; without one
+    # it exits 7 and the test skips.
+    run bash -c "echo 'test-pass-$$' | setsid $TOOL generate --type db --output '$TMP_DIR/it' --force <<EOF
 test-pass-$$
 test-pass-$$
 EOF"

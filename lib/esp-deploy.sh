@@ -1,5 +1,5 @@
 #!/bin/bash
-# lamboot-dev/lib/esp-deploy.sh — canonical ESP file-layout primitives.
+# esp-deploy.sh: canonical ESP file-layout primitives.
 #
 # Purpose
 # -------
@@ -11,10 +11,9 @@
 #   * lamboot-tools' offline deploy    source the mirrored copy at
 #                                      /usr/lib/lamboot-tools/lib/esp-deploy.sh
 #
-# Mirror flow: lamboot-tools-dev/publish/mirror-from-lamboot-dev.sh copies
-# this file at release-build time and records its sha256 in
-# MIRROR-CHECKSUMS.txt for drift detection. Per
-# docs/specs/SPEC-LAMBOOT-TOOLKIT-V1.md §14.2 canonical-source-map.
+# Mirror flow: LamBoot's source holds the original. lamboot-tools copies it when
+# a release is built and records its sha256 in MIRROR-CHECKSUMS.txt, so a
+# difference shows.
 #
 # Design rules (intentionally narrow)
 # -----------------------------------
@@ -395,11 +394,25 @@ esp_remove_by_manifest() {
     local mf="${esp}/${LAMBOOT_ESP_MANIFEST_REL}"
     [[ -f "$mf" ]] || return 1
 
+    # The manifest sits on the ESP, which anyone holding a boot stick can write:
+    # a line must never make rm leave the ESP.
+    local real_esp
+    real_esp=$(realpath -e -- "$esp") || return 1
+
     local first=1
-    local hash path full current
+    local hash path full current real_dir
     while IFS=$'\t' read -r hash path _; do
         if (( first )); then first=0; continue; fi
         full="${esp}/${path}"
+        [[ "$path" == /* ]] && { _esp_warn "skipping absolute manifest path: ${path}"; continue; }
+        case "/${path}/" in
+            */../*|*//*) _esp_warn "skipping unsafe manifest path: ${path}"; continue ;;
+        esac
+        real_dir=$(realpath -e -- "$(dirname -- "$full")" 2>/dev/null) || continue
+        case "$real_dir" in
+            "$real_esp"|"$real_esp"/*) ;;
+            *) _esp_warn "skipping ${path}: resolves outside the ESP"; continue ;;
+        esac
         [[ -f "$full" ]] || continue
         if [[ "$keep_bls" == "1" ]] && [[ "$path" == loader/entries/* ]]; then
             continue

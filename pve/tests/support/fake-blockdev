@@ -1,0 +1,4 @@
+#!/bin/bash
+# A stand-in for blockdev --getsize64, for a file the test lets pass as a device.
+[ "$1" = --getsize64 ] && [ -e "$2" ] && { stat -c %s -- "$2"; exit 0; }
+exit 1

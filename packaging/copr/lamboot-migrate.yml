@@ -1,50 +1,34 @@
-# Copr package configuration for standalone lamboot-migrate
+# Copr project: @lamco/lamboot-migrate (the standalone BIOS to UEFI tool)
 #
-# Per R22 of the toolkit design spec: lamboot-migrate ships BOTH as
-# a subpackage of lamboot-tools AND as a standalone distro package.
-# This Copr project publishes the standalone form.
-#
-# R22 is dual-PACKAGING (one source tree → two RPMs), not dual-REPO.
-# Both RPMs build from lamco-admin/lamboot-tools; the standalone uses the
-# lamboot-migrate-standalone.spec in packaging/rpm/.
+# COPR IS ON STANDBY: see lamboot-tools.yml. The standalone package is a second
+# Copr project built from packaging/rpm/lamboot-migrate-standalone.spec, whose
+# source is the lamboot-migrate tarball that publish/build-standalone-migrate.sh
+# makes and the release carries as an asset.
 
-project: lamco/lamboot-migrate
+project: "@lamco/lamboot-migrate"
 package: lamboot-migrate
+spec: packaging/rpm/lamboot-migrate-standalone.spec
 
-# Broader chroot matrix — lamboot-migrate is a crossover target for
-# users who want just BIOS→UEFI migration without the rest of the toolkit.
+# TO CHECK when Copr is taken off standby: against `copr-cli list-chroots`, as
+# for lamboot-tools.yml. A noarch package, so the x86_64 chroots build it.
 chroots:
   - fedora-44-x86_64
-  - fedora-44-aarch64
   - fedora-45-x86_64
   - fedora-rawhide-x86_64
   - epel-9-x86_64
   - epel-10-x86_64
   - centos-stream-9-x86_64
   - centos-stream-10-x86_64
-  - rhel-9-x86_64   # if RH-enabled account
 
-# Source fetched from the single lamboot-tools repo; standalone builds
-# consume packaging/rpm/lamboot-migrate-standalone.spec from the same tree.
-source_type: git
-source_url: https://github.com/lamco-admin/lamboot-tools.git
-source_build_method: make_srpm
-spec: packaging/rpm/lamboot-migrate-standalone.spec
-
-build_hooks:
-  webhook_url: https://copr.fedorainfracloud.org/webhooks/custom-rebuild/lamco/lamboot-migrate/
-  webhook_events: [tag]
+source_type: upload
 
 description: |
-  Automated Linux BIOS→UEFI migration and cross-bootloader migration tool.
-  Converts MBR → GPT, creates an ESP, installs a UEFI bootloader,
-  rewrites fstab, and verifies — with seven preflight safety guardrails.
-  Works with GRUB, systemd-boot, rEFInd, and LamBoot.
+  Automated Linux BIOS to UEFI migration. Converts MBR to GPT, creates an ESP,
+  installs a UEFI bootloader, rewrites fstab and verifies the result, with
+  preflight guards that refuse unsafe migrations.
 instructions: |
-  After install:
-    sudo lamboot-migrate status                       # assess current state
-    sudo lamboot-migrate to-uefi --dry-run            # preview migration
-    sudo lamboot-migrate to-uefi --disk /dev/sda      # migrate
-    sudo lamboot-migrate verify                       # post-migration verify
+    sudo lamboot-migrate status                       # assess the current state
+    sudo lamboot-migrate to-uefi --dry-run            # preview the migration
+    sudo lamboot-migrate verify                       # check the result
 
   See: https://lamco.ai/products/lamboot-tools/

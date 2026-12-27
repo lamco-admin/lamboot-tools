@@ -1,0 +1,12 @@
+# Sample, not installed or enabled by any package. Pairs with
+# lamboot-backup.service.
+[Unit]
+Description=Weekly UEFI boot configuration snapshot (lamboot-backup)
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target

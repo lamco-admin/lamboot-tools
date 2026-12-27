@@ -1,8 +1,7 @@
-.\" lamboot-nvram(1) — auto-generated from help registry
-.\" Source: tools/lamboot-nvram
-.\" Generated: 2026-12-02T15:08:01Z
-.\" DO NOT EDIT — regenerate via `make man` or `scripts/registry-to-man`.
-.TH "LAMBOOT-NVRAM" "1" "2026-12-02" "lamboot-nvram 0.1.0" "lamboot-tools"
+.\" lamboot-nvram(1): auto-generated from help registry
+.\" Source: the help registry of lamboot-nvram
+.\" DO NOT EDIT: regenerate via `make man` or `scripts/registry-to-man`.
+.TH "LAMBOOT-NVRAM" "1" "2026-06-08" "lamboot-nvram 0.2.0" "lamboot-tools"
 .SH NAME
 lamboot-nvram \- part of the lamboot-tools suite
 .SH SYNOPSIS
@@ -27,7 +26,7 @@ at runtime.
 Diagnostics
 .br
 .B Maturity:
-draft
+beta
 .PP
 .B SYNTAX
 .PP
@@ -42,7 +41,7 @@ lamboot\-nvram inventory [\-\-efidisk FILE] [\-\-json]
 .RS 4
 .TP
 .B \-\-efidisk FILE
-Inspect an offline efidisk/OVMF_VARS image instead of live efivarfs
+Inspect an offline efidisk or OVMF_VARS image instead of the live variables
 .RE
 .PP
 .B EXAMPLES
@@ -50,14 +49,14 @@ Inspect an offline efidisk/OVMF_VARS image instead of live efivarfs
 .RS 4
 .nf
 lamboot\-nvram inventory
-lamboot\-nvram inventory \-\-efidisk /dev/zvol/AB/vm\-129\-disk\-1 \-\-json
+lamboot\-nvram inventory \-\-efidisk /var/lib/vz/images/129/vm\-129\-disk\-1.fd \-\-json
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Resolves each Boot#### against present partitions. Reads live efivarfs (unprivileged) or, with \-\-efidisk, an offline vars image via virt\-fw\-vars.
+Read\-only. Resolves each Boot#### entry against the present partitions and the ESPs. Reads the live variables through efibootmgr (no root needed) or, with \-\-efidisk, an offline vars image through virt\-fw\-vars. An entry whose loader path can\(aqt be read is listed as unknown and isn\(aqt called a duplicate or dead. A check whose helper program is missing is reported as not evaluated, with the package to install. The sbin directories are searched, so a normal user finds efibootmgr in /usr/sbin. Exit codes: 0 listed, 6 not applicable, 7 a program is missing or the system isn\(aqt EFI\-booted.
 .RE
 .PP
 .B OFFLINE:
@@ -69,13 +68,13 @@ Runs unprivileged
 .B SEE ALSO
 .PP
 .RS 4
-clean
+clean,restore
 .RE
 .PP
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-nvram/
 .UE
 .RE
 .PP
@@ -87,7 +86,7 @@ clean
 Maintenance
 .br
 .B Maturity:
-draft
+beta
 .PP
 .B SYNTAX
 .PP
@@ -102,28 +101,19 @@ lamboot\-nvram clean [\-\-apply] [\-\-category CAT ...] [\-\-exclude CAT ...] [\
 .RS 4
 .TP
 .B \-\-apply
-Actually delete entries (default: preview only)
+Actually delete entries (preview only without it); at a terminal it asks for the word clean unless \-\-yes answers it
 .TP
 .B \-\-category CAT
-dangling 
-.TP
-.B  duplicate 
- duplicate 
-.TP
-.B  dead\-os 
- dead\-os 
-.TP
-.B  orphan\-bootorder (repeatable; default
- all)
+dangling / duplicate / dead\-os / orphan\-bootorder (repeatable, all of them when you leave it out)
 .TP
 .B \-\-exclude CAT
 Skip a category (repeatable)
 .TP
 .B \-\-efidisk FILE
-Operate on an offline efidisk image (inventory/preview; apply is live\-only)
+Operate on an offline efidisk image (inventory and preview; apply is live\-only)
 .TP
 .B \-\-backup\-dir DIR
-Where to export the pre\-change NVRAM
+One exact backup directory to write (absolute, mode 0700, not overwritten)
 .RE
 .PP
 .B EXAMPLES
@@ -131,6 +121,7 @@ Where to export the pre\-change NVRAM
 .RS 4
 .nf
 lamboot\-nvram clean
+sudo lamboot\-nvram clean \-\-category duplicate \-\-apply \-\-yes
 sudo lamboot\-nvram clean \-\-category duplicate \-\-apply
 .fi
 .RE
@@ -138,7 +129,7 @@ sudo lamboot\-nvram clean \-\-category duplicate \-\-apply
 .B NOTES
 .PP
 .RS 4
-NEVER removes BootCurrent or the default (BootOrder head). Backs up via efibootmgr \-v before \-\-apply; reverse with \'lamboot\-nvram restore\'. Logs every action to /var/log/lamboot/.
+Doesn\(aqt remove BootCurrent or the default entry (the head of BootOrder). A stale or dead entry needs positive evidence, so without lsblk the dangling and dead\-os checks are skipped with the reason, and naming one with \-\-category then exits 7. Backs up the NVRAM listing before \-\-apply (a failed backup exits 4 and changes nothing); reverse with lamboot\-nvram restore. Takes the run lock (exit 8 when busy). Logs every action to /var/log/lamboot/. At a terminal the tool asks for the word clean or restore, and \-\-yes (or \-y) answers without reading anything. With no terminal on standard input \-\-apply is the confirmation, as it was in 0.9.2, so a script runs it bare or with \-\-yes. \-\-force doesn\(aqt answer the prompt. The backup comes first either way, and \-\-dry\-run writes nothing. \-\-backup\-dir names one exact backup directory here, the one clean writes and the one restore reads. Exit codes: 0 done, 2 partly done (\-\-json lists each failed entry with its reason), 3 nothing to do, 4 no backup could be made so nothing changed, 5 not confirmed (a terminal, no \-\-yes, and the word wasn\(aqt typed), 6 not applicable, 7 not root or a program is missing, 8 another run holds the lock.
 .RE
 .PP
 .B OFFLINE:
@@ -156,7 +147,7 @@ inventory,restore
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-nvram/
 .UE
 .RE
 .PP
@@ -168,7 +159,7 @@ inventory,restore
 Maintenance
 .br
 .B Maturity:
-draft
+beta
 .PP
 .B SYNTAX
 .PP
@@ -183,10 +174,10 @@ lamboot\-nvram restore [\-\-apply] [\-\-backup\-dir DIR] [\-\-json]
 .RS 4
 .TP
 .B \-\-apply
-Actually re\-create entries (default: preview only)
+Actually re\-create entries (preview only without it); at a terminal it asks for the word restore unless \-\-yes answers it
 .TP
 .B \-\-backup\-dir DIR
-Backup to restore from (default: most recent /var/backups/lamboot\-{nvram,doctor}\-*)
+The backup to restore from (the newest /var/backups/lamboot\-*\-<time> that holds an NVRAM listing when you leave it out)
 .RE
 .PP
 .B EXAMPLES
@@ -194,6 +185,7 @@ Backup to restore from (default: most recent /var/backups/lamboot\-{nvram,doctor
 .RS 4
 .nf
 lamboot\-nvram restore
+sudo lamboot\-nvram restore \-\-apply \-\-yes
 sudo lamboot\-nvram restore \-\-apply
 .fi
 .RE
@@ -201,7 +193,7 @@ sudo lamboot\-nvram restore \-\-apply
 .B NOTES
 .PP
 .RS 4
-Reads the backup\'s efibootmgr.pre.txt, re\-creates any entry present then but missing now (efibootmgr \-c, resolving the disk from the partition UUID). Idempotent.
+Reads the backup\(aqs NVRAM listing in any form efibootmgr prints, re\-creates each missing entry with its original number (efibootmgr \-C, resolving the disk from the partition UUID) and puts it back where it was in BootOrder. An entry whose loader path or partition can\(aqt be determined is named and left alone. Saves the current state first, and running it again changes nothing more. At a terminal the tool asks for the word clean or restore, and \-\-yes (or \-y) answers without reading anything. With no terminal on standard input \-\-apply is the confirmation, as it was in 0.9.2, so a script runs it bare or with \-\-yes. \-\-force doesn\(aqt answer the prompt. The backup comes first either way, and \-\-dry\-run writes nothing. \-\-backup\-dir names one exact backup directory here, the one clean writes and the one restore reads. Exit codes: 0 done, 2 partly done (\-\-json lists each failed entry with its reason), 3 nothing to do, 4 no backup could be made so nothing changed, 5 not confirmed (a terminal, no \-\-yes, and the word wasn\(aqt typed), 6 not applicable, 7 not root or a program is missing, 8 another run holds the lock.
 .RE
 .PP
 .B OFFLINE:
@@ -213,58 +205,105 @@ Requires root (sudo)
 .B SEE ALSO
 .PP
 .RS 4
-clean
+inventory,clean
 .RE
 .PP
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-nvram/
 .UE
 .RE
 .PP
+.SH OPTIONS
+Each option is listed once. A subcommand's own entry above shows the options it takes.
+.TP
+.B \-\-efidisk FILE
+Inspect an offline efidisk or OVMF_VARS image instead of the live variables
+.br
+Taken by: inventory, clean.
+.TP
+.B \-\-apply
+Actually delete entries (preview only without it); at a terminal it asks for the word clean unless \-\-yes answers it
+.br
+Taken by: clean, restore.
+.TP
+.B \-\-category CAT
+dangling / duplicate / dead\-os / orphan\-bootorder (repeatable, all of them when you leave it out)
+.TP
+.B \-\-exclude CAT
+Skip a category (repeatable)
+.TP
+.B \-\-backup\-dir DIR
+One exact backup directory to write (absolute, mode 0700, not overwritten)
+.br
+Taken by: clean, restore.
+.SH EXAMPLES
+.SS inventory
+.nf
+lamboot\-nvram inventory
+lamboot\-nvram inventory \-\-efidisk /var/lib/vz/images/129/vm\-129\-disk\-1.fd \-\-json
+.fi
+.SS clean
+.nf
+lamboot\-nvram clean
+sudo lamboot\-nvram clean \-\-category duplicate \-\-apply \-\-yes
+sudo lamboot\-nvram clean \-\-category duplicate \-\-apply
+.fi
+.SS restore
+.nf
+lamboot\-nvram restore
+sudo lamboot\-nvram restore \-\-apply \-\-yes
+sudo lamboot\-nvram restore \-\-apply
+.fi
 .SH GLOBAL FLAGS
 Every subcommand accepts these universal flags (documented in
 .BR lamboot-tools (7)):
 .TP
-.BR \-\-help ", " \-h
-Show inline help
+.B \-\-help, \-h
+Show this help
 .TP
 .B \-\-version
-Print tool and toolkit version
+Print tool + toolkit version
 .TP
 .B \-\-json
-Emit unified JSON output (schema v1)
+Emit unified JSON output
 .TP
-.B \-\-json-schema
+.B \-\-json\-schema
 Print the JSON schema this tool emits
 .TP
-.BR \-\-verbose ", " \-v
-Informational output beyond the default
+.B \-\-verbose, \-v
+Informational output beyond default
 .TP
-.BR \-\-quiet ", " \-q
+.B \-\-quiet, \-q
 Only warnings and errors
 .TP
-.B \-\-no-color
-Disable ANSI color (auto on non-TTY)
+.B \-\-no\-color
+Disable ANSI color (auto on non\-TTY)
 .TP
-.B \-\-dry-run
+.B \-\-dry\-run
 Print planned actions without executing
 .TP
-.BR \-\-yes ", " \-y
-Answer yes to interactive prompts
-.TP
-.B \-\-force
-Skip safety checks (per-subcommand semantics)
+.B \-\-yes, \-y
+Answer the confirmation of the operation you named
 .TP
 .B \-\-auto
-Non-interactive full automation (implies \fB\-\-yes\fR)
+Run routine steps unattended; it doesn\(aqt answer that confirmation unless the command says so
 .TP
-.BI \-\-offline " DISK"
-Operate on an unmounted disk or image
+.B \-\-force
+Answer routine questions (see each command for what else it does)
 .TP
-.B \-\-suggest-next-command
-Print the recommended follow-up command
+.B \-\-offline DISK
+Operate on an unmounted disk or image, where a command has an offline form. A VM\(aqs disk needs the VM off, on every node of a cluster
+.TP
+.B \-\-backup\-dir DIR
+Where backups go, for commands that make one
+.TP
+.B \-\-with\-remediation
+Show the full remediation of each finding
+.TP
+.B \-\-suggest\-next\-command
+Print the recommended follow\-up command (changes nothing)
 .SH EXIT STATUS
 .TP
 .B 0
@@ -290,6 +329,12 @@ Operation does not apply to this system
 .TP
 .B 7
 Required tool or capability is missing
+.TP
+.B 8
+Another lamboot run holds the lock
+.TP
+.B 127
+The shared library couldn't be loaded
 .SH FILES
 .TP
 .I /usr/lib/lamboot-tools/lamboot-toolkit-lib.sh

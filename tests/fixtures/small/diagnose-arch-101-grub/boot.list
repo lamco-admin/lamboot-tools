@@ -1,0 +1,3 @@
+boot/vmlinuz-linux
+boot/initramfs-linux.img
+boot/grub/grub.cfg

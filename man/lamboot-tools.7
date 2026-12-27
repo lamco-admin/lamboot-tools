@@ -1,10 +1,10 @@
 .\" lamboot-tools(7) — suite overview
 .\" Hand-authored; companion to registry-generated (1) pages.
-.TH "LAMBOOT-TOOLS" "7" "2026-12-02" "lamboot-tools 0.9.2" "lamboot-tools"
+.TH "LAMBOOT-TOOLS" "7" "2026-12-25" "lamboot-tools 0.10.0" "lamboot-tools"
 .SH NAME
 lamboot-tools \- The Linux UEFI boot toolkit
 .SH DESCRIPTION
-The \fBlamboot-tools\fR suite is a comprehensive CLI toolkit for diagnosing,
+The \fBlamboot-tools\fR suite is a set of command-line tools for diagnosing,
 repairing, migrating, and maintaining UEFI boot configurations on Linux
 systems. Built by the authors of LamBoot; works on any Linux system
 regardless of installed bootloader.
@@ -16,13 +16,15 @@ without steering users toward any particular choice.
 .SS Core tools
 .TP
 .BR lamboot-diagnose (1)
-Generic UEFI boot-chain diagnostic scanner (flagship). 11 check categories,
-~30 checks, unified JSON output with remediation URLs for every
-warning+ finding.
+UEFI boot-chain scanner. 11 check categories, unified JSON output, and a
+remediation with a documentation URL for each finding that needs action.
+Reports the highest-severity follow-up command with
+\fB\-\-suggest-next-command\fR.
 .TP
 .BR lamboot-esp (1)
-EFI System Partition health check, inventory, and cleanup. Bootloader-
-critical-safe file removal.
+EFI System Partition health check, inventory, cleanup (a preview unless
+\fB\-\-apply\fR is given), and deploy. Never removes a file a bootloader
+needs.
 .TP
 .BR lamboot-nvram (1)
 UEFI boot-entry (\fBBoot####\fR/\fBBootOrder\fR) inventory and cleanup.
@@ -31,40 +33,44 @@ removes dead entries and restores from backup, online or against an offline
 OVMF VARS image. Never touches the running entry or the first BootOrder slot.
 .TP
 .BR lamboot-backup (1)
-UEFI boot configuration snapshot and restore. save / restore / show / list
-subcommands with schema v1 JSON snapshots.
+UEFI boot configuration snapshots. save / restore / show / list / verify /
+delete subcommands, a store of labeled snapshots, and ESP snapshots.
 .TP
 .BR lamboot-repair (1)
 Online + offline boot repair. Six-phase flow (diagnose / plan / show /
 confirm / execute / verify) with risk tiers (safe / moderate / destructive).
 .TP
 .BR lamboot-migrate (1)
-Automated BIOS\(->UEFI migration and cross-bootloader migration.
-10-phase pipeline with top-5+2 failure guardrails, distro-aware
-bootloader recipes, verification suite, rollback support.
+BIOS\(->UEFI migration and cross-bootloader migration.
+10-phase pipeline with refusal guardrails, distro-aware bootloader
+recipes, a 12-check verification suite, and rollback from a verified
+backup.
 .TP
 .BR lamboot-doctor (1)
-Guided diagnose\(->repair\(->verify wrapper. Single sudo escalation
-per run; policy-matrix-driven decisions. Never auto-invokes
-\fBlamboot-migrate\fR \(em BIOS\(->UEFI conversion is always user-initiated.
+Guided diagnose\(->repair wrapper. Single sudo escalation per run;
+policy-matrix-driven decisions; a critical step needs a typed word that
+no flag answers. Never invokes \fBlamboot-migrate\fR: BIOS\(->UEFI
+conversion is always user-initiated.
 .TP
 .BR lamboot-uki-build (1)
-Host-side Unified Kernel Image builder wrapping ukify/objcopy/sbsign.
-build / inspect / sign / verify subcommands.
+Host-side Unified Kernel Image builder with a ukify backend and an
+objcopy backend, plus sbsign. build / inspect / sign / verify / measure,
+and install / remove / install-hook for the image on the ESP.
 .TP
 .BR lamboot-signing-keys (1)
-Dual-mode Secure Boot key lifecycle tool covering both release-engineering
-and user-facing workflows. Enforces RSA-2048 for MOK-enrolled keys per
-Debian bug #1013320.
+Secure Boot key lifecycle tool covering release-engineering and
+user-facing workflows. Refuses a 4096-bit db key unless
+\fB\-\-force-4096\fR is given, per Debian bug 1013320.
 .TP
 .BR lamboot-toolkit (1)
-Suite dispatcher and unified entry point. \fBlamboot-toolkit status\fR
-enumerates installed tools; \fBlamboot-toolkit help\fR routes to per-tool
-help.
+Suite dispatcher and unified entry point. \fBlamboot-toolkit list\fR and
+\fBlamboot-toolkit status\fR enumerate installed tools;
+\fBlamboot-toolkit help\fR routes to per-tool help.
 .TP
 .BR lamboot-inspect (1)
-LamBoot-specific deep introspection (Python). Mirrored from the LamBoot
-bootloader's own repository. Surfaces only when LamBoot is installed.
+Deep inspection of LamBoot's boot-health and trust-log files (Python).
+Mirrored from the LamBoot bootloader's own sources. It reports only when
+LamBoot is installed.
 .SS Proxmox VE companion (\fBlamboot-toolkit-pve\fR package)
 .TP
 .BR lamboot-pve-setup (1)
@@ -76,42 +82,62 @@ attachment, per-VM JSON at
 Fleet-wide inventory, setup, status, and reporting.
 .TP
 .BR lamboot-pve-migrate (1)
-Host-side BIOS\(->UEFI migration lifecycle for Proxmox guests: snapshot,
-convert, verify, and roll back a VM's boot mode from the host.
+Host-side BIOS\(->UEFI migration steps for Proxmox guests: snapshot,
+prepare, finalize, and roll back a VM's boot mode from the host. Never
+starts or stops a VM.
 .TP
 .BR lamboot-pve-monitor (1)
-Host-side NVRAM health reader for LamBoot VMs.
+Reads each LamBoot VM's boot-health variables from the host. The healthy
+state needs the guest to run \fBlamboot-mark-success\fR.
 .TP
 .BR lamboot-pve-ovmf-vars (1)
 OVMF variables builder with cert pre-enrollment for Secure Boot pre-enrolled
 VM templates.
 .SH UNIVERSAL FLAGS
-Every tool accepts the universal flags listed in each per-tool (1) page.
-Key flags:
+Every tool except \fBlamboot-inspect\fR, \fBlamboot-pve-monitor\fR and
+\fBlamboot-pve-ovmf-vars\fR accepts the universal flags listed in each per-tool (1) page. Key flags:
 .TP
 .B \-\-json
 Emit unified JSON output per the schema in
 .BR lamboot-tools-schema (5).
 .TP
 .B \-\-dry-run
-Preview what would change without executing. Mandatory for every tool
-that mutates state.
+Print what would change and change nothing, including no backup
+directory. Every tool that mutates state accepts it.
+.TP
+.B \-\-yes
+Answer the confirmation of the operation named on the command line. A
+step beyond that, such as a rollback onto the running disk, immediate GRUB
+removal or a critical doctor step, needs a typed word that no flag answers.
+.TP
+.B \-\-auto
+Run routine steps unattended. It doesn't answer the confirmation of the
+named operation unless the command's help says it does.
+.TP
+.B \-\-force
+Answer routine questions; each command's help says what else it does.
+.TP
+.B \-\-offline \fIDISK\fR
+Operate on an unmounted disk or image where the subcommand has an offline
+form.
 .TP
 .B \-\-suggest-next-command
 Print the recommended follow-up command based on output findings.
 .SH UNIFIED JSON OUTPUT
-Every tool emits a consistent envelope when \fB\-\-json\fR is passed:
+Every tool prints a consistent envelope when \fB\-\-json\fR is passed:
 .PP
 .RS 4
 .nf
 {
   "schema_version": "v1",
   "tool": "lamboot-diagnose",
-  "version": "0.7.3",
-  "toolkit_version": "0.9.2",
+  "version": "0.8.0",
+  "toolkit_version": "0.10.0",
   "timestamp": "...",
   "host": "...",
   "run_id": "...",
+  "command": "lamboot-diagnose --json",
+  "dry_run": false,
   "exit_code": 0,
   "summary": {"status": "pass", "findings_total": N, "findings_by_severity": {...}},
   "findings": [...],
@@ -124,18 +150,22 @@ Every tool emits a consistent envelope when \fB\-\-json\fR is passed:
 Each finding has a dotted-path \fBid\fR, \fBcategory\fR, \fBseverity\fR
 (critical/error/warning/info), \fBstatus\fR (pass/warn/fail/skip),
 \fBtitle\fR, \fBmessage\fR, \fBcontext\fR (tool-specific data), and a
-\fBremediation\fR object with \fBsummary\fR, \fBcommand\fR, \fBdoc_url\fR
-for every finding at warning severity or above.
+\fBremediation\fR object: empty when the finding needs no action, otherwise
+\fBsummary\fR, \fBcommand\fR, \fBdoc_url\fR and, for a fix a program can
+run without a shell, \fBaction\fR (an argv) and \fBrisk\fR. The
+\fBcommand\fR field of the envelope is the real argument list with
+secrets replaced by ***.
 .SH EXIT CODES
 .TP
 .B 0
 Success / healthy state
 .TP
 .B 1
-Fatal error
+Fatal error, including a usage error
 .TP
 .B 2
-Partial \- some operations succeeded, some failed
+Partial: some operations succeeded and some failed, or a finding at or
+above the failing severity (\fB\-\-fail-on\fR, default error)
 .TP
 .B 3
 Nothing to do (already in requested state)
@@ -150,7 +180,13 @@ User declined interactive confirmation
 Operation does not apply to this system
 .TP
 .B 7
-Required tool or capability is missing
+Required tool or capability is missing, or the command needs root
+.TP
+.B 8
+Another lamboot run holds the lock
+.TP
+.B 127
+The shared library could not be loaded
 .SH FILES
 .TP
 .I /usr/lib/lamboot-tools/lamboot-toolkit-lib.sh
@@ -165,7 +201,7 @@ Backup directory for any mutating tool run. Each contains MANIFEST.json
 plus per-tool artifacts.
 .TP
 .I /etc/lamboot/fleet.toml
-Shared configuration for PVE companion tools and lamboot-dev's hookscript.
+Shared configuration for the PVE companion tools and LamBoot's hookscript.
 See
 .BR lamboot-pve-setup (1)
 for schema.
@@ -173,44 +209,42 @@ for schema.
 .I /var/lib/lamboot/<VMID>.json
 Per-VM state file written by
 .BR lamboot-pve-setup (1)
-and consumed by the lamboot-hookscript.pl at VM pre-start.
+and consumed by LamBoot's hookscript at VM pre-start.
 .SH PRIVILEGE MODEL
-Read-only operations run unprivileged where possible. Tools that mutate
-state require root and refuse with a clean error message if invoked
-without sudo. No tool self-escalates mid-run \(em users always type
-\fBsudo\fR explicitly, except
+Read-only operations run unprivileged. Operations that change state
+require root and refuse with exit 7 and a clear message, before writing
+anything, when run without it. A tool run as root loads its library only
+from a directory that root owns and no other user can write to. No tool
+escalates on its own: you type \fBsudo\fR yourself, except
 .BR lamboot-doctor (1)
 which performs a single sudo re-exec per run via
 \fB\-\-doctor-resume <run_id>\fR.
 .SH OFFLINE MODE
-Every tool except
-.BR lamboot-migrate (1)
-supports \fB\-\-offline\fR \fIDISK\fR, which auto-detects raw vs qcow2
-format, sets up loopback or qemu-nbd, and mounts filesystems for read-only
-inspection or read-write repair. Offline mode is essential for Proxmox
-hosts diagnosing or repairing unmounted VM disks.
+The subcommands that have an offline form take \fB\-\-offline\fR \fIDISK\fR.
+It attaches a raw or qcow2 image or a block device (loopback or qemu-nbd),
+mounts the filesystems for inspection or repair, and detaches them at exit.
+It needs root. Anywhere else \fB\-\-offline\fR exits 6 and says why. Run
+\fB<tool> help <subcommand>\fR to see whether a subcommand has an offline
+form. \fBlamboot-migrate\fR has none.
 .SH RELATED PROJECTS
 .TP
 .B LamBoot
-UEFI bootloader by Lamco Development LLC. Available at
-.UR https://github.com/lamco-admin/lamboot-tools
-.UE
-and
-.UR https://github.com/lamco-admin/lamboot-dev
+UEFI bootloader by Lamco Development LLC. See
+.UR https://lamco.ai/products/lamboot/
 .UE
 .
-.TP
-.B IronRDP
-RDP protocol library. Lamco contributes upstream.
 .SH DOCUMENTATION
-Full documentation at
+Project site:
+.UR https://lamco.ai/products/lamboot-tools/
+.UE
+.
+Source and releases:
 .UR https://github.com/lamco-admin/lamboot-tools
 .UE
 .
-Per-finding deep-dives at
-.UR https://github.com/lamco-admin/lamboot-tools
-.UE
-(the URLs emitted in every remediation.doc_url field).
+Each finding's page is named by the remediation.doc_url field of its
+finding, and \fBlamboot-toolkit explain\fR \fIID\fR prints it where the
+finding pages are installed.
 .SH SEE ALSO
 .BR lamboot-diagnose (1),
 .BR lamboot-esp (1),
@@ -222,10 +256,16 @@ Per-finding deep-dives at
 .BR lamboot-signing-keys (1),
 .BR lamboot-toolkit (1),
 .BR lamboot-nvram (1),
+.BR lamboot-inspect (1),
+.BR lamboot-pve-monitor (1),
+.BR lamboot-pve-ovmf-vars (1),
+.BR lamboot-pve-setup (1),
+.BR lamboot-pve-fleet (1),
+.BR lamboot-pve-migrate (1),
 .BR lamboot-tools-schema (5)
 .SH AUTHORS
 .B Lamco Development LLC
-.UR https://lamco.io
+.UR https://lamco.ai/about/
 .UE
 .SH LICENSE
 MIT OR Apache-2.0

@@ -1,0 +1,33 @@
+# /etc/lamboot/fleet.toml: the fleet settings every LamBoot Proxmox tool reads.
+# Check this file with: lamboot-pve-setup --check --config FILE
+# The format is SPEC-LAMBOOT-TOOLKIT-V1 Appendix C; schema_version 1.
+schema_version = 1
+
+[fleet]
+# Required. Goes into every VM's per-VM JSON. 1 to 64 characters from
+# letters, digits, - and _.
+id = "prod-cluster-01"
+cluster_name = "Production Cluster 1"
+
+[roles]
+# Optional. A VMID is a role by itself; this wins over [tags].
+"100" = "webserver"
+"101" = "database"
+
+[tags]
+# Optional. A VM whose Proxmox tags include one of these gets the role.
+webserver = ["web", "nginx", "apache"]
+database = ["db", "postgres", "mysql"]
+
+[monitor]
+# Read by lamboot-pve-monitor. HTTPS only; the receiver is told once when a
+# VM enters or leaves a crash loop, and when VMs or the OVMF package change.
+# alert_webhook = "https://hooks.example.com/lamboot"
+crash_threshold = 3
+# log_path = "/var/log/lamboot/fleet.jsonl"
+
+[hookscript]
+# Read by lamboot-hookscript.pl.
+inject_fleet_id = true
+inject_role = true
+inject_vmid = true

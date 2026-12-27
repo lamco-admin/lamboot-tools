@@ -1,0 +1,8 @@
+EFI/BOOT/BOOTX64.EFI	size162304
+EFI/systemd/systemd-bootx64.efi	size162304
+loader/loader.conf
+loader/entries.srel
+fbe49b20143341459f1742c282c002a3/7.2.11-300.fc45.x86_64/linux
+fbe49b20143341459f1742c282c002a3/7.2.11-300.fc45.x86_64/initrd
+fbe49b20143341459f1742c282c002a3/0-rescue/linux
+fbe49b20143341459f1742c282c002a3/0-rescue/initrd

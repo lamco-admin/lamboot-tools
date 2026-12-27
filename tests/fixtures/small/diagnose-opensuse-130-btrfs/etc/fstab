@@ -1,0 +1,12 @@
+UUID=a3db4e2c-e3cc-4961-b0f5-240f153e6722  /                       btrfs  defaults                      0  0
+UUID=a3db4e2c-e3cc-4961-b0f5-240f153e6722  /var                    btrfs  subvol=/@/var                 0  0
+UUID=a3db4e2c-e3cc-4961-b0f5-240f153e6722  /usr/local              btrfs  subvol=/@/usr/local           0  0
+UUID=a3db4e2c-e3cc-4961-b0f5-240f153e6722  /srv                    btrfs  subvol=/@/srv                 0  0
+UUID=a3db4e2c-e3cc-4961-b0f5-240f153e6722  /root                   btrfs  subvol=/@/root                0  0
+UUID=a3db4e2c-e3cc-4961-b0f5-240f153e6722  /opt                    btrfs  subvol=/@/opt                 0  0
+UUID=a3db4e2c-e3cc-4961-b0f5-240f153e6722  /home                   btrfs  subvol=/@/home                0  0
+UUID=a3db4e2c-e3cc-4961-b0f5-240f153e6722  /boot/grub2/x86_64-efi  btrfs  subvol=/@/boot/grub2/x86_64-efi  0  0
+UUID=a3db4e2c-e3cc-4961-b0f5-240f153e6722  /boot/grub2/i386-pc     btrfs  subvol=/@/boot/grub2/i386-pc  0  0
+UUID=a881d2f1-7e2b-4a27-acbc-96bde0239f2b  swap                    swap   defaults                      0  0
+UUID=a3db4e2c-e3cc-4961-b0f5-240f153e6722  /.snapshots             btrfs  subvol=/@/.snapshots          0  0
+UUID=9F38-BF2F /boot/efi vfat umask=0077,shortname=winnt 0 1

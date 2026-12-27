@@ -3,9 +3,14 @@
 
 The virt-fw-vars CLI exposes --append-boot-filepath (creates Boot#### + appends
 to BootOrder), but it does NOT expose a "make this entry first in BootOrder"
-operation. This helper fills that gap by using the virt.firmware Python API
-directly (EfiVar.set_boot_order). Called from lamboot-repair as
-repair.nvram.set_first.
+operation. This helper filled that gap by using the virt.firmware Python API
+directly (EfiVar.set_boot_order).
+
+lamboot-repair no longer calls it: the offline NVRAM steps go through the
+shared adapter (lib/lamboot-varstore.sh, "set-boot-order"), which edits a copy,
+checks it, and needs the run's backup first. This script rewrites the store in
+place, so don't call it on a VARS file that has no backup. It stays for anyone
+who has scripted it; remove it once nothing does.
 
 Args (positional):
     VARS_FILE        — path to OVMF VARS (regular file or block device)

@@ -1,0 +1,43 @@
+#!/bin/bash
+# help-to-man TOOL "ONE LINE SUMMARY" [OUTPUT_DIR]: a man page from a tool's
+# own --help text, for the mirrored tools (lamboot-pve-monitor and
+# lamboot-pve-ovmf-vars) that have no help registry for registry-to-man to read.
+#
+# The page holds the help text verbatim, so it can't say more or less than the
+# tool does. The date is SOURCE_DATE_EPOCH, else the last commit that touched
+# the tool, else today, the same rule registry-to-man follows.
+set -uo pipefail
+
+tool="${1:-}"
+summary="${2:-}"
+out_dir="${3:-man}"
+[[ -f "$tool" && -n "$summary" ]] || { echo "usage: $0 TOOL SUMMARY [OUTPUT_DIR]" >&2; exit 1; }
+
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+name="$(basename "$tool")"
+help_text=$("$tool" --help 2>&1) || { echo "$name --help failed" >&2; exit 1; }
+# A shell tool prints the path it was run by; the page names the command.
+help_text=$(sed "s|[^[:space:]]*/$name|$name|g" <<<"$help_text")
+
+epoch="${SOURCE_DATE_EPOCH:-}"
+if [[ -z "$epoch" ]]; then
+    epoch=$(git -C "$repo_root" log -1 --format=%ct -- "$(cd "$(dirname "$tool")" && pwd)/$name" 2>/dev/null || true)
+fi
+if [[ -n "$epoch" ]]; then
+    page_date=$(date -u -d "@$epoch" +%Y-%m-%d)
+else
+    page_date=$(date -u +%Y-%m-%d)
+fi
+
+mkdir -p "$out_dir"
+{
+    printf '.\\" %s(1): the tool'"'"'s --help text, set by scripts/help-to-man\n' "$name"
+    printf '.TH "%s" "1" "%s" "lamboot-tools" "lamboot-tools"\n' "$(tr '[:lower:]' '[:upper:]' <<<"$name")" "$page_date"
+    printf '.SH NAME\n%s \\- %s\n' "${name//-/\\-}" "$summary"
+    printf '.SH DESCRIPTION\n.nf\n'
+    # Backslashes doubled, a leading dot or apostrophe kept from starting a request.
+    printf '%s\n' "$help_text" | sed -e 's/\\/\\\\/g' -e 's/^\([.'"'"']\)/\\\&\1/' -e 's/-/\\-/g'
+    printf '.fi\n'
+    printf '.SH SEE ALSO\n.BR lamboot\\-toolkit (1),\n.BR lamboot\\-pve\\-setup (1),\n.BR lamboot\\-pve\\-fleet (1),\n.BR lamboot\\-tools (7)\n'
+    printf '.SH AUTHOR\nLamco Development LLC (https://lamco.io).\n'
+} > "$out_dir/$name.1"

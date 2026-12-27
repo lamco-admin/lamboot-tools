@@ -6,22 +6,62 @@
 #
 # Part of the lamboot-tools suite (SPEC-LAMBOOT-TOOLKIT-V1.md §6.7).
 
+# The library is code that runs as root under sudo, so it is loaded only from a
+# directory no other user can write to (copied from lib/lamboot-toolkit-lib.sh).
+lamboot_path_trusted() {
+    local p="${1:-}" mode="${2:-}" real cur st owner perms
+    [[ -n "$p" ]] || return 1
+    if [[ -z "$mode" ]]; then
+        if [[ $EUID -eq 0 ]]; then mode=strict; else mode=lenient; fi
+    fi
+    real=$(realpath -e -- "$p" 2>/dev/null) || return 1
+    cur="$real"
+    while :; do
+        st=$(stat -c '%u %a' -- "$cur" 2>/dev/null) || return 1
+        owner=${st% *}
+        perms=$(( 8#${st#* } ))
+        if [[ "$mode" == strict ]]; then
+            [[ "$owner" == 0 ]] || return 1
+        else
+            [[ "$owner" == 0 || "$owner" == "$EUID" ]] || return 1
+        fi
+        if (( perms & 2 )) || { [[ "$mode" == strict ]] && (( perms & 16 )); }; then
+            if [[ "$cur" == "$real" ]] || (( ! (perms & 512) )); then
+                return 1
+            fi
+        fi
+        [[ "$cur" == / ]] && break
+        cur=$(dirname -- "$cur")
+    done
+    return 0
+}
+
+lamboot_require_trusted_lib_dir() {
+    if ! lamboot_path_trusted "$1"; then
+        printf '%s: refusing to load the library from %s: the directory or a file in it is missing or writable by other users\n' "${0##*/}" "$1" >&2
+        return 1
+    fi
+}
+
+_lamboot_lib_dir="${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}"
+[[ -r "$_lamboot_lib_dir/lamboot-toolkit-lib.sh" ]] \
+    || { echo "${0##*/}: can't load lamboot-toolkit-lib.sh from $_lamboot_lib_dir; the installation is incomplete" >&2; exit 127; }
+lamboot_require_trusted_lib_dir "$_lamboot_lib_dir" || exit 7
 # shellcheck source=../lib/lamboot-toolkit-lib.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-lib.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-lib.sh"
 # shellcheck source=../lib/lamboot-toolkit-help.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-help.sh"
-# shellcheck source=../lib/lamboot-capcheck-bridge.sh
-# Soft-include the capcheck bridge — degrades gracefully if missing.
-if [[ -f "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-capcheck-bridge.sh" ]]; then
-    # shellcheck disable=SC1091
-    source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-capcheck-bridge.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-help.sh"
+# Without the library the functions below don't exist, and argument parsing
+# would spin forever on "command not found".
+declare -F die >/dev/null || { echo "${0##*/}: can't load lamboot-toolkit-lib.sh from $_lamboot_lib_dir; the installation is incomplete" >&2; exit 127; }
+# Soft-include the capcheck bridge, which degrades gracefully if missing. The
+# trust check on the file and its directory is source_lib_file's.
+if [[ -f "$_lamboot_lib_dir/lamboot-capcheck-bridge.sh" ]]; then
+    source_lib_file lamboot-capcheck-bridge.sh
 fi
 
 LAMBOOT_TOOL_NAME="lamboot-doctor"
-LAMBOOT_TOOL_VERSION="0.8.0"
-
-readonly DOC_BASE="https://github.com/lamco-admin/lamboot-tools"
-readonly STATE_DIR="/var/lib/lamboot-doctor"
+LAMBOOT_TOOL_VERSION="0.9.0"
 
 OPT_NO_REPAIR=0
 OPT_NO_CLEAN=0
@@ -33,33 +73,48 @@ OPT_CLEAN_APPLY=0
 OPT_ONLY=""
 OPT_BACKUP_DIR=""
 OPT_CLEAN_CATEGORY=""
+OPT_POLICY_FILE=""
 
 DOCTOR_CLEAN_LOG="/var/log/lamboot/lamboot-doctor.log"
 
 # Tallies
 DOCTOR_APPLIED=0
 DOCTOR_FAILED=0
+DOCTOR_LEFT=0
 DOCTOR_SKIPPED=0
+# Steps for a finding at error or critical severity that this run did not fix:
+# shown only, declined, failed, previewed under --dry-run, or skipped.
+DOCTOR_UNRESOLVED=0
+DOCTOR_VERIFY_REMAINING=0
+DOCTOR_ROOT_SKIPS=0
 
 # Plan steps (parallel arrays)
 PLAN_FINDING_IDS=()
 PLAN_SEVERITIES=()
 PLAN_ACTIONS=()  # e.g. "lamboot-repair --auto" or "lamboot-esp clean"
 PLAN_POLICIES=() # "confirm" | "auto" | "manual" | "skip"
+PLAN_ARGV=()     # what runs, elements joined by \x1d (empty: nothing runs)
+PLAN_RISKS=()
+PLAN_DOC_URLS=()
 
 # ── Help registry ────────────────────────────────────────────────────────
 
 _register_subcommands() {
     register_subcommand \
         --name "check" \
+        --alias "run" \
         --category "Diagnostics" \
         --summary "Guided boot health check + repair (default action)" \
-        --syntax "lamboot-doctor [--auto] [--risk-limit LEVEL] [--no-repair] [--no-clean] [--offline DISK] [--json]" \
-        --arg "--auto:Non-interactive; still confirms typed-yes for critical findings" \
+        --syntax "lamboot-doctor [check|run] [--auto] [--risk-limit LEVEL] [--policy FILE] [--no-repair] [--no-clean] [--offline DISK] [--keep-resume-state] [--yes] [--json]" \
+        --arg "--auto:Applies the steps the plan marks automatic; critical findings, destructive steps and package installs still need a typed word, which no flag answers" \
+        --arg "--yes:Answers the one \"continue with the plan\" question; it doesn't answer a typed word" \
         --arg "--risk-limit LEVEL:safe|moderate|destructive (default: moderate)" \
+        --arg "--policy FILE:A TOML file of rows that make an id more conservative (auto-safe to ask to manual-only, or a higher risk); one that loosens a row is refused with exit 4" \
         --arg "--no-repair:Diagnose + show plan; don't invoke repair" \
         --arg "--no-clean:Skip ESP clean actions even if they would apply" \
-        --arg "--offline DISK:Operate against a disk image; propagates to diagnose/repair/esp/backup" \
+        --arg "--offline DISK:Operate against a disk image; propagates to diagnose/repair/esp/backup. A root filesystem inside LVM or encryption isn't opened, and what needs it is reported as not checked" \
+        --arg "--doctor-resume ID:Internal: the run id the unprivileged side passes when it re-runs the doctor under sudo; the root side treats the saved plan as a preview only" \
+        --arg "--keep-resume-state:Keep the saved plan after the run (it is removed otherwise)" \
         --example "sudo lamboot-doctor" \
         --example "lamboot-doctor --no-repair" \
         --example "sudo lamboot-doctor --auto" \
@@ -69,7 +124,6 @@ _register_subcommands() {
         --offline-capable "true" \
         --requires-root "false" \
         --see-also "lamboot-diagnose, lamboot-repair, lamboot-esp, lamboot-migrate" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "beta"
 
     register_subcommand \
@@ -85,7 +139,7 @@ _register_subcommands() {
         --notes "Orchestrates lamboot-nvram clean (NVRAM) and lamboot-esp clean (ESP files). Backs up before --apply (NVRAM via lamboot-nvram; ESP files copied into the backup dir by doctor) and logs every action to /var/log/lamboot/. Reverse with 'lamboot-doctor restore'. /boot kernel removal is package-manager-deferential (reported, never auto-removed). Never removes the running kernel, active bootloader, or current/default boot entry." \
         --offline-capable "false" --requires-root "true" \
         --see-also "restore, lamboot-nvram, lamboot-esp" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" --maturity "draft"
+        --maturity "experimental"
 
     register_subcommand \
         --name "restore" --category "Maintenance" \
@@ -97,18 +151,203 @@ _register_subcommands() {
         --notes "Reads MANIFEST.json in the backup dir, copies removed ESP files back, and runs 'lamboot-nvram restore' to re-create removed boot entries. Idempotent; logs every action." \
         --offline-capable "false" --requires-root "true" \
         --see-also "clean" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" --maturity "draft"
+        --maturity "experimental"
+
+    register_subcommand \
+        --name "help" \
+        --category "Diagnostics" \
+        --summary "Show the subcommand reference, or the page of one subcommand" \
+        --syntax "lamboot-doctor help [SUBCOMMAND]" \
+        --arg "SUBCOMMAND:check, clean or restore" \
+        --example "lamboot-doctor help" \
+        --example "lamboot-doctor help clean" \
+        --notes "The same pages are reached through lamboot-toolkit help doctor [SUBCOMMAND]. lamboot-doctor --help prints the short form." \
+        --offline-capable "false" \
+        --requires-root "false" \
+        --see-also "check, clean, restore, lamboot-toolkit" \
+        --maturity "stable"
 }
 
-# ── Remediation helper ───────────────────────────────────────────────────
+# ── Policy: what the doctor may do with each finding id ──────────────────
 
-_remediation_json() {
-    local id="$1" summary="$2" cmd="${3:-}"
-    local doc="${DOC_BASE}/${id//.//}"
-    local cmd_field="\"\""
-    [[ -n "$cmd" ]] && cmd_field="\"$(json_escape "$cmd")\""
-    printf '{"summary":"%s","command":%s,"doc_url":"%s"}' \
-        "$(json_escape "$summary")" "$cmd_field" "$doc"
+# policy-default.toml has a row for every finding id (mode, risk, tool, why).
+# A file given to --policy can only make a row more conservative. The parser is
+# strict on purpose: a line it doesn't understand is a refusal, never a guess.
+read -r -d '' POLICY_PARSER <<'PYEOF' || true
+import re, sys
+MODES = ("auto-safe", "ask", "manual-only")
+RISKS = ("safe", "moderate", "destructive")
+MODE_RANK = {m: i for i, m in enumerate(MODES)}
+RISK_RANK = {r: i for i, r in enumerate(RISKS)}
+HEADER = re.compile(r'\["([A-Za-z0-9_.<>-]+)"\]')
+PAIR = re.compile(r'([a-z_]+)\s*=\s*(?:"((?:[^"\\\x00-\x1f]|\\["\\])*)"|(\d+))\s*(?:#.*)?')
+
+def parse(path, user):
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    rows, cur = {}, None
+    for n, raw in enumerate(text.split("\n"), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = HEADER.fullmatch(line)
+        if m:
+            cur = m.group(1)
+            if cur in rows:
+                raise ValueError("line %d: a second table for %s" % (n, cur))
+            rows[cur] = {}
+            continue
+        m = PAIR.fullmatch(line)
+        if not m:
+            raise ValueError("line %d: not a table header or a key = value line" % n)
+        key, sval, ival = m.group(1), m.group(2), m.group(3)
+        if cur is None:
+            if key != "schema_version" or ival != "1":
+                raise ValueError("line %d: only schema_version = 1 may come before the first table" % n)
+            continue
+        if sval is None:
+            raise ValueError("line %d: %s needs a quoted string" % (n, key))
+        val = sval.replace('\\"', '"').replace("\\\\", "\\")
+        allowed = ("mode", "risk") if user else ("mode", "risk", "tool", "why")
+        if key not in allowed:
+            raise ValueError("line %d: unknown key %s%s" % (n, key, " (a policy file sets only mode and risk)" if user else ""))
+        if key in rows[cur]:
+            raise ValueError("line %d: %s is given twice for %s" % (n, key, cur))
+        if key == "mode" and val not in MODES:
+            raise ValueError("line %d: mode must be one of %s" % (n, ", ".join(MODES)))
+        if key == "risk" and val not in RISKS:
+            raise ValueError("line %d: risk must be one of %s" % (n, ", ".join(RISKS)))
+        if key == "tool" and not re.fullmatch(r"[a-z][a-z0-9-]*", val):
+            raise ValueError("line %d: tool must be a program name or none" % n)
+        if key == "why" and len(val) > 200:
+            raise ValueError("line %d: why is longer than 200 characters" % n)
+        rows[cur][key] = val
+    for pid, r in rows.items():
+        if user and not r:
+            raise ValueError("%s sets neither mode nor risk" % pid)
+        if not user:
+            for k in ("mode", "risk", "tool"):
+                if k not in r:
+                    raise ValueError("%s has no %s" % (pid, k))
+    return rows
+
+def pattern(pid):
+    if not re.search(r"[A-Z]", pid):
+        return ""
+    return re.sub(r"[A-Z]+", ".+", pid.replace(".", "\\."))
+
+def lookup(rows, pid):
+    if pid in rows:
+        return rows[pid]
+    for key, row in rows.items():
+        pat = pattern(key)
+        if pat and re.fullmatch(pat, pid):
+            return row
+    return None
+
+try:
+    rows = parse(sys.argv[1], False)
+    if len(sys.argv) > 2:
+        for pid, r in parse(sys.argv[2], True).items():
+            base = lookup(rows, pid)
+            if base is None:
+                raise ValueError("%s is not a finding id the doctor has a row for" % pid)
+            merged = dict(base)
+            if "mode" in r:
+                if MODE_RANK[r["mode"]] < MODE_RANK[base["mode"]]:
+                    raise ValueError("%s: mode %s would loosen the default %s, and a policy file can only make a row more conservative" % (pid, r["mode"], base["mode"]))
+                merged["mode"] = r["mode"]
+            if "risk" in r:
+                if RISK_RANK[r["risk"]] < RISK_RANK[base["risk"]]:
+                    raise ValueError("%s: risk %s would loosen the default %s, and a policy file can only make a row more conservative" % (pid, r["risk"], base["risk"]))
+                merged["risk"] = r["risk"]
+            rows[pid] = merged
+except (ValueError, OSError, UnicodeDecodeError) as e:
+    print("ERROR: " + str(e).replace("\n", " "))
+    sys.exit(3)
+for pid, r in rows.items():
+    print("\x1f".join((pid, r["mode"], r["risk"], r["tool"], pattern(pid))))
+PYEOF
+
+declare -A POLICY_MODE=() POLICY_RISK=()
+POLICY_FAMILY_RE=() POLICY_FAMILY_ID=()
+POLICY_LOADED=0
+
+# _policy_default_candidates: the places policy-default.toml may be, one per
+# line. Installed it is under /usr/share/lamboot-tools (make install writes its
+# own prefix here); in a checkout it is beside lib/ and tools/.
+_policy_default_candidates() {
+    printf '%s\n' /usr/share/lamboot-tools/policy-default.toml \
+        "$(dirname -- "$_lamboot_lib_dir")/policy-default.toml" \
+        "$(cd "$(dirname "$0")" 2>/dev/null && pwd)/../policy-default.toml"
+}
+
+_policy_default_path() {
+    local f
+    while IFS= read -r f; do
+        [[ -f "$f" ]] && { printf '%s' "$f"; return 0; }
+    done < <(_policy_default_candidates)
+    return 1
+}
+
+# _policy_file_ok FILE: a regular file, not a symlink, no larger than 64 KiB,
+# that no one but its owner can write.
+_policy_file_ok() {
+    local f="$1" st
+    [[ -f "$f" && ! -L "$f" ]] || return 1
+    st=$(stat -c '%s %a' -- "$f" 2>/dev/null) || return 1
+    (( ${st%% *} <= 65536 )) || return 1
+    (( (8#${st#* } & 8#022) == 0 ))
+}
+
+# _load_policy: read the default policy and --policy FILE into POLICY_*. A bad
+# default is a missing prerequisite (exit 7) and a bad --policy file is a
+# refusal (exit 4). Nothing runs on a policy that didn't load.
+_load_policy() {
+    [[ $POLICY_LOADED -eq 0 ]] || return 0
+    local default out id mode risk tool pat
+    default=$(_policy_default_path) \
+        || die_prerequisite "policy-default.toml isn't installed, and the doctor doesn't act without it; the installation is incomplete (looked for $(_policy_default_candidates | awk 'NR > 1 { printf ", " } { printf "%s", $0 }'))"
+    if [[ $EUID -eq 0 ]]; then
+        lamboot_path_trusted "$default" strict \
+            || die_prerequisite "$default can be changed by someone other than root, so the doctor won't read it"
+    fi
+    local -a args=("$default")
+    if [[ -n "$OPT_POLICY_FILE" ]]; then
+        _policy_file_ok "$OPT_POLICY_FILE" \
+            || die_unsafe "policy file $(terminal_safe "$OPT_POLICY_FILE") isn't a regular file, is over 64 KiB, or can be written by others"
+        args+=("$OPT_POLICY_FILE")
+    fi
+    out=$(python3 -I -c "$POLICY_PARSER" "${args[@]}" 2>&1) || {
+        [[ -z "$OPT_POLICY_FILE" ]] || die_unsafe "policy file $(terminal_safe "$OPT_POLICY_FILE") refused: $(terminal_safe "${out#ERROR: }")"
+        die_prerequisite "policy-default.toml is damaged: $(terminal_safe "${out#ERROR: }")"
+    }
+    while IFS=$'\x1f' read -r id mode risk tool pat; do
+        [[ -n "$id" ]] || continue
+        POLICY_MODE[$id]="$mode"
+        POLICY_RISK[$id]="$risk"
+        if [[ -n "$pat" ]]; then
+            POLICY_FAMILY_ID+=("$id")
+            POLICY_FAMILY_RE+=("^${pat}$")
+        fi
+    done <<< "$out"
+    POLICY_LOADED=1
+}
+
+# _policy_lookup ID: P_MODE and P_RISK for the id, from its own row or its
+# family's. Exit 1 with no row, which the caller treats as manual-only.
+_policy_lookup() {
+    local id="$1" i key=""
+    if [[ -n "${POLICY_MODE[$id]+x}" ]]; then
+        key="$id"
+    else
+        for i in "${!POLICY_FAMILY_RE[@]}"; do
+            if [[ "$id" =~ ${POLICY_FAMILY_RE[$i]} ]]; then key="${POLICY_FAMILY_ID[$i]}"; break; fi
+        done
+    fi
+    [[ -n "$key" ]] || return 1
+    P_MODE="${POLICY_MODE[$key]}"
+    P_RISK="${POLICY_RISK[$key]}"
 }
 
 # ── Sibling tool resolution ──────────────────────────────────────────────
@@ -167,206 +406,313 @@ run_diagnose() {
     printf '%s' "$output"
 }
 
+# ── Reading findings ─────────────────────────────────────────────────────
+
+# The findings of another tool are JSON, and JSON is decoded here by a JSON
+# parser, never matched with grep. The decoder prints one record per finding,
+# NUL-terminated, with these fields separated by \x1f: id, category, severity,
+# status, title, message, context, remediation, action argv, risk. Inside text
+# a newline is \x1e (so a record is one line of fields), and the argv elements
+# are joined by \x1d. It fails (exit 3) on anything that isn't a findings list.
+readonly DOC_FS=$'\x1f' DOC_GS=$'\x1d' DOC_NL=$'\x1e'
+
+read -r -d '' DOCTOR_DECODER <<'PY' || true
+import json, sys
+FS, GS, NL = "\x1f", "\x1d", "\x1e"
+SEVERITIES = {"critical", "error", "warning", "info"}
+STATUSES = {"pass", "warn", "fail", "skip"}
+RISKS = {"safe", "moderate", "destructive", "none"}
+
+def text(value):
+    value = "" if value is None else str(value)
+    for bad in (FS, GS, "\0"):
+        value = value.replace(bad, "?")
+    return value.replace("\n", NL)
+
+def compact(value):
+    return json.dumps(value if isinstance(value, dict) else {}, separators=(",", ":"))
+
+try:
+    doc = json.load(sys.stdin)
+except Exception:
+    sys.exit(3)
+rows = doc.get("findings") if isinstance(doc, dict) else doc
+if not isinstance(rows, list):
+    sys.exit(3)
+out = []
+for f in rows:
+    if not isinstance(f, dict) or not f.get("id") or f.get("severity") not in SEVERITIES:
+        continue
+    rem = f.get("remediation") if isinstance(f.get("remediation"), dict) else {}
+    # The schema's form is "action": [argv] with "risk" beside it; the capcheck
+    # bridge still writes {"argv": [...], "risk": ...}, so both are read.
+    act = rem.get("action")
+    if isinstance(act, list):
+        argv, risk = act, rem.get("risk")
+    else:
+        act = act if isinstance(act, dict) else {}
+        argv = act.get("argv")
+        risk = act.get("risk") if act.get("risk") in RISKS else rem.get("risk")
+    if not (isinstance(argv, list) and argv
+            and all(isinstance(a, str) and a and "\0" not in a and GS not in a for a in argv)):
+        argv = []
+    out.append(FS.join([
+        text(f["id"]), text(f.get("category")), f["severity"],
+        f.get("status") if f.get("status") in STATUSES else "fail",
+        text(f.get("title")), text(f.get("message") or f.get("description")),
+        compact(f.get("context") or f.get("evidence")), compact(rem),
+        GS.join(argv), risk if risk in RISKS else "", text(rem.get("doc_url")),
+    ]))
+sys.stdout.write("".join(r + "\0" for r in out))
+PY
+
+_decode_findings() {
+    python3 -I -c "$DOCTOR_DECODER"
+}
+
+# _split_on SEPARATOR STRING: the pieces in DOC_PIECES.
+_split_on() {
+    local sep="$1" rest="$2"
+    DOC_PIECES=()
+    while [[ "$rest" == *"$sep"* ]]; do
+        DOC_PIECES+=("${rest%%"$sep"*}")
+        rest="${rest#*"$sep"}"
+    done
+    DOC_PIECES+=("$rest")
+}
+
 # ── Plan: translate findings into actions per policy matrix ──────────────
 
-_severity_of() {
-    printf '%s' "$1" | grep -oE '"severity":"[^"]*"' | head -1 | cut -d'"' -f4
+# _lamboot_cert_missing: 0 when LamBoot is on the ESP, Secure Boot is on and
+# its certificate isn't trusted, where lamboot-repair creates no first entry.
+_lamboot_cert_missing() {
+    local esp v
+    v=$(lamboot_efivar_byte "${LAMBOOT_EFIVARS_DIR:-/sys/firmware/efi/efivars}/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c") || return 1
+    [[ "$v" == 1 ]] || return 1
+    esp=$(detect_esp 2>/dev/null) && [[ -f "$esp/EFI/LamBoot/lambootx64.efi" ]] || return 1
+    ! lamboot_cert_trusted || return 1
+    DOCTOR_CERT="$esp/EFI/LamBoot/db.der"
 }
 
-_id_of() {
-    printf '%s' "$1" | grep -oE '"id":"[^"]*"' | head -1 | cut -d'"' -f4
+# _map_action ID ARGV...: decide what the doctor will run for a finding whose
+# remediation names ARGV. The doctor's own table is the only thing that picks
+# a command; the finding's text is never run. The result is in MAPPED_ARGV
+# (empty and exit 1 when the doctor won't run anything for it) and the
+# command's own risk in MAPPED_RISK. MAPPED_MANUAL is 1 for a command the doctor
+# shows and never runs, because it needs a word only the user can type.
+_map_action() {
+    local id="$1"; shift
+    MAPPED_ARGV=()
+    MAPPED_RISK="none"
+    MAPPED_MANUAL=0
+    [[ $# -gt 0 && "$1" != */* ]] || return 1
+
+    local -a offline=()
+    [[ -n "$LAMBOOT_OFFLINE_DISK" ]] && offline=(--offline "$LAMBOOT_OFFLINE_DISK")
+
+    case "$1" in
+        lamboot-repair)
+            # An offline repair has no fallback, fstab or filesystem check step:
+            # the command is shown to be run on the system itself.
+            [[ -z "$LAMBOOT_OFFLINE_DISK" || ( "$id" != esp.fallback_path && "$id" != esp.integrity && "$id" != fstab.* ) ]] || return 1
+            MAPPED_RISK="moderate"
+            if [[ "${2:-}" == "--fix-fstab" ]]; then
+                MAPPED_ARGV=(lamboot-repair --fix-fstab --auto --yes ${offline[@]+"${offline[@]}"})
+            elif [[ "${2:-}" == "--reset-counter" ]]; then
+                # Only the counter and the state, not the whole repair plan a
+                # bare lamboot-repair would run; the NVRAM it clears is the
+                # running machine's.
+                [[ -z "$LAMBOOT_OFFLINE_DISK" ]] || return 1
+                MAPPED_ARGV=(lamboot-repair --reset-counter --yes)
+            elif [[ "$id" == boot_entries.count && -z "$LAMBOOT_OFFLINE_DISK" ]] && _lamboot_cert_missing; then
+                # With no entries at all, repair can't add one until then.
+                MAPPED_ARGV=(mokutil --import "$DOCTOR_CERT")
+                MAPPED_MANUAL=1
+            else
+                MAPPED_ARGV=(lamboot-repair --auto --yes ${offline[@]+"${offline[@]}"})
+            fi
+            ;;
+        lamboot-esp)
+            case "${2:-}" in
+                repair)
+                    MAPPED_RISK="moderate"
+                    MAPPED_ARGV=(lamboot-repair --auto --yes ${offline[@]+"${offline[@]}"})
+                    ;;
+                clean)
+                    # lamboot-esp clean --apply asks for a word the user types
+                    # to remove anything beyond its own temp files, and the
+                    # doctor never types it. The step is shown, exactly as the
+                    # user would run it, and never executed (not offline
+                    # either: the stale-file detector needs the running
+                    # system's bootloader state, which an image doesn't have).
+                    [[ -z "$LAMBOOT_OFFLINE_DISK" ]] || return 1
+                    local a
+                    MAPPED_ARGV=()
+                    for a in "$@"; do [[ "$a" == --yes || "$a" == -y ]] || MAPPED_ARGV+=("$a"); done
+                    MAPPED_RISK="moderate"
+                    MAPPED_MANUAL=1
+                    ;;
+                *) return 1 ;;
+            esac
+            ;;
+        apt-get|dnf|pacman|proxmox-boot-tool|update-grub|grub2-mkconfig)
+            # Only the capcheck bridge hands over a distro command, as an argv
+            # array it took from capcheck's own action list.
+            [[ "$DOC_SOURCE" == capcheck ]] || return 1
+            MAPPED_RISK="${DOC_FINDING_RISK:-moderate}"
+            MAPPED_ARGV=("$@")
+            ;;
+        *) return 1 ;;
+    esac
+    return 0
 }
 
-_title_of() {
-    printf '%s' "$1" | grep -oE '"title":"[^"]*"' | head -1 | cut -d'"' -f4
+_risk_rank() {
+    case "$1" in
+        none|safe) printf 0 ;;
+        moderate)  printf 1 ;;
+        destructive) printf 2 ;;
+        *) printf 1 ;;
+    esac
 }
 
-_remediation_command_of() {
-    printf '%s' "$1" | grep -oE '"remediation":\{[^}]*\}' | head -1 \
-        | grep -oE '"command":"[^"]*"' | head -1 | cut -d'"' -f4
+# _risk_gated RISK: 0 when --risk-limit forbids acting on a step of that risk.
+_risk_gated() {
+    local limit
+    case "$OPT_RISK_LIMIT" in
+        safe) limit=0 ;;
+        moderate) limit=1 ;;
+        destructive) limit=2 ;;
+        *) limit=1 ;;
+    esac
+    [[ $(_risk_rank "$1") -gt $limit ]]
 }
 
-# Pulled from capcheck-bridge-spliced findings. Values: "safe", "moderate",
-# "destructive", "none", or "" when absent.
-_remediation_risk_of() {
-    printf '%s' "$1" | grep -oE '"remediation":\{[^}]*\}' | head -1 \
-        | grep -oE '"risk":"[^"]*"' | head -1 | cut -d'"' -f4
+# _argv_display ARGV...: the command as a person could paste it into a shell.
+_argv_display() {
+    local out="" a
+    for a in "$@"; do out+="$(printf '%q' "$a") "; done
+    printf '%s' "${out% }"
 }
 
-build_plan_from_findings() {
-    local findings_blob="$1"
+# build_plan_from_records SOURCE < records: SOURCE is "diagnose" or "capcheck",
+# the stream the records came from.
+build_plan_from_records() {
+    DOC_SOURCE="$1"
+    local rec
+    while IFS= read -r -d '' rec; do
+        _split_on "$DOC_FS" "$rec"
+        local id="${DOC_PIECES[0]}" sev="${DOC_PIECES[2]}" argv_s="${DOC_PIECES[8]}" risk="${DOC_PIECES[9]}" doc_url="${DOC_PIECES[10]:-}"
 
-    # Split into individual finding objects. They're comma-joined; replace },{ with }\n{
-    local split
-    split=$(printf '%s' "$findings_blob" | sed 's/},{/}\n{/g')
-
-    while IFS= read -r finding; do
-        [[ -z "$finding" ]] && continue
-
-        local id sev title cmd risk
-        id=$(_id_of "$finding")
-        sev=$(_severity_of "$finding")
-        title=$(_title_of "$finding")
-        cmd=$(_remediation_command_of "$finding")
-        risk=$(_remediation_risk_of "$finding")
-
-        [[ -z "$id" ]] && continue
+        # The findings the plan is built from are the doctor's own findings
+        # too, so --json and the exit code describe what the human output
+        # does. Info stays out unless a check couldn't run.
+        if [[ "$sev" != "info" || "${DOC_PIECES[3]}" == "skip" ]]; then
+            local f_title="${DOC_PIECES[4]//$DOC_NL/$'\n'}" f_msg="${DOC_PIECES[5]//$DOC_NL/$'\n'}"
+            emit_finding "$id" "${DOC_PIECES[1]}" "$sev" "${DOC_PIECES[3]}" \
+                "$f_title" "$f_msg" "${DOC_PIECES[6]}" "${DOC_PIECES[7]}"
+        fi
+        if [[ "${DOC_PIECES[3]}" == "skip" && "${DOC_PIECES[6]}" == *'"requires root"'* ]]; then
+            DOCTOR_ROOT_SKIPS=$((DOCTOR_ROOT_SKIPS + 1))
+        fi
 
         # Info severity: not surfaced
         [[ "$sev" == "info" ]] && continue
 
-        # --risk-limit gate (capcheck-spliced findings carry an explicit risk).
-        # safe       → only safe actions auto/confirm; moderate/destructive → manual
-        # moderate   → safe + moderate auto/confirm; destructive → manual
-        # destructive → all allowed
-        local risk_gated=0
-        case "$OPT_RISK_LIMIT" in
-            safe)
-                if [[ "$risk" == "moderate" || "$risk" == "destructive" ]]; then
-                    risk_gated=1
-                fi
-                ;;
-            moderate)
-                if [[ "$risk" == "destructive" ]]; then
-                    risk_gated=1
-                fi
-                ;;
-        esac
+        local -a argv=()
+        if [[ -n "$argv_s" ]]; then
+            _split_on "$DOC_GS" "$argv_s"
+            argv=("${DOC_PIECES[@]}")
+        fi
 
-        # Default policy per matrix (§3)
-        local policy="skip" action=""
+        DOC_FINDING_RISK="${risk:-moderate}"
+        local action="" policy="skip" mapped_risk="none"
+        local -a mapped=()
+        local manual_only=0
+        if _map_action "$id" ${argv[@]+"${argv[@]}"}; then
+            mapped=("${MAPPED_ARGV[@]}")
+            mapped_risk="$MAPPED_RISK"
+            manual_only=$MAPPED_MANUAL
+            action=$(_argv_display "${mapped[@]}")
+        elif [[ ${#argv[@]} -gt 0 ]]; then
+            # Not something the doctor runs: the finding's own command is still
+            # what the user would run, so it is shown exactly.
+            action=$(_argv_display "${argv[@]}")
+        fi
+
+        # A step is as risky as the worse of what the finding says and what
+        # the doctor would actually run.
+        local eff_risk="$mapped_risk"
+        [[ $(_risk_rank "${risk:-none}") -gt $(_risk_rank "$eff_risk") ]] && eff_risk="$risk"
 
         case "$sev" in
-            critical)
-                policy="confirm"
-                ;;
+            critical) policy="confirm" ;;
             error)
-                if [[ $LAMBOOT_AUTO -eq 1 ]]; then
-                    policy="auto"
-                else
-                    policy="confirm"
-                fi
+                if [[ $LAMBOOT_AUTO -eq 1 ]]; then policy="auto"; else policy="confirm"; fi
                 ;;
-            warning)
-                policy="manual"
-                ;;
+            warning) policy="manual" ;;
         esac
 
-        # Exception: migrate recommendations are never auto-invoked
-        if [[ "$cmd" == *"lamboot-migrate"* ]]; then
+        # partition_table.type is manual regardless
+        [[ "$id" == "partition_table.type" ]] && policy="manual"
+
+        # Nothing mapped, or a step that needs the user's own typed word: print only
+        [[ ${#mapped[@]} -eq 0 || $manual_only -eq 1 ]] && policy="manual"
+
+        # The policy row for the id says what the doctor may do with it. An id
+        # with no row is never acted on. A row can only hold a step back or
+        # raise its risk, and a critical step needs its typed word whatever the
+        # row says (below).
+        if _policy_lookup "$id"; then
+            [[ $(_risk_rank "$P_RISK") -gt $(_risk_rank "$eff_risk") ]] && eff_risk="$P_RISK"
+            case "$P_MODE" in
+                manual-only) policy="manual" ;;
+                ask) [[ "$policy" == auto ]] && policy="manual" ;;
+            esac
+        else
+            verbose "no policy row for $id; manual only"
             policy="manual"
         fi
 
-        # Exception: partition_table.type is manual regardless
-        if [[ "$id" == "partition_table.type" ]]; then
-            policy="manual"
+        # A critical step, a destructive one, and anything capcheck wants to
+        # install or change need the typed confirmation, which no flag answers:
+        # --auto and --yes only answer the routine "continue" questions.
+        if [[ "$policy" == auto || "$policy" == confirm ]]; then
+            if [[ "$sev" == critical || "$eff_risk" == destructive ]]; then
+                policy="typed"
+            elif [[ "$DOC_SOURCE" == capcheck ]]; then
+                case "${mapped[0]:-}" in
+                    apt-get|dnf|pacman) policy="typed" ;;
+                    *) [[ "$eff_risk" == safe || "$eff_risk" == none ]] || policy="typed" ;;
+                esac
+            fi
         fi
 
-        # Exception: esp.stale.* needs --auto AND below-10% space to auto-apply
-        if [[ "$id" == esp.stale.* ]] && [[ $OPT_NO_CLEAN -eq 1 ]]; then
+        # --risk-limit gates every step, whatever tool it came from
+        if [[ $policy != manual ]] && _risk_gated "$eff_risk"; then
+            policy="manual"
+            verbose "risk-gated: $id (risk=$eff_risk, limit=$OPT_RISK_LIMIT)"
+        fi
+
+        # --no-clean gates every ESP clean step
+        if [[ $OPT_NO_CLEAN -eq 1 && "${mapped[0]:-}" == lamboot-esp && "${mapped[1]:-}" == clean ]]; then
             policy="skip"
-        fi
-
-        # Map the remediation command to a safe sibling invocation
-        action=$(_map_action_from_command "$cmd" "$id")
-
-        # If we can't map it, downgrade to manual (print only)
-        if [[ -z "$action" ]]; then
-            policy="manual"
-        fi
-
-        # Risk-limit downgrade — manual-print the gated action.
-        if [[ $risk_gated -eq 1 ]]; then
-            policy="manual"
-            verbose "risk-gated: $id (risk=$risk, limit=$OPT_RISK_LIMIT)"
         fi
 
         # --no-repair: downgrade every would-be-executed step to manual
         if [[ $OPT_NO_REPAIR -eq 1 ]]; then
-            [[ "$policy" == "auto" ]] || [[ "$policy" == "confirm" ]] && policy="manual"
+            [[ "$policy" == "auto" ]] || [[ "$policy" == "confirm" ]] || [[ "$policy" == "typed" ]] && policy="manual"
         fi
 
         PLAN_FINDING_IDS+=("$id")
         PLAN_SEVERITIES+=("$sev")
         PLAN_ACTIONS+=("$action")
         PLAN_POLICIES+=("$policy")
-    done <<< "$split"
-}
-
-# Translate a remediation.command string into a doctor-safe sibling invocation.
-# Returns the command to run, or empty if we can't or won't run it.
-_map_action_from_command() {
-    local cmd="$1"
-    local id="$2"
-
-    # Strip leading "sudo " if present
-    cmd="${cmd#sudo }"
-
-    # Propagate --offline DISK to any sub-tool invocation we generate.
-    # esp clean is suppressed entirely in offline mode — the action is unsafe
-    # without live NVRAM sync and the stale-file detector needs runtime context.
-    local offline_suffix=""
-    if [[ -n "$LAMBOOT_OFFLINE_DISK" ]]; then
-        offline_suffix=" --offline $LAMBOOT_OFFLINE_DISK"
-    fi
-
-    case "$cmd" in
-        "")
-            printf ''
-            ;;
-        "lamboot-repair --fix-fstab"*)
-            printf 'lamboot-repair --fix-fstab --auto --yes%s' "$offline_suffix"
-            ;;
-        "lamboot-repair --auto"*|"lamboot-repair "*)
-            printf 'lamboot-repair --auto --yes%s' "$offline_suffix"
-            ;;
-        "lamboot-esp clean --apply"*)
-            # Skip ESP clean in offline mode — would need live bootloader-active
-            # detection we deliberately don't trust from an offline snapshot.
-            [[ -n "$LAMBOOT_OFFLINE_DISK" ]] && { printf ''; return; }
-            printf 'lamboot-esp clean --apply --yes'
-            ;;
-        "lamboot-esp clean --dry-run"|"lamboot-esp clean"*)
-            [[ -n "$LAMBOOT_OFFLINE_DISK" ]] && { printf ''; return; }
-            # Preview-only unless in --auto mode with full ESP
-            if [[ $LAMBOOT_AUTO -eq 1 ]] && _esp_is_full; then
-                printf 'lamboot-esp clean --apply --yes'
-            else
-                printf ''
-            fi
-            ;;
-        "lamboot-migrate"*)
-            printf ''
-            ;;
-        "lamboot-esp repair"*)
-            printf 'lamboot-repair --auto --yes%s' "$offline_suffix"
-            ;;
-        "apt-get "*|"dnf "*|"pacman "*|"proxmox-boot-tool "*|"update-grub"|"grub2-mkconfig "*)
-            # capcheck-emitted distro commands. Risk-limit gating happens at
-            # the policy layer (build_plan_from_findings) via the finding's
-            # remediation.risk field — not here. Pass through verbatim; the
-            # policy will downgrade to manual if --risk-limit safe is set
-            # and the action's risk is moderate/destructive.
-            printf '%s' "$cmd"
-            ;;
-        *)
-            printf ''
-            ;;
-    esac
-}
-
-_esp_is_full() {
-    local esp
-    esp=$(detect_esp 2>/dev/null || true)
-    [[ -z "$esp" ]] && return 1
-    local avail_kb total_kb
-    avail_kb=$(df -k --output=avail "$esp" 2>/dev/null | tail -1 | tr -d ' ' || true)
-    total_kb=$(df -k --output=size "$esp" 2>/dev/null | tail -1 | tr -d ' ' || true)
-    [[ -z "$avail_kb" ]] && return 1
-    [[ -z "$total_kb" ]] && return 1
-    [[ "$total_kb" -le 0 ]] && return 1
-    local free_pct=$((avail_kb * 100 / total_kb))
-    [[ "$free_pct" -lt 10 ]]
+        PLAN_ARGV+=("$(IFS="$DOC_GS"; printf '%s' "${mapped[*]:-}")")
+        PLAN_RISKS+=("$eff_risk")
+        [[ -n "$doc_url" ]] || doc_url=$(finding_doc_url "$id" 2>/dev/null) || doc_url=""
+        PLAN_DOC_URLS+=("$doc_url")
+    done
 }
 
 # ── Show plan ────────────────────────────────────────────────────────────
@@ -377,6 +723,13 @@ show_plan() {
         info "No findings require action."
         return 0
     fi
+
+    # How the scan behind this plan was run; the repair steps below use the same target.
+    local offline_suffix=""
+    [[ -n "$LAMBOOT_OFFLINE_DISK" ]] && offline_suffix=" --offline $LAMBOOT_OFFLINE_DISK"
+    local scan_cmd
+    _term_safe_into scan_cmd "lamboot-diagnose${offline_suffix}"
+    printf '\nScan: %s\n' "$scan_cmd" >&2
 
     printf '\nFound %d issue%s:\n\n' "$count" "$([[ $count -ne 1 ]] && printf 's' || true)" >&2
 
@@ -400,13 +753,21 @@ show_plan() {
                 printf '      Action: %s\n      Policy: confirm required (%s severity)\n' \
                     "$action" "$sev" >&2
                 ;;
+            typed)
+                printf '      Action: %s\n      Policy: typed confirmation required (%s); --auto and --yes do not answer it\n' \
+                    "$action" "$sev" >&2
+                ;;
             auto)
                 printf '      Action: %s\n      Policy: auto-apply (--auto mode)\n' \
                     "$action" >&2
                 ;;
             manual)
-                printf '      Suggestion: (run manually) %s\n      Policy: %s — user action\n' \
-                    "${action:-see remediation URL}" "$sev" >&2
+                if [[ -n "$action" ]]; then
+                    printf '      Suggestion: (run manually) %s\n' "$action" >&2
+                else
+                    printf '      Suggestion: no command applies; see %s\n' "$(terminal_safe "${PLAN_DOC_URLS[$i]:-lamboot-toolkit explain $id}")" >&2
+                fi
+                printf '      Policy: %s — user action\n' "$sev" >&2
                 ;;
             skip)
                 printf '      Skipped by policy or --no-clean/--no-repair.\n' >&2
@@ -422,11 +783,148 @@ plan_needs_root() {
     local i
     for i in "${!PLAN_POLICIES[@]}"; do
         local p="${PLAN_POLICIES[$i]}"
-        if [[ "$p" == "auto" ]] || [[ "$p" == "confirm" ]]; then
+        if [[ "$p" == "auto" ]] || [[ "$p" == "confirm" ]] || [[ "$p" == "typed" ]]; then
             return 0
         fi
     done
     return 1
+}
+
+# ── The saved plan: a preview for the root side, never a source of findings ──
+
+# The unprivileged run saves the plan it showed in its own runtime directory,
+# and the root run (sudo, once) reads it back to say whether the fresh plan
+# matches. The root side scans again either way, so nothing in this file can
+# make the doctor do anything; a file it doesn't trust is refused outright.
+PREVIEW_STATE="none"
+PREVIEW_REASON=""
+PREVIEW_LINES=()
+
+_preview_dir() {
+    if [[ $EUID -eq 0 ]]; then
+        [[ "${SUDO_UID:-}" =~ ^[1-9][0-9]*$ ]] || return 1
+        printf '/run/user/%s/lamboot-doctor' "$SUDO_UID"
+    else
+        [[ -n "${XDG_RUNTIME_DIR:-}" ]] || return 1
+        printf '%s/lamboot-doctor' "$XDG_RUNTIME_DIR"
+    fi
+}
+
+# _preview_expected_uid: the user who must own the saved plan, the one who
+# started this run (the caller of sudo when this is the root side).
+_preview_expected_uid() {
+    if [[ $EUID -eq 0 ]]; then printf '%s' "${SUDO_UID:-}"; else printf '%s' "$EUID"; fi
+}
+
+# _plan_lines: the plan, one line per step, as it is saved and compared.
+_plan_lines() {
+    local i action
+    for i in "${!PLAN_FINDING_IDS[@]}"; do
+        action="${PLAN_ACTIONS[$i]//$'\t'/ }"
+        printf '%s\t%s\t%s\t%s\n' "${PLAN_FINDING_IDS[$i]}" "${PLAN_SEVERITIES[$i]}" "${PLAN_POLICIES[$i]}" "$action"
+    done
+}
+
+_write_preview() {
+    local dir tmp
+    dir=$(_preview_dir) || return 0
+    ( umask 077; mkdir -p -- "$dir" ) 2>/dev/null || { warn "can't save the plan preview in $dir; the root run will scan again and show its own plan"; return 0; }
+    if [[ -L "$dir" || ! -d "$dir" || ! -O "$dir" ]]; then
+        warn "not saving the plan preview: $dir isn't a directory of yours"
+        return 0
+    fi
+    chmod 0700 -- "$dir" 2>/dev/null || return 0
+    tmp=$(mktemp "$dir/.plan.XXXXXX" 2>/dev/null) || return 0
+    { printf 'lamboot-doctor-preview 1\n'; _plan_lines; } > "$tmp" 2>/dev/null \
+        && mv -f -- "$tmp" "$dir/$LAMBOOT_RUN_ID.plan" 2>/dev/null \
+        || rm -f -- "$tmp"
+}
+
+# _preview_refuse WHY: record why the saved plan can't be believed.
+_preview_refuse() {
+    PREVIEW_STATE="refused"
+    PREVIEW_REASON="$1"
+    return 0
+}
+
+# _read_preview: set PREVIEW_STATE (none, ok or refused), PREVIEW_REASON and
+# PREVIEW_LINES for the run id given to --doctor-resume. The id is already
+# validated, so it can't name a path outside the directory.
+_read_preview() {
+    PREVIEW_STATE="none"; PREVIEW_REASON=""; PREVIEW_LINES=()
+    local dir file uid st dst line first=1
+    dir=$(_preview_dir) || return 0
+    file="$dir/$OPT_RESUME_ID.plan"
+    [[ -e "$file" || -L "$file" ]] || return 0
+    uid=$(_preview_expected_uid)
+    [[ -n "$uid" ]] || { _preview_refuse "the user who started this run is unknown"; return 0; }
+    [[ ! -L "$file" ]] || { _preview_refuse "it is a symlink"; return 0; }
+    [[ -f "$file" ]] || { _preview_refuse "it isn't a regular file"; return 0; }
+    st=$(stat -c '%u %a %s' -- "$file" 2>/dev/null) || { _preview_refuse "it can't be examined"; return 0; }
+    dst=$(stat -c '%u %a' -- "$dir" 2>/dev/null) || { _preview_refuse "its directory can't be examined"; return 0; }
+    [[ "${st%% *}" == "$uid" ]] || { _preview_refuse "it is owned by uid ${st%% *}, not uid $uid"; return 0; }
+    [[ "${dst%% *}" == "$uid" ]] || { _preview_refuse "its directory is owned by uid ${dst%% *}, not uid $uid"; return 0; }
+    st="${st#* }"
+    (( (8#${st%% *} & 8#022) == 0 )) || { _preview_refuse "it can be written by others (mode ${st%% *})"; return 0; }
+    (( (8#${dst#* } & 8#022) == 0 )) || { _preview_refuse "its directory can be written by others (mode ${dst#* })"; return 0; }
+    (( ${st#* } <= 65536 )) || { _preview_refuse "it is larger than 64 KiB"; return 0; }
+    while IFS= read -r line; do
+        if [[ $first -eq 1 ]]; then
+            first=0
+            [[ "$line" == "lamboot-doctor-preview 1" ]] || { _preview_refuse "it isn't a plan preview this doctor wrote"; return 0; }
+            continue
+        fi
+        PREVIEW_LINES+=("$line")
+    done < "$file"
+    [[ $first -eq 0 ]] || { _preview_refuse "it is empty"; return 0; }
+    PREVIEW_STATE="ok"
+}
+
+# _compare_with_preview: on the root side of a resume, say whether the fresh
+# plan is the one the user was shown. A refused or different preview stops an
+# unattended run (--yes or --auto answer for the user, who hasn't seen this
+# plan); an interactive run shows the difference and asks as usual.
+_compare_with_preview() {
+    [[ -n "$OPT_RESUME_ID" ]] || return 0
+    local unattended=0 line out removed added
+    [[ $LAMBOOT_AUTO -eq 1 || $LAMBOOT_YES -eq 1 ]] && [[ $LAMBOOT_DRY_RUN -eq 0 ]] && unattended=1
+    case "$PREVIEW_STATE" in
+        none)
+            info "No saved plan to compare with; this plan comes from a fresh scan."
+            ;;
+        refused)
+            warn "ignoring the saved plan, which was refused: $PREVIEW_REASON"
+            emit_finding "doctor.resume.preview_refused" "doctor" "warning" "skip" \
+                "The saved plan was refused" "The plan saved by the unprivileged run wasn't used: $PREVIEW_REASON." \
+                "$(json_object "reason=$PREVIEW_REASON")" '{}'
+            if [[ $unattended -eq 1 ]]; then
+                die_unsafe "the saved plan was refused, and --yes and --auto would apply a plan you haven't seen; nothing was applied. Run lamboot-doctor again."
+            fi
+            ;;
+        ok)
+            added=$(comm -13 <(printf '%s\n' "${PREVIEW_LINES[@]+"${PREVIEW_LINES[@]}"}" | sort) <(_plan_lines | sort))
+            removed=$(comm -23 <(printf '%s\n' "${PREVIEW_LINES[@]+"${PREVIEW_LINES[@]}"}" | sort) <(_plan_lines | sort))
+            if [[ -z "$added$removed" ]]; then
+                info "The plan matches the preview you were shown."
+                emit_finding "doctor.resume.preview_matches" "doctor" "info" "pass" \
+                    "The plan matches the preview" "The fresh scan under root gave the plan the unprivileged run showed." '{}' '{}'
+                return 0
+            fi
+            printf '\nThe plan differs from the preview you were shown:\n' >&2
+            while IFS=$'\t' read -r line _; do [[ -n "$line" ]] && printf '  - %s\n' "$(terminal_safe "$line")" >&2; done <<< "$removed"
+            while IFS=$'\t' read -r line _; do [[ -n "$line" ]] && printf '  + %s\n' "$(terminal_safe "$line")" >&2; done <<< "$added"
+            printf '\n' >&2
+            emit_finding "doctor.resume.preview_differs" "doctor" "warning" "warn" \
+                "The plan differs from the preview" "The fresh scan under root gave a different plan from the one the unprivileged run showed." '{}' '{}'
+            # Root sees more than the preview's user did, so most differences
+            # are steps that are only shown. Only one that would run stops it.
+            if [[ $unattended -eq 1 ]] && awk -F'\t' '$3 == "auto" || $3 == "confirm" || $3 == "typed" { found = 1 } END { exit !found }' <<< "$added"; then
+                warn "nothing was applied: root's plan has a step to apply that the preview didn't show, and --yes and --auto would apply it unseen. Run the same command with sudo."
+                emit_json "$EXIT_ABORT"
+                exit "$EXIT_ABORT"
+            fi
+            ;;
+    esac
 }
 
 # ── Escalation pattern ───────────────────────────────────────────────────
@@ -434,39 +932,75 @@ plan_needs_root() {
 maybe_escalate() {
     [[ $EUID -eq 0 ]] && return 0
     [[ -n "$OPT_RESUME_ID" ]] && return 0  # already resumed
+    # A dry run changes nothing, so it has no use for root.
+    [[ $LAMBOOT_DRY_RUN -eq 1 ]] && return 0
     plan_needs_root || return 0
+
+    command -v sudo >/dev/null 2>&1 \
+        || die_prerequisite "this plan changes the system and needs root, and sudo isn't installed; run lamboot-doctor as root"
 
     info "Plan requires root — re-executing under sudo..."
 
     [[ -n "$LAMBOOT_RUN_ID" ]] || generate_run_id
 
-    # Save diagnostic output so resumed instance doesn't re-scan
-    mkdir -p "$STATE_DIR" 2>/dev/null || {
-        # Fallback if we can't create /var/lib/lamboot-doctor/ as non-root
-        warn "cannot create $STATE_DIR; re-diagnose will run after sudo"
-    }
+    # The root side scans again and treats this plan as a preview only (it
+    # says whether the plan matches). It is saved where only the caller can
+    # write, and nothing is lost if it can't be.
+    _write_preview
 
-    # Drop the diagnostic JSON into a tmp file if possible
-    # (the sudo process will re-run diagnose if the state file is missing)
-    local state_file="$STATE_DIR/${LAMBOOT_RUN_ID}.json"
-    if [[ -d "$STATE_DIR" ]] && [[ -w "$STATE_DIR" ]]; then
-        printf '%s' "${CACHED_DIAGNOSE_OUTPUT:-}" > "$state_file" 2>/dev/null || true
+    # Re-exec under sudo with --doctor-resume. sudo --preserve-env is refused
+    # by a stock sudoers (no SETENV), so the library directory goes through env
+    # instead, which any sudo rule that allows the command also allows.
+    local self
+    self=$(readlink -f -- "$0") || self="$0"
+    if [[ -n "${LAMBOOT_LIB_DIR:-}" ]]; then
+        exec sudo env "LAMBOOT_LIB_DIR=$LAMBOOT_LIB_DIR" "$self" \
+            --doctor-resume "$LAMBOOT_RUN_ID" "${ORIGINAL_ARGS[@]}"
     fi
-
-    # Re-exec under sudo with --doctor-resume
-    exec sudo --preserve-env=LAMBOOT_LIB_DIR "$0" \
-        --doctor-resume "$LAMBOOT_RUN_ID" "${ORIGINAL_ARGS[@]}"
+    exec sudo "$self" --doctor-resume "$LAMBOOT_RUN_ID" "${ORIGINAL_ARGS[@]}"
 }
 
 # ── Execute plan ─────────────────────────────────────────────────────────
+
+_note_unresolved() {
+    case "$1" in
+        error|critical) DOCTOR_UNRESOLVED=$((DOCTOR_UNRESOLVED + 1)) ;;
+    esac
+}
+
+# _run_step ARGV_JOINED: run one command as an argument vector. Sibling tools
+# are resolved the way require_siblings found them. No shell is involved, so no
+# character in an argument can start a second command.
+_run_step() {
+    _split_on "$DOC_GS" "$1"
+    local -a argv=("${DOC_PIECES[@]}")
+    [[ ${#argv[@]} -gt 0 && -n "${argv[0]}" ]] || return 1
+    # Under --json only the doctor's own document goes to stdout.
+    [[ $LAMBOOT_JSON -eq 0 ]] || local out_fd=2
+    if [[ "${argv[0]}" == lamboot-* ]]; then
+        local bin
+        bin=$(_find_sibling "${argv[0]}") || return 1
+        argv[0]="$bin"
+        LAMBOOT_LIB_DIR="${LAMBOOT_LIB_DIR:-}" "${argv[@]}" >&"${out_fd:-1}"
+    else
+        "${argv[@]}" >&"${out_fd:-1}"
+    fi
+}
 
 execute_plan() {
     local count=${#PLAN_FINDING_IDS[@]}
     [[ $count -eq 0 ]] && return 0
 
+    # Anything that may run changes the system: root, and one run at a time.
+    if [[ $LAMBOOT_DRY_RUN -eq 0 ]] && plan_needs_root; then
+        require_root
+        acquire_run_lock "lamboot-doctor"
+    fi
+
     # Interactive confirmation for the entire plan (unless all-manual)
     local has_executable=0
     for p in "${PLAN_POLICIES[@]}"; do
+        # A typed step asks for itself, so only routine steps need the plan question.
         [[ "$p" == "auto" ]] || [[ "$p" == "confirm" ]] && has_executable=1
     done
 
@@ -478,6 +1012,9 @@ execute_plan() {
         fi
     fi
 
+    # One command can answer several findings: the exit status of each command
+    # already run, so that it runs once.
+    local -A ran=()
     local i
     for i in "${!PLAN_FINDING_IDS[@]}"; do
         local id="${PLAN_FINDING_IDS[$i]}"
@@ -488,16 +1025,31 @@ execute_plan() {
         case "$policy" in
             manual|skip)
                 DOCTOR_SKIPPED=$((DOCTOR_SKIPPED + 1))
+                _note_unresolved "$sev"
                 record_action "doctor.step.skipped" "$id" "skipped" "false" \
                     "{\"policy\":\"$policy\",\"severity\":\"$sev\"}" "null"
                 continue
                 ;;
             confirm)
-                # Critical always reconfirms regardless of --auto
-                if ! confirm "Apply fix for [$sev] $id" "yes"; then
+                if ! confirm_routine "Apply fix for [$sev] $id" "yes"; then
                     DOCTOR_SKIPPED=$((DOCTOR_SKIPPED + 1))
+                    _note_unresolved "$sev"
                     record_action "doctor.step.declined" "$id" "abort" "false" \
                         "{\"severity\":\"$sev\"}" "null"
+                    continue
+                fi
+                ;;
+            typed)
+                # Exit 2 is --dry-run: nothing was asked and nothing may run,
+                # which the dry-run branch below prints.
+                local typed_rc=0
+                confirm_destructive "Apply fix for [$sev] $id" "yes" || typed_rc=$?
+                if [[ $typed_rc -ne 0 && $typed_rc -ne 2 ]]; then
+                    DOCTOR_SKIPPED=$((DOCTOR_SKIPPED + 1))
+                    _note_unresolved "$sev"
+                    warn "not applied: $id needs a typed confirmation, and --auto and --yes don't answer it"
+                    record_action "doctor.step.declined" "$id" "abort" "false" \
+                        "{\"severity\":\"$sev\",\"reason\":\"typed confirmation not given\"}" "null"
                     continue
                 fi
                 ;;
@@ -506,29 +1058,54 @@ execute_plan() {
                 ;;
         esac
 
-        info "Applying: $id → $action"
+        local argv_key="${PLAN_ARGV[$i]}" step_rc=0
+        if [[ -n "${ran[$argv_key]+x}" ]]; then
+            step_rc=${ran[$argv_key]}
+            info "Covered: $id (by the run of $action above)"
+        else
+            info "Applying: $id → $action"
+
+            if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+                printf 'DRY-RUN: would exec: %s\n' "$action" >&2
+            else
+                _run_step "$argv_key" || step_rc=$?
+            fi
+            ran[$argv_key]=$step_rc
+        fi
 
         if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
-            printf 'DRY-RUN: would exec: %s\n' "$action" >&2
             record_action "doctor.step.applied" "$id" "ok" "true" \
                 "{\"action\":\"$(json_escape "$action")\",\"dry_run\":true}" "null"
             DOCTOR_APPLIED=$((DOCTOR_APPLIED + 1))
+            _note_unresolved "$sev"
             continue
         fi
 
-        # Execute via shell — siblings are trusted toolkit binaries
-        # shellcheck disable=SC2086  # deliberate word-split to pass flags
-        if LAMBOOT_LIB_DIR="${LAMBOOT_LIB_DIR:-}" eval "$action"; then
+        # lamboot-repair exits 3 when there's nothing for it to do, and 2 when
+        # it ran and left something behind; neither is a failed step.
+        local tool="${argv_key%%"$DOC_GS"*}"
+        if [[ $step_rc -eq 0 ]]; then
             success "applied: $id"
-            record_action "doctor.step.applied" "$id" "ok" "true" \
-                "{\"action\":\"$(json_escape "$action")\",\"severity\":\"$sev\"}" "null"
-            DOCTOR_APPLIED=$((DOCTOR_APPLIED + 1))
+        elif [[ "$tool" == lamboot-repair && $step_rc -eq $EXIT_NOOP ]]; then
+            info "lamboot-repair had nothing to repair for $id"
+            _note_unresolved "$sev"
+            record_action "doctor.step.skipped" "$id" "skipped" "false" \
+                "{\"reason\":\"nothing to repair\",\"severity\":\"$sev\"}" "null"
+            continue
+        elif [[ "$tool" == lamboot-repair && $step_rc -eq $EXIT_PARTIAL ]]; then
+            warn "applied, and lamboot-repair left something unrepaired: $id"
+            DOCTOR_LEFT=$((DOCTOR_LEFT + 1))
         else
             warn "failed: $id"
             record_action "doctor.step.failed" "$id" "fail" "false" \
                 "{\"action\":\"$(json_escape "$action")\",\"severity\":\"$sev\"}" "null"
             DOCTOR_FAILED=$((DOCTOR_FAILED + 1))
+            _note_unresolved "$sev"
+            continue
         fi
+        record_action "doctor.step.applied" "$id" "ok" "true" \
+            "{\"action\":\"$(json_escape "$action")\",\"severity\":\"$sev\"}" "null"
+        DOCTOR_APPLIED=$((DOCTOR_APPLIED + 1))
     done
 }
 
@@ -544,7 +1121,9 @@ run_verify() {
 
     # Quick re-scan to confirm fixes took effect. Summary counts only.
     local output
-    output=$(LAMBOOT_LIB_DIR="${LAMBOOT_LIB_DIR:-}" "$diagnose_bin" --json 2>/dev/null || true)
+    local -a scan_args=(--json)
+    [[ -n "$LAMBOOT_OFFLINE_DISK" ]] && scan_args+=(--offline "$LAMBOOT_OFFLINE_DISK")
+    output=$(LAMBOOT_LIB_DIR="${LAMBOOT_LIB_DIR:-}" "$diagnose_bin" "${scan_args[@]}" 2>/dev/null || true)
 
     if [[ -z "$output" ]]; then
         warn "verification scan produced no output"
@@ -552,10 +1131,9 @@ run_verify() {
     fi
 
     local verify_critical verify_error
-    verify_critical=$(printf '%s' "$output" | grep -o '"severity":"critical"' | wc -l | tr -d ' ')
-    verify_error=$(printf '%s' "$output" | grep -o '"severity":"error"' | wc -l | tr -d ' ')
-    [[ -z "$verify_critical" ]] && verify_critical=0
-    [[ -z "$verify_error" ]] && verify_error=0
+    verify_critical=$(printf '%s' "$output" | _decode_findings | tr '\0' '\n' | awk -F"$DOC_FS" '$3 == "critical" { n++ } END { print n + 0 }')
+    verify_error=$(printf '%s' "$output" | _decode_findings | tr '\0' '\n' | awk -F"$DOC_FS" '$3 == "error" { n++ } END { print n + 0 }')
+    DOCTOR_VERIFY_REMAINING=$((verify_critical + verify_error))
 
     emit_finding "doctor.verify.summary" "doctor" "info" "pass" \
         "Post-repair verification: $verify_critical critical, $verify_error error remaining" \
@@ -585,6 +1163,9 @@ print_summary() {
 
     if [[ ${#manual_actions[@]} -gt 0 ]]; then
         printf '\nManual steps:\n' >&2
+        # Without --offline a command acts on the machine it runs on.
+        [[ -z "$LAMBOOT_OFFLINE_DISK" ]] \
+            || printf "Run a command without --offline on the system that boots from %s, not here.\n" "$(terminal_safe "$LAMBOOT_OFFLINE_DISK")" >&2
         local mas
         for mas in "${manual_actions[@]}"; do
             printf '  %s\n' "$mas" >&2
@@ -597,93 +1178,73 @@ print_summary() {
 
 cleanup_resume_state() {
     [[ $OPT_KEEP_RESUME -eq 1 ]] && return 0
-    [[ -z "$LAMBOOT_RUN_ID" ]] && return 0
-    local state_file="$STATE_DIR/${LAMBOOT_RUN_ID}.json"
-    [[ -f "$state_file" ]] && rm -f "$state_file" 2>/dev/null || true
+    [[ "$PREVIEW_STATE" == ok ]] || return 0
+    local dir
+    dir=$(_preview_dir) || return 0
+    rm -f -- "$dir/$OPT_RESUME_ID.plan" 2>/dev/null || true
 }
 
 # ── Main orchestration ──────────────────────────────────────────────────
 
 do_check() {
     require_siblings
+    _load_policy
 
-    # Load cached diagnostic output if resuming post-sudo
+    # A resumed run scans again. The plan saved by the unprivileged run is only
+    # compared with the fresh one.
     local diag_output=""
     if [[ -n "$OPT_RESUME_ID" ]]; then
         LAMBOOT_RUN_ID="$OPT_RESUME_ID"
-        local state_file="$STATE_DIR/${OPT_RESUME_ID}.json"
-        if [[ -f "$state_file" ]]; then
-            diag_output=$(cat "$state_file")
-            verbose "loaded cached diagnostic output from $state_file"
-        else
-            verbose "no cached state found; running diagnose fresh"
-        fi
+        _read_preview
     fi
 
-    if [[ -z "$diag_output" ]]; then
-        info "Phase: Diagnose"
-        diag_output=$(run_diagnose)
-        CACHED_DIAGNOSE_OUTPUT="$diag_output"
-    fi
+    info "Phase: Diagnose"
+    diag_output=$(run_diagnose)
 
-    # Extract findings array from the diagnose output
-    local findings_blob
-    findings_blob=$(printf '%s' "$diag_output" | grep -oE '"findings":\[.*\],"actions_taken"' | sed 's/"findings":\[//;s/\],"actions_taken"//')
-
-    # Splice in capcheck findings if the bridge is loaded AND capcheck is
-    # available. The bridge emits a JSON array; we strip its [ ] wrap and
-    # comma-join with the diagnose findings_blob so the existing parser
-    # (build_plan_from_findings) treats them uniformly. We also call
-    # emit_finding for each capcheck record so it lands in doctor's --json
-    # output alongside doctor.* findings.
-    if declare -F capcheck_emit_diagnose_findings >/dev/null 2>&1 \
+    # The findings of diagnose, then those of capcheck. Both are decoded as JSON.
+    local capcheck_findings=""
+    if [[ -n "$LAMBOOT_OFFLINE_DISK" ]]; then
+        # The audit would read this host's firmware and shim, not the target's.
+        emit_finding "doctor.capcheck.skipped" "doctor" "info" "skip" \
+            "Capability audit skipped (offline)" \
+            "no offline form: lamboot-capcheck would audit the host the doctor runs on, not the target disk" \
+            '{"reason":"no offline form"}' '{}'
+    elif declare -F capcheck_emit_diagnose_findings >/dev/null 2>&1 \
        && capcheck_available \
        && command -v jq >/dev/null 2>&1; then
         info "Phase: Capability audit (lamboot-capcheck)"
-        local capcheck_findings
+        # A GRUB step is offered only to a system GRUB manages.
+        CAPCHECK_BOOTLOADERS=$(printf '%s' "$diag_output" | jq -r '[.findings[]? | select(.id == "bootloader.layout") | .context.loaders[]?] | join(",")' 2>/dev/null || true)
+        export CAPCHECK_BOOTLOADERS
         capcheck_findings=$(capcheck_emit_diagnose_findings)
-        local capcheck_count
-        capcheck_count=$(printf '%s' "$capcheck_findings" | jq 'length' 2>/dev/null)
-        if [[ -n "$capcheck_count" && "$capcheck_count" -gt 0 ]]; then
-            # 1) Splice raw into findings_blob for plan-building
-            local capcheck_csv
-            capcheck_csv=$(printf '%s' "$capcheck_findings" | jq -c '.[]' 2>/dev/null | paste -sd, -)
-            if [[ -n "$findings_blob" ]]; then
-                findings_blob="${findings_blob},${capcheck_csv}"
-            else
-                findings_blob="$capcheck_csv"
-            fi
-            verbose "spliced ${capcheck_count} capcheck finding(s) into plan"
-
-            # 2) Emit each as a doctor-style finding so it appears in
-            #    `lamboot-doctor --json` output. Preserve the bridge's
-            #    structured remediation (command + risk + summary + doc_url).
-            while IFS= read -r row; do
-                [[ -z "$row" ]] && continue
-                local f_id f_category f_severity f_status f_title f_message
-                f_id=$(printf '%s' "$row" | jq -r '.id')
-                f_category=$(printf '%s' "$row" | jq -r '.category')
-                f_severity=$(printf '%s' "$row" | jq -r '.severity')
-                f_status=$(printf '%s' "$row" | jq -r '.status')
-                f_title=$(printf '%s' "$row" | jq -r '.title')
-                f_message=$(printf '%s' "$row" | jq -r '.description')
-                local remediation
-                remediation=$(printf '%s' "$row" | jq -c '.remediation')
-                local context='{}'
-                emit_finding "$f_id" "$f_category" "$f_severity" "$f_status" \
-                    "$f_title" "$f_message" "$context" "$remediation"
-            done < <(printf '%s' "$capcheck_findings" | jq -c '.[]')
-        fi
     fi
 
-    build_plan_from_findings "$findings_blob"
+    printf '%s' "$diag_output" | _decode_findings >/dev/null \
+        || die "lamboot-diagnose output isn't a findings list; refusing to plan from it"
+
+    build_plan_from_records diagnose < <(printf '%s' "$diag_output" | _decode_findings)
+    if [[ -n "$capcheck_findings" ]]; then
+        build_plan_from_records capcheck < <(printf '%s' "$capcheck_findings" | _decode_findings)
+    fi
 
     info "Phase: Plan"
     show_plan
+    # diagnose skips the fstab check when it couldn't read the disk's root.
+    if [[ -n "$LAMBOOT_OFFLINE_DISK" && "$diag_output" == *"so /etc/fstab can't be read"* ]]; then
+        warn "the disk's root filesystem wasn't read, so this result doesn't cover it; 'lamboot-diagnose --offline' lists the skipped checks and why"
+    fi
+    if [[ $DOCTOR_ROOT_SKIPS -gt 0 && ${#PLAN_FINDING_IDS[@]} -gt 0 ]]; then
+        info "$DOCTOR_ROOT_SKIPS check$([[ $DOCTOR_ROOT_SKIPS -eq 1 ]] && printf ' was' || printf 's were') skipped because $([[ $DOCTOR_ROOT_SKIPS -eq 1 ]] && printf 'it needs' || printf 'they need') root, so the plan above may be incomplete; run with sudo for a complete answer."
+    fi
+    _compare_with_preview
 
     local plan_count=${#PLAN_FINDING_IDS[@]}
     if [[ $plan_count -eq 0 ]]; then
-        info "System is healthy — nothing to do."
+        if [[ $DOCTOR_ROOT_SKIPS -gt 0 ]]; then
+            info "Nothing to do among the checks that could run. $DOCTOR_ROOT_SKIPS check$([[ $DOCTOR_ROOT_SKIPS -eq 1 ]] && printf ' was' || printf 's were') skipped because $([[ $DOCTOR_ROOT_SKIPS -eq 1 ]] && printf 'it needs' || printf 'they need') root; run with sudo for a complete answer."
+        else
+            info "System is healthy — nothing to do."
+        fi
         emit_finding "doctor.check.healthy" "doctor" "info" "pass" \
             "No issues requiring action" "" "{}" '{}'
         emit_json "$EXIT_NOOP"
@@ -711,11 +1272,15 @@ do_check() {
     # Cleanup
     cleanup_resume_state
 
+    # Exit 2 while an error or critical finding is unresolved, whether it was
+    # shown only, declined, failed or still there when the verification ran.
     local exit_code="$EXIT_OK"
     if [[ $DOCTOR_FAILED -gt 0 ]] && [[ $DOCTOR_APPLIED -gt 0 ]]; then
         exit_code="$EXIT_PARTIAL"
     elif [[ $DOCTOR_FAILED -gt 0 ]]; then
         exit_code="$EXIT_ERROR"
+    elif [[ $DOCTOR_UNRESOLVED -gt 0 || $DOCTOR_VERIFY_REMAINING -gt 0 || $DOCTOR_LEFT -gt 0 ]]; then
+        exit_code="$EXIT_PARTIAL"
     fi
 
     emit_json "$exit_code"
@@ -725,7 +1290,6 @@ do_check() {
 # ── CLI ──────────────────────────────────────────────────────────────────
 
 ORIGINAL_ARGS=("$@")
-CACHED_DIAGNOSE_OUTPUT=""
 
 # ── Guided hygiene: clean / restore (backup + reversible + logged) ────────────
 
@@ -747,28 +1311,87 @@ _surface_enabled() {
     printf '%s' "$OPT_ONLY" | tr ',' '\n' | grep -qx "$1"
 }
 
-_esp_clean_candidate_files() {  # esp_bin -> newline-separated file list
-    "$1" clean --json 2>/dev/null | python3 -c '
+# _esp_clean_candidate_files ESP_BIN ESP_MOUNT: the files lamboot-esp would
+# remove, NUL-separated (a name may hold a newline). Only absolute paths below
+# the ESP mount are kept, with no '..' component, so a path in the worker's
+# output can't make the doctor copy something else into the backup.
+_esp_clean_candidate_files() {
+    local out rc=0
+    out=$("$1" clean --json 2>/dev/null) || rc=$?
+    # lamboot-esp exits 3 when it finds nothing stale.
+    [[ $rc -eq 0 || $rc -eq $EXIT_NOOP ]] || return 1
+    printf '%s' "$out" | python3 -I -c '
 import sys, json
+esp = sys.argv[1].rstrip("/") + "/"
 try: d = json.load(sys.stdin)
-except Exception: sys.exit(0)
+except Exception: sys.exit(1)
 for f in d.get("findings", []):
     for x in ((f.get("context") or {}).get("files") or []):
-        print(x)
-' 2>/dev/null || true
+        if isinstance(x, str) and x.startswith(esp) and "\0" not in x and ".." not in x.split("/"):
+            sys.stdout.write(x + "\0")
+' "$2" 2>/dev/null
+}
+
+# _worker_apply NAME BIN ARGV...: run a worker that asks the user for a word
+# (lamboot-nvram and lamboot-esp, for clean and restore --apply). The doctor
+# never types that word: the worker reads the user's own terminal, and without
+# one it gets no input and stops with exit 5. Then the step is listed as the
+# exact command to run by hand. Returns the worker's status.
+DOCTOR_MANUAL_STEPS=0
+# DOCTOR_WORKER_YES=1 when the user gave --yes for the operation they named
+# (clean --apply or restore): the worker then gets --yes, which is that answer
+# passed on and not a word typed for the user. A word the user typed at the
+# doctor's own question isn't passed on, so the worker asks on the user's
+# terminal. The command listed for a worker that still stops doesn't carry it.
+DOCTOR_WORKER_YES=0
+_worker_apply() {
+    local name="$1" bin="$2" rc=0 shown
+    local -a run_args
+    shift 2
+    run_args=("$@")
+    [[ $DOCTOR_WORKER_YES -eq 1 ]] && run_args+=(--yes)
+    if [[ -t 0 ]]; then
+        "$bin" "${run_args[@]}" >&2 || rc=$?
+    else
+        "$bin" "${run_args[@]}" >&2 </dev/null || rc=$?
+    fi
+    [[ $rc -ne 0 ]] || return 0
+    if [[ $rc -eq $EXIT_ABORT ]]; then
+        shown=$(_argv_display "$name" "$@")
+        DOCTOR_MANUAL_STEPS=$((DOCTOR_MANUAL_STEPS + 1))
+        warn "$name asks for a word only you can type, and the doctor doesn't type it for you. Run this yourself: sudo $shown"
+        emit_finding "doctor.clean.manual_step" "doctor" "warning" "skip" \
+            "A cleanup step needs your own confirmation" \
+            "$name stopped at its prompt. Run: sudo $shown" \
+            "$(json_object "command=sudo $shown" "tool=$name")" '{}'
+    fi
+    return "$rc"
 }
 
 do_clean() {
     [[ $OPT_CLEAN_APPLY -eq 1 ]] && require_root
+    [[ $OPT_CLEAN_APPLY -eq 1 && $LAMBOOT_DRY_RUN -eq 0 ]] && acquire_run_lock "lamboot-doctor"
     local backup_dir="${OPT_BACKUP_DIR:-/var/backups/lamboot-doctor-$(date -u +%Y-%m-%dT%H-%M-%S)}"
-    local nvram_done=0 esp_backed=0
+    local nvram_done=0 esp_backed=0 failed=0
 
     info "lamboot-doctor clean (apply=${OPT_CLEAN_APPLY}, surfaces=${OPT_ONLY:-esp,nvram}, backup=${backup_dir})"
     if [[ $OPT_CLEAN_APPLY -eq 1 ]]; then
-        if ! confirm "CLEAN ESP/NVRAM (backed up + reversible)" "yes"; then
+        # clean --apply is the operation the user named, so --yes answers this
+        # (as it did in 0.9.2) and otherwise the word "yes" is typed; --auto
+        # alone doesn't answer it. Exit 2 is --dry-run: nothing asked, nothing removed.
+        local clean_rc=0
+        confirm_explicit "CLEAN ESP/NVRAM (backed up + reversible)" "yes" || clean_rc=$?
+        if [[ $clean_rc -eq 2 ]]; then
+            OPT_CLEAN_APPLY=0
+        elif [[ $clean_rc -ne 0 ]]; then
             emit_json "$EXIT_ABORT"; exit "$EXIT_ABORT"
+        elif [[ $LAMBOOT_YES_EXPLICIT -eq 1 ]]; then
+            DOCTOR_WORKER_YES=1
         fi
-        mkdir -p "$backup_dir"
+    fi
+    if [[ $OPT_CLEAN_APPLY -eq 1 ]]; then
+        (umask 077; mkdir -p "$backup_dir") \
+            || die "can't create the backup directory $backup_dir; nothing was changed"
         _doctor_clean_log "clean --apply surfaces=${OPT_ONLY:-esp,nvram} backup=$backup_dir" "$backup_dir"
     fi
 
@@ -779,8 +1402,14 @@ do_clean() {
             [[ -n "$OPT_CLEAN_CATEGORY" ]] && args+=(--category "$OPT_CLEAN_CATEGORY")
             if [[ $OPT_CLEAN_APPLY -eq 1 ]]; then
                 args+=(--apply --backup-dir "$backup_dir/nvram")
-                "$nv" "${args[@]}" >&2 && nvram_done=1 || true
-                _doctor_clean_log "ran lamboot-nvram clean --apply" "$backup_dir"
+                local rc_nvram=0
+                _worker_apply lamboot-nvram "$nv" "${args[@]}" || rc_nvram=$?
+                case $rc_nvram in
+                    0) nvram_done=1 ;;
+                    "$EXIT_NOOP") ;;
+                    *) failed=$((failed + 1)) ;;
+                esac
+                _doctor_clean_log "ran lamboot-nvram clean --apply (exit $rc_nvram)" "$backup_dir"
             else
                 "$nv" "${args[@]}" >&2 || true
             fi
@@ -792,19 +1421,54 @@ do_clean() {
     if _surface_enabled esp; then
         local esp
         if esp=$(_find_sibling lamboot-esp); then
-            local files; files=$(_esp_clean_candidate_files "$esp")
-            local n; n=$(printf '%s' "$files" | grep -c . 2>/dev/null || echo 0)
-            if [[ $OPT_CLEAN_APPLY -eq 1 && -n "$files" ]]; then
-                while IFS= read -r f; do
-                    [[ -z "$f" || ! -e "$f" ]] && continue
-                    mkdir -p "$backup_dir/esp$(dirname "$f")" 2>/dev/null
-                    cp -a "$f" "$backup_dir/esp$f" 2>/dev/null \
-                        && { esp_backed=$((esp_backed + 1)); _doctor_clean_log "backed up $f" "$backup_dir"; }
-                done <<< "$files"
-                "$esp" clean --apply --yes >&2 || warn "lamboot-esp clean reported issues"
-                _doctor_clean_log "ran lamboot-esp clean --apply ($esp_backed files backed up first)" "$backup_dir"
+            local esp_mount
+            esp_mount=$(detect_esp 2>/dev/null) || esp_mount=""
+            local -a files=()
+            if [[ -n "$esp_mount" ]]; then
+                local listing
+                listing=$(mktemp) || die "can't create a temporary file"
+                if _esp_clean_candidate_files "$esp" "$esp_mount" > "$listing"; then
+                    while IFS= read -r -d '' f; do files+=("$f"); done < "$listing"
+                else
+                    warn "lamboot-esp didn't list the stale files; the ESP is left as it is"
+                    failed=$((failed + 1))
+                fi
+                rm -f -- "$listing"
+            fi
+            local n=${#files[@]}
+            if [[ $OPT_CLEAN_APPLY -eq 1 && $n -gt 0 ]]; then
+                local unsaved=0
+                for f in "${files[@]}"; do
+                    [[ -e "$f" ]] || continue
+                    # cp -a also fails over an owner or mode the target
+                    # filesystem can't keep; a complete copy is what counts.
+                    if (umask 077; mkdir -p "$backup_dir/esp$(dirname "$f")") \
+                        && { cp -a "$f" "$backup_dir/esp$f" || diff -rq "$f" "$backup_dir/esp$f" >/dev/null 2>&1; }; then
+                        esp_backed=$((esp_backed + 1))
+                        _doctor_clean_log "backed up $f" "$backup_dir"
+                    else
+                        unsaved=$((unsaved + 1))
+                        _doctor_clean_log "backup failed: $f" "$backup_dir"
+                    fi
+                done
+                # The worker removes everything it lists, so one missing copy
+                # means it mustn't run at all.
+                if [[ $unsaved -gt 0 ]]; then
+                    warn "$unsaved file(s) couldn't be copied to $backup_dir; nothing was removed from the ESP"
+                    failed=$((failed + 1))
+                else
+                    local rc_files=0
+                    _worker_apply lamboot-esp "$esp" clean --apply || rc_files=$?
+                    [[ $rc_files -eq 0 || $rc_files -eq $EXIT_NOOP ]] || failed=$((failed + 1))
+                    _doctor_clean_log "ran lamboot-esp clean --apply (exit $rc_files; $esp_backed files backed up first)" "$backup_dir"
+                fi
+            elif [[ $OPT_CLEAN_APPLY -eq 1 ]]; then
+                info "ESP: no stale files to remove"
             else
                 info "ESP: ${n} stale file(s) would be removed (preview)"
+                for f in ${files[@]+"${files[@]}"}; do
+                    printf '    %s\n' "$(terminal_safe "$f")" >&2
+                done
             fi
         else
             warn "lamboot-esp not found; skipping ESP surface"
@@ -817,13 +1481,22 @@ do_clean() {
 
     if [[ $OPT_CLEAN_APPLY -eq 1 ]]; then
         printf '{"backup_dir":"%s","surfaces":"%s","nvram_cleaned":%d,"esp_files_backed_up":%d}\n' \
-            "$backup_dir" "${OPT_ONLY:-esp,nvram}" "$nvram_done" "$esp_backed" > "$backup_dir/MANIFEST.json"
-        success "Clean complete. Backup + log: $backup_dir"
+            "$backup_dir" "${OPT_ONLY:-esp,nvram}" "$nvram_done" "$esp_backed" > "$backup_dir/MANIFEST.json" \
+            || { warn "can't write $backup_dir/MANIFEST.json; restore won't accept this backup without it"; failed=$((failed + 1)); }
+    fi
+    local exit_code=$EXIT_OK
+    [[ $failed -eq 0 ]] || exit_code=$EXIT_PARTIAL
+    if [[ $OPT_CLEAN_APPLY -eq 1 ]]; then
+        if [[ $failed -eq 0 ]]; then
+            success "Clean complete. Backup + log: $backup_dir"
+        else
+            warn "Clean isn't complete: $failed step(s) failed or still need you (see above). Backup + log: $backup_dir"
+        fi
         info "Reverse with: sudo lamboot-doctor restore --backup-dir $backup_dir"
-    else
+    elif [[ $failed -eq 0 ]]; then
         info "Dry-run preview complete. Re-run with --apply (backed up + reversible + logged)."
     fi
-    emit_json "$EXIT_OK"; exit "$EXIT_OK"
+    emit_json "$exit_code"; exit "$exit_code"
 }
 
 do_restore() {
@@ -832,28 +1505,58 @@ do_restore() {
     [[ -n "$backup_dir" && -f "$backup_dir/MANIFEST.json" ]] \
         || die_prerequisite "no lamboot-doctor backup found (looked in ${backup_dir:-/var/backups/lamboot-doctor-*})"
     require_root
+    [[ $LAMBOOT_DRY_RUN -eq 0 ]] && acquire_run_lock "lamboot-doctor"
 
     info "lamboot-doctor restore from $backup_dir"
     _doctor_clean_log "restore from $backup_dir" "$backup_dir"
 
+    local failed=0
     if _surface_enabled esp && [[ -d "$backup_dir/esp" ]]; then
-        local esp_n=0
-        while IFS= read -r f; do
-            local target="${f#"$backup_dir"/esp}"
-            mkdir -p "$(dirname "$target")" 2>/dev/null
-            cp -a "$f" "$target" 2>/dev/null && { esp_n=$((esp_n + 1)); _doctor_clean_log "restored $target" "$backup_dir"; }
-        done < <(find "$backup_dir/esp" -type f 2>/dev/null)
+        # Without a mounted ESP these copies would land in the root
+        # filesystem's /boot/efi directory, where nothing will ever read them.
+        local esp_mount
+        esp_mount=$(detect_esp 2>/dev/null) \
+            || die_prerequisite "the ESP isn't mounted; refusing to restore its files into the root filesystem"
+        local esp_n=0 f target
+        while IFS= read -r -d '' f; do
+            target="${f#"$backup_dir"/esp}"
+            case "$target" in
+                "$esp_mount"/*) ;;
+                *) warn "not restoring $(terminal_safe "$target"): it is outside the ESP at $esp_mount"; continue ;;
+            esac
+            [[ "/$target/" != */../* ]] || { warn "not restoring $(terminal_safe "$target"): it has a '..' component"; continue; }
+            if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+                printf 'DRY-RUN: would restore %s\n' "$target" >&2
+                continue
+            fi
+            # FAT keeps no owner, and cp -a exits 1 over it with the file
+            # written: only a file that isn't there byte for byte is a failure.
+            if mkdir -p "$(dirname "$target")" && { cp -a "$f" "$target" || cmp -s -- "$f" "$target"; }; then
+                esp_n=$((esp_n + 1))
+                _doctor_clean_log "restored $target" "$backup_dir"
+            else
+                failed=$((failed + 1))
+                _doctor_clean_log "restore failed: $target" "$backup_dir"
+            fi
+        done < <(find "$backup_dir/esp" -type f -print0 2>/dev/null)
         info "ESP: restored $esp_n file(s)"
     fi
 
     if _surface_enabled nvram && [[ -d "$backup_dir/nvram" ]]; then
         local nv
         if nv=$(_find_sibling lamboot-nvram); then
-            "$nv" restore --apply --backup-dir "$backup_dir/nvram" >&2 || warn "lamboot-nvram restore reported issues"
-            _doctor_clean_log "ran lamboot-nvram restore --apply" "$backup_dir"
+            [[ $LAMBOOT_YES_EXPLICIT -eq 1 ]] && DOCTOR_WORKER_YES=1
+            local rc_nvram=0
+            _worker_apply lamboot-nvram "$nv" restore --apply --backup-dir "$backup_dir/nvram" || rc_nvram=$?
+            [[ $rc_nvram -eq 0 || $rc_nvram -eq $EXIT_NOOP ]] || failed=$((failed + 1))
+            _doctor_clean_log "ran lamboot-nvram restore --apply (exit $rc_nvram)" "$backup_dir"
         fi
     fi
 
+    if [[ $failed -gt 0 ]]; then
+        warn "Restore from $backup_dir isn't complete: $failed step(s) failed or still need you (see above)"
+        emit_json "$EXIT_PARTIAL"; exit "$EXIT_PARTIAL"
+    fi
     success "Restore complete from $backup_dir"
     emit_json "$EXIT_OK"; exit "$EXIT_OK"
 }
@@ -867,21 +1570,34 @@ parse_args() {
             2) _register_subcommands; dispatch_help; exit 0 ;;
             3) printf 'lamboot-doctor %s (lamboot-tools %s)\n' \
                 "$LAMBOOT_TOOL_VERSION" "$LAMBOOT_TOOLKIT_VERSION"; exit 0 ;;
-            4) printf '{"$schema":"https://github.com/lamco-admin/lamboot-tools"}\n'; exit 0 ;;
-            5) LAMBOOT_OFFLINE_DISK="${2:-}"; [[ -n "$LAMBOOT_OFFLINE_DISK" ]] || die "--offline requires DISK argument"; shift 2; continue ;;
+            5) need_value "$@"; LAMBOOT_OFFLINE_DISK="$2"; [[ -n "$LAMBOOT_OFFLINE_DISK" ]] || die_usage "--offline needs a disk"; shift 2; continue ;;
+            6) # A bare -- ends the options; what follows can only be a subcommand word.
+               shift
+               while [[ $# -gt 0 ]]; do
+                   case "$1" in
+                       clean|restore) OPT_SUBCOMMAND="$1" ;;
+                       check|run) ;;
+                       *) die "unknown argument: $1" ;;
+                   esac
+                   shift
+               done
+               return 0 ;;
             0) ;;
         esac
 
         case "$1" in
             --no-repair)          OPT_NO_REPAIR=1; shift ;;
             --no-clean)           OPT_NO_CLEAN=1; shift ;;
-            --risk-limit)         OPT_RISK_LIMIT="${2:-moderate}"; shift 2 ;;
-            --doctor-resume)      OPT_RESUME_ID="${2:-}"; shift 2 ;;
+            --risk-limit)         need_value "$@"; OPT_RISK_LIMIT="$2"; shift 2 ;;
+            --policy)             need_value "$@"; OPT_POLICY_FILE="$2"; shift 2 ;;
+            --doctor-resume)      need_value "$@"
+                                  validate_run_id "$2" || die_usage "--doctor-resume needs a run id like the one a previous run printed, not '$(terminal_safe "$2")'"
+                                  OPT_RESUME_ID="$2"; shift 2 ;;
             --keep-resume-state)  OPT_KEEP_RESUME=1; shift ;;
             --apply)              OPT_CLEAN_APPLY=1; shift ;;
-            --only)               OPT_ONLY="${2:-}"; shift 2 ;;
-            --category)           OPT_CLEAN_CATEGORY="${2:-}"; shift 2 ;;
-            --backup-dir)         OPT_BACKUP_DIR="${2:-}"; shift 2 ;;
+            --only)               need_value "$@"; OPT_ONLY="$2"; shift 2 ;;
+            --category)           need_value "$@"; OPT_CLEAN_CATEGORY="$2"; shift 2 ;;
+            --backup-dir)         need_value "$@"; OPT_BACKUP_DIR="$2"; shift 2 ;;
             clean|restore)        OPT_SUBCOMMAND="$1"; shift ;;
             help)                 _register_subcommands
                                   if [[ -n "${2:-}" ]]; then
@@ -890,7 +1606,7 @@ parse_args() {
                                       dispatch_help
                                   fi
                                   exit 0 ;;
-            check)                shift ;;
+            check|run)            shift ;;
             -*)                   die "unknown option: $1" ;;
             *)                    die "unknown argument: $1" ;;
         esac
@@ -899,6 +1615,15 @@ parse_args() {
 
 main() {
     parse_args "$@"
+    case "$OPT_SUBCOMMAND" in
+        clean|restore)
+            [[ -z "$LAMBOOT_OFFLINE_DISK" ]] \
+                || die_with_code 6 "lamboot-doctor $OPT_SUBCOMMAND works on the running system's ESP and NVRAM and has no offline form"
+            ;;
+        *)
+            [[ -z "$LAMBOOT_OFFLINE_DISK" ]] || offline_target_check "$LAMBOOT_OFFLINE_DISK"
+            ;;
+    esac
     case "$OPT_SUBCOMMAND" in
         clean)   do_clean ;;
         restore) do_restore ;;

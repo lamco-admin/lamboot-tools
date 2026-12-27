@@ -14,7 +14,7 @@ setup() {
 }
 
 require_jq() {
-    command -v jq >/dev/null 2>&1 || skip "jq not installed"
+    lbt_need jq
 }
 
 @test "doctor --version prints tool + toolkit version" {
@@ -59,8 +59,9 @@ require_jq() {
 
 @test "doctor --no-repair runs diagnose + plan without execution (unprivileged OK)" {
     run "$TOOL" --no-repair
-    # Exit 0 (no plan needed execution) or 3 (no findings)
-    [ "$status" -eq 0 ] || [ "$status" -eq 3 ]
+    # 0 (nothing above warning), 2 (an error or critical finding is unresolved,
+    # which --no-repair always leaves) or 3 (no findings)
+    [ "$status" -eq 0 ] || [ "$status" -eq 2 ] || [ "$status" -eq 3 ]
 }
 
 @test "doctor --no-repair --json emits valid JSON schema v1" {
@@ -137,46 +138,25 @@ require_jq() {
 
 @test "doctor accepts --risk-limit values" {
     run "$TOOL" --no-repair --risk-limit safe
-    [ "$status" -eq 0 ] || [ "$status" -eq 3 ]
+    [ "$status" -eq 0 ] || [ "$status" -eq 2 ] || [ "$status" -eq 3 ]
 }
 
 @test "doctor --no-clean does not error" {
     run "$TOOL" --no-repair --no-clean
-    [ "$status" -eq 0 ] || [ "$status" -eq 3 ]
+    [ "$status" -eq 0 ] || [ "$status" -eq 2 ] || [ "$status" -eq 3 ]
 }
 
-@test "doctor splices capcheck findings when bridge + binary present" {
+@test "doctor splices the findings of the shipped capcheck, each under a capcheck id" {
     require_jq
-    local capcheck_bin="$BATS_TEST_DIRNAME/../target/release/lamboot-capcheck"
-    if [ ! -x "$capcheck_bin" ]; then
-        skip "lamboot-capcheck release binary not built (run cargo build --release -p lamboot-capcheck)"
-    fi
-    CAPCHECK_BIN_OVERRIDE="$capcheck_bin" run --separate-stderr "$TOOL" --no-repair --json
-    # Either no capcheck findings (clean system) or at least one prefixed "capcheck."
-    local capcheck_count
-    capcheck_count=$(echo "$output" | jq '[.findings[] | select(.id | startswith("capcheck."))] | length')
-    [ "$capcheck_count" -ge 0 ]
-    # Bridge must NOT crash the doctor run — exit code 0 (no findings) or 3 (findings exist).
-    [ "$status" -eq 0 ] || [ "$status" -eq 3 ]
-}
-
-@test "doctor capcheck-spliced findings have valid id structure" {
-    require_jq
-    local capcheck_bin="$BATS_TEST_DIRNAME/../target/release/lamboot-capcheck"
-    if [ ! -x "$capcheck_bin" ]; then
-        skip "lamboot-capcheck release binary not built"
-    fi
-    CAPCHECK_BIN_OVERRIDE="$capcheck_bin" run --separate-stderr "$TOOL" --no-repair --json
-    # Every spliced finding must use the capcheck.domain.* or capcheck.quirk.* prefix
-    local all_valid=1
-    while IFS= read -r id; do
-        [[ -z "$id" ]] && continue
-        if ! [[ "$id" =~ ^capcheck\.(domain|quirk)\..+ ]]; then
-            all_valid=0
-            break
-        fi
-    done < <(echo "$output" | jq -r '.findings[] | select(.id | startswith("capcheck.")) | .id')
-    [ "$all_valid" -eq 1 ]
+    local bin ids
+    bin="$BATS_TEST_DIRNAME/../vendor/bin/$(uname -m)/lamboot-capcheck"
+    [ -x "$bin" ] || skip "no lamboot-capcheck ships for $(uname -m)"
+    CAPCHECK_BIN_OVERRIDE="$bin" run --separate-stderr "$TOOL" --no-repair --json
+    [ "$status" -eq 0 ] || [ "$status" -eq 2 ] || [ "$status" -eq 3 ] || { echo "$status: $stderr" >&2; return 1; }
+    ids=$(jq -r '.findings[].id | select(startswith("capcheck."))' <<<"$output")
+    [ -n "$ids" ] || { echo "no capcheck finding in: $output" >&2; return 1; }
+    run grep -vE '^capcheck\.(domain|quirk)\..+' <<<"$ids"
+    [ -z "$output" ] || { echo "$output" >&2; return 1; }
 }
 
 @test "doctor run_id matches spec format" {
@@ -185,4 +165,11 @@ require_jq() {
     local run_id
     run_id=$(echo "$output" | jq -r '.run_id')
     [[ "$run_id" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9a-f]{6}$ ]]
+}
+
+@test "a bare -- ends the options: a subcommand word after it still works, anything else is an unknown argument" {
+    run --separate-stderr env LAMBOOT_LIB_DIR="$BATS_TEST_DIRNAME/../lib" "$BATS_TEST_DIRNAME/../tools/lamboot-doctor" --dry-run -- bogus
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"unknown argument: bogus"* ]]
+    [[ "$stderr" != *"unknown option: --"* ]]
 }

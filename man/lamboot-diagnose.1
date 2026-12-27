@@ -1,8 +1,7 @@
-.\" lamboot-diagnose(1) — auto-generated from help registry
-.\" Source: tools/lamboot-diagnose
-.\" Generated: 2026-12-02T15:07:53Z
-.\" DO NOT EDIT — regenerate via `make man` or `scripts/registry-to-man`.
-.TH "LAMBOOT-DIAGNOSE" "1" "2026-12-02" "lamboot-diagnose 0.7.3" "lamboot-tools"
+.\" lamboot-diagnose(1): auto-generated from help registry
+.\" Source: the help registry of lamboot-diagnose
+.\" DO NOT EDIT: regenerate via `make man` or `scripts/registry-to-man`.
+.TH "LAMBOOT-DIAGNOSE" "1" "2026-12-27" "lamboot-diagnose 0.8.0" "lamboot-tools"
 .SH NAME
 lamboot-diagnose \- part of the lamboot-tools suite
 .SH SYNOPSIS
@@ -33,7 +32,7 @@ stable
 .PP
 .RS 4
 .nf
-lamboot\-diagnose [\-\-esp PATH] [\-\-offline DISK] [\-\-category CAT] [\-\-skip CAT] [\-\-id ID] [\-\-json]
+lamboot\-diagnose [CATEGORY] [\-\-esp PATH] [\-\-offline DISK] [\-\-category CAT] [\-\-skip CAT] [\-\-id ID] [\-\-fail\-on LEVEL] [\-\-min\-severity LEVEL] [\-\-watch[=SECONDS]] [\-\-json]
 .fi
 .RE
 .PP
@@ -41,14 +40,17 @@ lamboot\-diagnose [\-\-esp PATH] [\-\-offline DISK] [\-\-category CAT] [\-\-skip
 .PP
 .RS 4
 .TP
+.B CATEGORY
+A category word (esp, bootloader, nvram, secureboot, vm, ... or all) in place of \-\-category
+.TP
 .B \-\-esp PATH
 Override ESP mount point detection
 .TP
 .B \-\-offline DISK
-Operate on an unmounted disk or image
+Operate on an unmounted disk or image. A root filesystem inside LVM or encryption isn\(aqt opened, and what needs it is reported as not checked
 .TP
 .B \-\-category CAT
-Only run checks in this category (repeatable)
+Only run checks in this category (repeatable; \-\-category=CAT also works; all, nvram and secureboot are accepted)
 .TP
 .B \-\-skip CAT
 Skip checks in this category (repeatable)
@@ -56,8 +58,20 @@ Skip checks in this category (repeatable)
 .B \-\-id ID
 Run only the check with this dotted finding ID
 .TP
+.B \-\-fail\-on LEVEL
+Exit 2 when a finding at or above LEVEL (none, info, warning, error, critical) reports a problem (default: error)
+.TP
+.B \-\-min\-severity LEVEL
+Show only findings at or above LEVEL (info, warning, error, critical); the counts and the exit code still cover the whole scan
+.TP
 .B \-\-with\-remediation
-Always print remediation sections
+Print the remediation block for every finding, info and passes included
+.TP
+.B \-\-vars\-file FILE
+With \-\-offline, read the firmware variables (Secure Boot state, PK, KEK, db, dbx and the boot entries) from the VM\(aqs OVMF_VARS image instead of skipping them; the image is never written
+.TP
+.B \-\-watch[=SECONDS]
+Scan again every SECONDS (default 60) and print only what changed: new, changed and resolved findings; JSON lines with \-\-json; no daemon
 .RE
 .PP
 .B EXAMPLES
@@ -69,14 +83,17 @@ lamboot\-diagnose \-\-json
  jq .summary
 sudo lamboot\-diagnose \-\-offline /dev/pve/vm\-201\-disk\-1 \-\-json
 lamboot\-diagnose \-\-category esp \-\-category partition_table
+lamboot\-diagnose secureboot \-\-min\-severity warning
+lamboot\-diagnose \-\-json \-\-fail\-on warning
 lamboot\-diagnose \-\-id esp.free_space
+lamboot\-diagnose \-\-watch=30 \-\-json
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Read\-only. Runs unprivileged where possible; some checks require root (noted per finding). Every finding at severity warning or above includes a remediation command and documentation URL pointing at https://github.com/lamco\-admin/lamboot\-tools
+Read\-only. Runs unprivileged where possible; some checks require root (noted per finding). Every finding at severity warning or above includes a remediation command and the address of the finding\(aqs page.
 .RE
 .PP
 .B OFFLINE:
@@ -94,52 +111,247 @@ lamboot\-esp, lamboot\-repair, lamboot\-migrate
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-diagnose/
 .UE
 .RE
 .PP
+.SS explain
+.PP
+.I Print the page that explains a finding id (offline)
+.PP
+.B Category:
+Diagnostics
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-diagnose explain ID [\-\-json] | lamboot\-diagnose explain \-\-list [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B ID
+A finding id such as esp.free_space; an instance of a family (bls.0\-rescue.valid, fleet.vm.101.integration) gets the family page
+.TP
+.B \-\-list
+Print every id that has a page
+.TP
+.B \-\-json
+Print the schema envelope with the page\(aqs fields in data
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-diagnose explain esp.free_space
+lamboot\-diagnose explain secure_boot.setup_mode \-\-json 
+ jq .data.summary
+lamboot\-diagnose explain \-\-list
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Reads the pages installed with the package (/usr/share/lamboot\-tools/findings) or, in a checkout, docs/findings. Nothing is fetched from the network. An id with no page exits 1 and lists the nearest ids; with no pages installed it exits 6.
+.RE
+.PP
+.B OFFLINE:
+Yes \- supports \fB\-\-offline\fR \fIDISK\fR
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+lamboot\-toolkit
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-diagnose/
+.UE
+.RE
+.PP
+.SS help
+.PP
+.I Show the subcommand reference, or the page of one subcommand
+.PP
+.B Category:
+Diagnostics
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-diagnose help [SUBCOMMAND]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B SUBCOMMAND
+scan or explain
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-diagnose help
+lamboot\-diagnose help scan
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+The same pages are reached through lamboot\-toolkit help diagnose [SUBCOMMAND]. lamboot\-diagnose \-\-help prints the short form.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+scan, explain, lamboot\-toolkit
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-diagnose/
+.UE
+.RE
+.PP
+.SH OPTIONS
+Each option is listed once. A subcommand's own entry above shows the options it takes.
+.TP
+.B \-\-esp PATH
+Override ESP mount point detection
+.TP
+.B \-\-offline DISK
+Operate on an unmounted disk or image. A root filesystem inside LVM or encryption isn\(aqt opened, and what needs it is reported as not checked
+.TP
+.B \-\-category CAT
+Only run checks in this category (repeatable; \-\-category=CAT also works; all, nvram and secureboot are accepted)
+.TP
+.B \-\-skip CAT
+Skip checks in this category (repeatable)
+.TP
+.B \-\-id ID
+Run only the check with this dotted finding ID
+.TP
+.B \-\-fail\-on LEVEL
+Exit 2 when a finding at or above LEVEL (none, info, warning, error, critical) reports a problem (default: error)
+.TP
+.B \-\-min\-severity LEVEL
+Show only findings at or above LEVEL (info, warning, error, critical); the counts and the exit code still cover the whole scan
+.TP
+.B \-\-with\-remediation
+Print the remediation block for every finding, info and passes included
+.TP
+.B \-\-vars\-file FILE
+With \-\-offline, read the firmware variables (Secure Boot state, PK, KEK, db, dbx and the boot entries) from the VM\(aqs OVMF_VARS image instead of skipping them; the image is never written
+.TP
+.B \-\-watch[=SECONDS]
+Scan again every SECONDS (default 60) and print only what changed: new, changed and resolved findings; JSON lines with \-\-json; no daemon
+.TP
+.B \-\-list
+Print every id that has a page
+.TP
+.B \-\-json
+Print the schema envelope with the page\(aqs fields in data
+.SH EXAMPLES
+.SS scan
+.nf
+sudo lamboot\-diagnose
+lamboot\-diagnose \-\-json | jq .summary
+sudo lamboot\-diagnose \-\-offline /dev/pve/vm\-201\-disk\-1 \-\-json
+lamboot\-diagnose \-\-category esp \-\-category partition_table
+lamboot\-diagnose secureboot \-\-min\-severity warning
+lamboot\-diagnose \-\-json \-\-fail\-on warning
+lamboot\-diagnose \-\-id esp.free_space
+lamboot\-diagnose \-\-watch=30 \-\-json
+.fi
+.SS explain
+.nf
+lamboot\-diagnose explain esp.free_space
+lamboot\-diagnose explain secure_boot.setup_mode \-\-json | jq .data.summary
+lamboot\-diagnose explain \-\-list
+.fi
+.SS help
+.nf
+lamboot\-diagnose help
+lamboot\-diagnose help scan
+.fi
 .SH GLOBAL FLAGS
 Every subcommand accepts these universal flags (documented in
 .BR lamboot-tools (7)):
 .TP
-.BR \-\-help ", " \-h
-Show inline help
+.B \-\-help, \-h
+Show this help
 .TP
 .B \-\-version
-Print tool and toolkit version
+Print tool + toolkit version
 .TP
 .B \-\-json
-Emit unified JSON output (schema v1)
+Emit unified JSON output
 .TP
-.B \-\-json-schema
+.B \-\-json\-schema
 Print the JSON schema this tool emits
 .TP
-.BR \-\-verbose ", " \-v
-Informational output beyond the default
+.B \-\-verbose, \-v
+Informational output beyond default
 .TP
-.BR \-\-quiet ", " \-q
+.B \-\-quiet, \-q
 Only warnings and errors
 .TP
-.B \-\-no-color
-Disable ANSI color (auto on non-TTY)
+.B \-\-no\-color
+Disable ANSI color (auto on non\-TTY)
 .TP
-.B \-\-dry-run
+.B \-\-dry\-run
 Print planned actions without executing
 .TP
-.BR \-\-yes ", " \-y
-Answer yes to interactive prompts
-.TP
-.B \-\-force
-Skip safety checks (per-subcommand semantics)
+.B \-\-yes, \-y
+Answer the confirmation of the operation you named
 .TP
 .B \-\-auto
-Non-interactive full automation (implies \fB\-\-yes\fR)
+Run routine steps unattended; it doesn\(aqt answer that confirmation unless the command says so
 .TP
-.BI \-\-offline " DISK"
-Operate on an unmounted disk or image
+.B \-\-force
+Answer routine questions (see each command for what else it does)
 .TP
-.B \-\-suggest-next-command
-Print the recommended follow-up command
+.B \-\-offline DISK
+Operate on an unmounted disk or image, where a command has an offline form. A VM\(aqs disk needs the VM off, on every node of a cluster
+.TP
+.B \-\-backup\-dir DIR
+Where backups go, for commands that make one
+.TP
+.B \-\-with\-remediation
+Show the full remediation of each finding
+.TP
+.B \-\-suggest\-next\-command
+Print the recommended follow\-up command (changes nothing)
 .SH EXIT STATUS
 .TP
 .B 0
@@ -165,6 +377,12 @@ Operation does not apply to this system
 .TP
 .B 7
 Required tool or capability is missing
+.TP
+.B 8
+Another lamboot run holds the lock
+.TP
+.B 127
+The shared library couldn't be loaded
 .SH FILES
 .TP
 .I /usr/lib/lamboot-tools/lamboot-toolkit-lib.sh

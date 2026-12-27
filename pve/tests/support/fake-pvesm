@@ -1,0 +1,22 @@
+#!/bin/bash
+# A stand-in for `pvesm`. $PVE_FAKE/volumes/<volid with : and / as _> holds
+# the path `pvesm path` prints; $PVE_FAKE/storages.txt is `pvesm status`.
+PVE_FAKE="${PVE_FAKE:?}"
+{ printf 'pvesm'; printf ' [%s]' "$@"; echo; } >> "$PVE_FAKE/calls.log"
+case "${1:-}" in
+    path)
+        f="$PVE_FAKE/volumes/$(printf '%s' "$2" | tr ':/' '__')"
+        [ -e "$f" ] && { cat "$f"; exit 0; }
+        echo "unable to parse volume ID '$2'" >&2
+        exit 255 ;;
+    list)
+        printf '%-60s %-7s %-9s %12s %s\n' Volid Format Type Size VMID
+        for v in local:iso/live.iso local:iso/x.iso; do
+            printf '%-60s %-7s %-9s %12s\n' "$v" iso iso 1048576
+        done
+        exit 0 ;;
+    status)
+        cat "$PVE_FAKE/storages.txt" 2>/dev/null
+        exit 0 ;;
+    *) exit 1 ;;
+esac

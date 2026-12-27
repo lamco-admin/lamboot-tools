@@ -22,7 +22,7 @@ VM_USER="${VM_USER:-root}"
 SSH_TIMEOUT_SEC="${SSH_TIMEOUT_SEC:-120}"
 RESULTS_DIR="${RESULTS_DIR:-$REPO_ROOT/tests/results/$(date -u +%Y-%m-%d)}"
 BASELINES_DIR="$REPO_ROOT/tests/results/baselines"
-TOOLKIT_TARBALL="${TOOLKIT_TARBALL:-$REPO_ROOT/build/lamboot-tools-0.2.0-dev.tar.gz}"
+TOOLKIT_TARBALL="${TOOLKIT_TARBALL:-$REPO_ROOT/build/lamboot-tools-$(python3 "$REPO_ROOT/publish/release-version.py" toolkit).tar.gz}"
 
 readonly RED=$'\033[0;31m'
 readonly YELLOW=$'\033[0;33m'

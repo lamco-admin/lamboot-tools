@@ -1,8 +1,7 @@
-.\" lamboot-doctor(1) — auto-generated from help registry
-.\" Source: tools/lamboot-doctor
-.\" Generated: 2026-12-02T15:07:56Z
-.\" DO NOT EDIT — regenerate via `make man` or `scripts/registry-to-man`.
-.TH "LAMBOOT-DOCTOR" "1" "2026-12-02" "lamboot-doctor 0.8.0" "lamboot-tools"
+.\" lamboot-doctor(1): auto-generated from help registry
+.\" Source: the help registry of lamboot-doctor
+.\" DO NOT EDIT: regenerate via `make man` or `scripts/registry-to-man`.
+.TH "LAMBOOT-DOCTOR" "1" "2026-12-27" "lamboot-doctor 0.9.0" "lamboot-tools"
 .SH NAME
 lamboot-doctor \- part of the lamboot-tools suite
 .SH SYNOPSIS
@@ -20,6 +19,9 @@ registry. Every subcommand is also accessible via
 at runtime.
 .SH SUBCOMMANDS
 .SS check
+.B Aliases:
+run
+.PP
 .PP
 .I Guided boot health check + repair (default action)
 .PP
@@ -33,7 +35,7 @@ beta
 .PP
 .RS 4
 .nf
-lamboot\-doctor [\-\-auto] [\-\-risk\-limit LEVEL] [\-\-no\-repair] [\-\-no\-clean] [\-\-offline DISK] [\-\-json]
+lamboot\-doctor [check|run] [\-\-auto] [\-\-risk\-limit LEVEL] [\-\-policy FILE] [\-\-no\-repair] [\-\-no\-clean] [\-\-offline DISK] [\-\-keep\-resume\-state] [\-\-yes] [\-\-json]
 .fi
 .RE
 .PP
@@ -42,25 +44,31 @@ lamboot\-doctor [\-\-auto] [\-\-risk\-limit LEVEL] [\-\-no\-repair] [\-\-no\-cle
 .RS 4
 .TP
 .B \-\-auto
-Non\-interactive; still confirms typed\-yes for critical findings
+Applies the steps the plan marks automatic; critical findings, destructive steps and package installs still need a typed word, which no flag answers
+.TP
+.B \-\-yes
+Answers the one "continue with the plan" question; it doesn\(aqt answer a typed word
 .TP
 .B \-\-risk\-limit LEVEL
-safe
+safe/moderate/destructive (default: moderate)
 .TP
-.B moderate
-moderate
-.TP
-.B destructive (default
- moderate)
+.B \-\-policy FILE
+A TOML file of rows that make an id more conservative (auto\-safe to ask to manual\-only, or a higher risk); one that loosens a row is refused with exit 4
 .TP
 .B \-\-no\-repair
-Diagnose + show plan; don\'t invoke repair
+Diagnose + show plan; don\(aqt invoke repair
 .TP
 .B \-\-no\-clean
 Skip ESP clean actions even if they would apply
 .TP
 .B \-\-offline DISK
-Operate against a disk image; propagates to diagnose/repair/esp/backup
+Operate against a disk image; propagates to diagnose/repair/esp/backup. A root filesystem inside LVM or encryption isn\(aqt opened, and what needs it is reported as not checked
+.TP
+.B \-\-doctor\-resume ID
+Internal: the run id the unprivileged side passes when it re\-runs the doctor under sudo; the root side treats the saved plan as a preview only
+.TP
+.B \-\-keep\-resume\-state
+Keep the saved plan after the run (it is removed otherwise)
 .RE
 .PP
 .B EXAMPLES
@@ -97,7 +105,7 @@ lamboot\-diagnose, lamboot\-repair, lamboot\-esp, lamboot\-migrate
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-doctor/
 .UE
 .RE
 .PP
@@ -109,7 +117,7 @@ lamboot\-diagnose, lamboot\-repair, lamboot\-esp, lamboot\-migrate
 Maintenance
 .br
 .B Maturity:
-draft
+experimental
 .PP
 .B SYNTAX
 .PP
@@ -148,7 +156,7 @@ sudo lamboot\-doctor clean \-\-only nvram \-\-apply
 .B NOTES
 .PP
 .RS 4
-Orchestrates lamboot\-nvram clean (NVRAM) and lamboot\-esp clean (ESP files). Backs up before \-\-apply (NVRAM via lamboot\-nvram; ESP files copied into the backup dir by doctor) and logs every action to /var/log/lamboot/. Reverse with \'lamboot\-doctor restore\'. /boot kernel removal is package\-manager\-deferential (reported, never auto\-removed). Never removes the running kernel, active bootloader, or current/default boot entry.
+Orchestrates lamboot\-nvram clean (NVRAM) and lamboot\-esp clean (ESP files). Backs up before \-\-apply (NVRAM via lamboot\-nvram; ESP files copied into the backup dir by doctor) and logs every action to /var/log/lamboot/. Reverse with \(aqlamboot\-doctor restore\(aq. /boot kernel removal is package\-manager\-deferential (reported, never auto\-removed). Never removes the running kernel, active bootloader, or current/default boot entry.
 .RE
 .PP
 .B OFFLINE:
@@ -166,19 +174,19 @@ restore, lamboot\-nvram, lamboot\-esp
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-doctor/
 .UE
 .RE
 .PP
 .SS restore
 .PP
-.I Reverse a previous \'clean\' from its backup directory
+.I Reverse a previous \(aqclean\(aq from its backup directory
 .PP
 .B Category:
 Maintenance
 .br
 .B Maturity:
-draft
+experimental
 .PP
 .B SYNTAX
 .PP
@@ -210,7 +218,7 @@ sudo lamboot\-doctor restore
 .B NOTES
 .PP
 .RS 4
-Reads MANIFEST.json in the backup dir, copies removed ESP files back, and runs \'lamboot\-nvram restore\' to re\-create removed boot entries. Idempotent; logs every action.
+Reads MANIFEST.json in the backup dir, copies removed ESP files back, and runs \(aqlamboot\-nvram restore\(aq to re\-create removed boot entries. Idempotent; logs every action.
 .RE
 .PP
 .B OFFLINE:
@@ -228,52 +236,186 @@ clean
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-doctor/
 .UE
 .RE
 .PP
+.SS help
+.PP
+.I Show the subcommand reference, or the page of one subcommand
+.PP
+.B Category:
+Diagnostics
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-doctor help [SUBCOMMAND]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B SUBCOMMAND
+check, clean or restore
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-doctor help
+lamboot\-doctor help clean
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+The same pages are reached through lamboot\-toolkit help doctor [SUBCOMMAND]. lamboot\-doctor \-\-help prints the short form.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+check, clean, restore, lamboot\-toolkit
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-doctor/
+.UE
+.RE
+.PP
+.SH OPTIONS
+Each option is listed once. A subcommand's own entry above shows the options it takes.
+.TP
+.B \-\-auto
+Applies the steps the plan marks automatic; critical findings, destructive steps and package installs still need a typed word, which no flag answers
+.TP
+.B \-\-yes
+Answers the one "continue with the plan" question; it doesn\(aqt answer a typed word
+.TP
+.B \-\-risk\-limit LEVEL
+safe/moderate/destructive (default: moderate)
+.TP
+.B \-\-policy FILE
+A TOML file of rows that make an id more conservative (auto\-safe to ask to manual\-only, or a higher risk); one that loosens a row is refused with exit 4
+.TP
+.B \-\-no\-repair
+Diagnose + show plan; don\(aqt invoke repair
+.TP
+.B \-\-no\-clean
+Skip ESP clean actions even if they would apply
+.TP
+.B \-\-offline DISK
+Operate against a disk image; propagates to diagnose/repair/esp/backup. A root filesystem inside LVM or encryption isn\(aqt opened, and what needs it is reported as not checked
+.TP
+.B \-\-doctor\-resume ID
+Internal: the run id the unprivileged side passes when it re\-runs the doctor under sudo; the root side treats the saved plan as a preview only
+.TP
+.B \-\-keep\-resume\-state
+Keep the saved plan after the run (it is removed otherwise)
+.TP
+.B \-\-apply
+Perform the cleanup (default: preview only)
+.TP
+.B \-\-only LIST
+Restrict to surfaces: esp, nvram, boot (default: esp,nvram)
+.br
+Taken by: clean, restore.
+.TP
+.B \-\-category CAT
+Pass a hygiene category through to the worker (e.g. duplicate)
+.TP
+.B \-\-backup\-dir DIR
+Override the backup directory (default: /var/backups/lamboot\-doctor\-<ts>)
+.br
+Taken by: clean, restore.
+.SH EXAMPLES
+.SS check
+.nf
+sudo lamboot\-doctor
+lamboot\-doctor \-\-no\-repair
+sudo lamboot\-doctor \-\-auto
+lamboot\-doctor \-\-offline /dev/pve/vm\-201\-disk\-1 \-\-no\-repair
+lamboot\-doctor \-\-json | jq .context.plan
+.fi
+.SS clean
+.nf
+lamboot\-doctor clean
+sudo lamboot\-doctor clean \-\-only nvram \-\-apply
+.fi
+.SS restore
+.nf
+sudo lamboot\-doctor restore
+.fi
+.SS help
+.nf
+lamboot\-doctor help
+lamboot\-doctor help clean
+.fi
 .SH GLOBAL FLAGS
 Every subcommand accepts these universal flags (documented in
 .BR lamboot-tools (7)):
 .TP
-.BR \-\-help ", " \-h
-Show inline help
+.B \-\-help, \-h
+Show this help
 .TP
 .B \-\-version
-Print tool and toolkit version
+Print tool + toolkit version
 .TP
 .B \-\-json
-Emit unified JSON output (schema v1)
+Emit unified JSON output
 .TP
-.B \-\-json-schema
+.B \-\-json\-schema
 Print the JSON schema this tool emits
 .TP
-.BR \-\-verbose ", " \-v
-Informational output beyond the default
+.B \-\-verbose, \-v
+Informational output beyond default
 .TP
-.BR \-\-quiet ", " \-q
+.B \-\-quiet, \-q
 Only warnings and errors
 .TP
-.B \-\-no-color
-Disable ANSI color (auto on non-TTY)
+.B \-\-no\-color
+Disable ANSI color (auto on non\-TTY)
 .TP
-.B \-\-dry-run
+.B \-\-dry\-run
 Print planned actions without executing
 .TP
-.BR \-\-yes ", " \-y
-Answer yes to interactive prompts
-.TP
-.B \-\-force
-Skip safety checks (per-subcommand semantics)
+.B \-\-yes, \-y
+Answer the confirmation of the operation you named
 .TP
 .B \-\-auto
-Non-interactive full automation (implies \fB\-\-yes\fR)
+Run routine steps unattended; it doesn\(aqt answer that confirmation unless the command says so
 .TP
-.BI \-\-offline " DISK"
-Operate on an unmounted disk or image
+.B \-\-force
+Answer routine questions (see each command for what else it does)
 .TP
-.B \-\-suggest-next-command
-Print the recommended follow-up command
+.B \-\-offline DISK
+Operate on an unmounted disk or image, where a command has an offline form. A VM\(aqs disk needs the VM off, on every node of a cluster
+.TP
+.B \-\-backup\-dir DIR
+Where backups go, for commands that make one
+.TP
+.B \-\-with\-remediation
+Show the full remediation of each finding
+.TP
+.B \-\-suggest\-next\-command
+Print the recommended follow\-up command (changes nothing)
 .SH EXIT STATUS
 .TP
 .B 0
@@ -299,6 +441,12 @@ Operation does not apply to this system
 .TP
 .B 7
 Required tool or capability is missing
+.TP
+.B 8
+Another lamboot run holds the lock
+.TP
+.B 127
+The shared library couldn't be loaded
 .SH FILES
 .TP
 .I /usr/lib/lamboot-tools/lamboot-toolkit-lib.sh

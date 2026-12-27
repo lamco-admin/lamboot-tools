@@ -1,0 +1,17 @@
+#!/bin/bash
+# A read-only stand-in for `pvecm status`, in the two shapes a node without
+# quorum gives and the one a quorate node gives. $PVE_FAKE/no_quorum makes the
+# node inquorate: its content "stopped" prints what a cluster member whose
+# corosync isn't running prints (seen on a nested Proxmox node), anything else
+# the "Quorate: No" table of a partitioned one.
+PVE_FAKE="${PVE_FAKE:?}"
+{ printf 'pvecm'; printf ' [%s]' "$@"; echo; } >> "$PVE_FAKE/calls.log"
+[ "${1:-}" = status ] || exit 1
+printf 'Cluster information\n-------------------\nName:             lab\nTransport:        knet\n\n'
+if [ -e "$PVE_FAKE/no_quorum" ] && [ "$(cat "$PVE_FAKE/no_quorum")" = stopped ]; then
+    echo 'Cannot initialize CMAP service' >&2
+    exit 1
+fi
+quorate=Yes
+[ -e "$PVE_FAKE/no_quorum" ] && quorate=No
+printf 'Quorum information\n------------------\nQuorate:          %s\n' "$quorate"

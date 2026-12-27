@@ -1,0 +1,1 @@
+lamboot-pve-ovmf-vars	W6

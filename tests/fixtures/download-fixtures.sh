@@ -7,10 +7,8 @@
 #
 # Alternative sources (any one of these works):
 #   - FIXTURES_BASE_URL=https://github.com/lamco-admin/lamboot-tools   (public hosting, TBD)
-#   - FIXTURES_BASE_URL=rsync://pve.a.lamco.io/var/lib/lamboot-fixtures/  (internal)
 #   - FIXTURES_LOCAL_DIR=/var/lib/lamboot-fixtures     (copy from local path)
-#   - FIXTURES_SSH_HOST=pve.a.lamco.io + FIXTURES_SSH_PATH=/var/lib/lamboot-fixtures
-#     (scp from an SSH-reachable host — the default within lamco infra)
+#   - FIXTURES_SSH_HOST + FIXTURES_SSH_PATH (scp from an SSH-reachable host)
 
 set -uo pipefail
 

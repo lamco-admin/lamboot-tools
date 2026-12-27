@@ -1,0 +1,6 @@
+#!/usr/bin/bash
+# Valid entry plus a second entry with an unknown key and one with an escape sequence.
+/usr/bin/kernel-install-good "$@"
+d=/boot/efi/loader/entries
+printf 'title evil\nexec /bin/sh\nlinux /boot/vmlinuz-%s\ninitrd /boot/initrd.img-%s\n' "$2" "$2" > "$d/evil.conf"
+printf 'title \033]0;x\007\nlinux /boot/vmlinuz-%s\ninitrd /boot/initrd.img-%s\n' "$2" "$2" > "$d/escape.conf"

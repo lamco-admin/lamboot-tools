@@ -1,0 +1,4 @@
+version=4
+opts="repacksuffix=+ds,dversionmangle=s/\+ds\d*$//,repack,compression=xz" \
+  https://github.com/lamco-admin/lamboot-tools/releases \
+  .*/download/v[\d.]+/lamboot-tools-(\d[\d.]*)\.tar\.gz debian

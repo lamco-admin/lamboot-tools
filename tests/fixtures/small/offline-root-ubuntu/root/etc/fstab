@@ -1,0 +1,2 @@
+UUID=1111-2222 /boot/efi vfat umask=0077 0 1
+UUID=bea1190c-952c-4165-8aa9-b4ede44bf371 / ext4 defaults 0 1

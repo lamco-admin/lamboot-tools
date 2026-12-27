@@ -1,0 +1,45 @@
+#!/bin/bash
+# A stand-in for `pvesh`, read-only. $PVE_FAKE/pvesh/ holds what each GET prints:
+#   cluster_resources.json     pvesh get /cluster/resources --type vm
+#   config-<node>-<vmid>.json  pvesh get /nodes/<node>/qemu/<vmid>/config
+#   nodes.json                 pvesh get /nodes
+#   feature-<node>-<vmid>.json pvesh get /nodes/<node>/qemu/<vmid>/feature
+# The shapes follow Proxmox's API documentation; no real capture of them exists
+# yet (the nested lab's first batch had no pvesh output), so the lab's L54
+# compares them with a real node. Any verb but `get` creates $PVE_FAKE/pvesh_write
+# and fails: the tools only read through pvesh.
+PVE_FAKE="${PVE_FAKE:?}"
+{ printf 'pvesh'; printf ' [%s]' "$@"; echo; } >> "$PVE_FAKE/calls.log"
+dir="$PVE_FAKE/pvesh"
+verb="${1:-}"
+path="${2:-}"
+if [ "$verb" != get ]; then
+    : > "$PVE_FAKE/pvesh_write"
+    echo "fake-pvesh: $verb is never expected" >&2
+    exit 99
+fi
+if [ -e "$PVE_FAKE/pvesh_fail" ]; then
+    echo "pvesh: no quorum" >&2
+    exit 255
+fi
+case "$path" in
+    /cluster/resources) f="$dir/cluster_resources.json" ;;
+    /nodes) f="$dir/nodes.json" ;;
+    /nodes/*/qemu/*/config)
+        rest="${path#/nodes/}"
+        node="${rest%%/*}"
+        rest="${rest#*/qemu/}"
+        f="$dir/config-$node-${rest%%/*}.json" ;;
+    /nodes/*/qemu/*/feature)
+        rest="${path#/nodes/}"
+        node="${rest%%/*}"
+        rest="${rest#*/qemu/}"
+        f="$dir/feature-$node-${rest%%/*}.json" ;;
+    *) f="" ;;
+esac
+if [ -n "$f" ] && [ -f "$f" ]; then
+    cat "$f"
+    exit 0
+fi
+echo "pvesh: no such path in the fake: $path" >&2
+exit 2

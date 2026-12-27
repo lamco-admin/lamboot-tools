@@ -1,0 +1,189 @@
+#!/bin/bash
+# A stateful stand-in for Proxmox's `qm`, for tests. It never touches a
+# hypervisor: VM configs are text files under $PVE_FAKE, and every call is
+# appended to $PVE_FAKE/calls.log (one line, arguments in [brackets]).
+#
+#   $PVE_FAKE/vms/<id>.cfg      the current settings, as `qm config` prints them
+#   $PVE_FAKE/vms/<id>.extra    text printed after them: a [PENDING] section,
+#                               snapshot sections
+#   $PVE_FAKE/vms/<id>.state    "running" or "stopped" (default stopped)
+#   $PVE_FAKE/vms/<id>.snaps    what `qm listsnapshot` prints
+#   $PVE_FAKE/guest-<id>.json   what `qm guest exec` prints
+#   $PVE_FAKE/fail_set          present: `qm set` fails as with no quorum
+#   $PVE_FAKE/fail_snapshot     present: `qm snapshot` fails as on storage that has none
+#   $PVE_FAKE/no_quorum         present: the same (see fake-pvecm)
+#   $PVE_FAKE/guest-<id>.sh     executable: its output is what `qm guest exec`
+#                               prints (it gets the command line as arguments)
+#   $PVE_FAKE/agent-<id>        present: the guest agent answers `qm guest cmd ping`
+#   $PVE_FAKE/power_called      created if a power verb is ever called
+#   $PVE_FAKE/allow_power       present: `qm start` and `qm shutdown` work (state
+#                               file and power.log) and don't create power_called;
+#                               only the tests of run --manage-power create it
+PVE_FAKE="${PVE_FAKE:?}"
+{ printf 'qm'; printf ' [%s]' "$@"; echo; } >> "$PVE_FAKE/calls.log"
+verb="${1:-}"
+shift || true
+vm="${1:-}"
+cfg="$PVE_FAKE/vms/$vm.cfg"
+
+need_vm() {
+    [ -f "$cfg" ] && return 0
+    echo "Configuration file 'nodes/pve/qemu-server/$vm.conf' does not exist" >&2
+    exit 2
+}
+
+# set_key KEY VALUE: replace or add `KEY: VALUE` in the current settings.
+set_key() {
+    local key="$1" value="$2" tmp="$cfg.new"
+    awk -v k="$key" -v v="$value" 'BEGIN{done=0} $0 ~ "^" k ":" { if (!done) print k ": " v; done=1; next } { print } END{ if (!done) print k ": " v }' "$cfg" > "$tmp"
+    mv "$tmp" "$cfg"
+}
+
+del_key() {
+    awk -v k="$1" '$0 !~ "^" k ":"' "$cfg" > "$cfg.new"
+    mv "$cfg.new" "$cfg"
+}
+
+case "$verb" in
+    status)
+        need_vm
+        echo "status: $(cat "$PVE_FAKE/vms/$vm.state" 2>/dev/null || echo stopped)"
+        ;;
+    list)
+        echo "      VMID NAME                 STATUS     MEM(MB)    BOOTDISK(GB) PID"
+        for f in "$PVE_FAKE"/vms/*.cfg; do
+            [ -e "$f" ] || continue
+            id="$(basename "$f" .cfg)"
+            name="$(awk -F': ' '$1=="name"{print $2}' "$f")"
+            printf '%10s %-20s %-10s %8s %16s %s\n' "$id" "${name:-vm$id}" "$(cat "$PVE_FAKE/vms/$id.state" 2>/dev/null || echo stopped)" 2048 32.00 0
+        done
+        ;;
+    config)
+        need_vm
+        # $PVE_FAKE/rendezvous holds two VMIDs. The first `config` of each waits
+        # (up to two seconds) for the other's to be in flight and records the
+        # overlap, so a test can tell serial from parallel without timing.
+        if [ -f "$PVE_FAKE/rendezvous" ] && [ ! -e "$PVE_FAKE/seen-$vm" ]; then
+            read -r ra rb < "$PVE_FAKE/rendezvous"
+            if [ "$vm" = "$ra" ] || [ "$vm" = "$rb" ]; then
+                : > "$PVE_FAKE/seen-$vm"
+                : > "$PVE_FAKE/inflight-$vm"
+                other="$ra"; [ "$vm" = "$ra" ] && other="$rb"
+                for _ in $(seq 20); do
+                    [ -e "$PVE_FAKE/inflight-$other" ] && { : > "$PVE_FAKE/overlap-$vm"; break; }
+                    sleep 0.1
+                done
+            fi
+        fi
+        cat "$cfg"
+        [ -f "$PVE_FAKE/vms/$vm.extra" ] && cat "$PVE_FAKE/vms/$vm.extra"
+        exit 0
+        ;;
+    set)
+        need_vm
+        shift
+        if [ -e "$PVE_FAKE/fail_set" ] || [ -e "$PVE_FAKE/no_quorum" ]; then
+            # The real one echoes the change on standard output before it fails.
+            echo "update VM $vm: $*"
+            echo "cluster not ready - no quorum?" >&2
+            exit 255
+        fi
+        # The real qm appends a CD-ROM it has just added to the boot order, over
+        # an order given in the same call.
+        old_boot=$(sed -n 's/^boot: order=//p' "$cfg")
+        added_cd=""
+        args=("$@")
+        for ((i = 0; i < ${#args[@]}; i++)); do
+            k="${args[i]#--}"
+            if [[ "$k" =~ ^(ide|sata)[0-9]$ && "${args[i+1]}" == *media=cdrom* && "${args[i+1]}" != none* ]] \
+                && ! grep -q "^$k:" "$cfg"; then added_cd="$k"; fi
+        done
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --delete)
+                    IFS=, read -ra keys <<< "$2"
+                    for k in "${keys[@]}"; do del_key "$k"; done
+                    shift 2 ;;
+                --*)
+                    k="${1#--}"; v="$2"
+                    # `storage:N` allocates a new volume, which Proxmox then
+                    # names after the VM.
+                    if [[ "$k" =~ ^(scsi|virtio|sata|ide|efidisk)[0-9]+$ && "$v" =~ ^([A-Za-z0-9._-]+):([0-9]+)(,.*)?$ ]]; then
+                        st="${BASH_REMATCH[1]}"; n="${BASH_REMATCH[2]}"; rest="${BASH_REMATCH[3]}"
+                        size="${n}G"; [[ "$k" == efidisk* ]] && size="528K"
+                        v="$st:$vm/vm-$vm-disk-7.raw$rest,size=$size"
+                    fi
+                    set_key "$k" "$v"
+                    shift 2 ;;
+                *) shift ;;
+            esac
+        done
+        [ -z "$added_cd" ] || [ -z "$old_boot" ] || set_key boot "order=$old_boot;$added_cd"
+        # What the real qm prints on its standard output after a change.
+        echo "update VM : -boot order=scsi0"
+        ;;
+    snapshot)
+        need_vm
+        if [ -e "$PVE_FAKE/fail_snapshot" ]; then echo "snapshot feature is not available" >&2; exit 255; fi
+        name="$2"
+        shift 2
+        desc=""
+        [ "${1:-}" = "--description" ] && desc="$2"
+        printf '`-> %-20s 2026-12-24 10:00:00     %s\n' "$name" "$desc" >> "$PVE_FAKE/vms/$vm.snaps"
+        echo "snapshotting '$name' (current)"
+        ;;
+    listsnapshot)
+        need_vm
+        [ -f "$PVE_FAKE/vms/$vm.snaps" ] && cat "$PVE_FAKE/vms/$vm.snaps"
+        printf ' `-> %-20s                                 You are here!\n' current
+        ;;
+    rollback)
+        need_vm
+        ;;
+    guest)
+        if [ "${1:-}" = exec ]; then
+            # A guest with a stand-in has lamboot-tools: tools-<id> holds another version.
+            case "$*" in
+                *"-- lamboot-migrate --version"*)
+                    if [ -e "$PVE_FAKE/guest-$2.sh" ] || [ -e "$PVE_FAKE/guest-$2.json" ]; then
+                        printf '{"exitcode":0,"exited":1,"out-data":"lamboot-migrate 0.8.0 (lamboot-tools %s)\\n"}\n' "$(cat "$PVE_FAKE/tools-$2" 2>/dev/null || echo 0.10.0)"
+                        exit 0
+                    fi ;;
+            esac
+            if [ -x "$PVE_FAKE/guest-$2.sh" ]; then
+                gid="$2"
+                shift 2
+                exec "$PVE_FAKE/guest-$gid.sh" "$@"
+            fi
+            [ -f "$PVE_FAKE/guest-$2.json" ] && { cat "$PVE_FAKE/guest-$2.json"; exit 0; }
+            echo "QEMU guest agent is not running" >&2
+            exit 255
+        fi
+        if [ "${1:-}" = cmd ] && [ "${3:-}" = ping ]; then
+            [ -e "$PVE_FAKE/agent-$2" ] && exit 0
+            echo "QEMU guest agent is not running" >&2
+            exit 255
+        fi
+        exit 1
+        ;;
+    start|shutdown)
+        if [ -e "$PVE_FAKE/allow_power" ]; then
+            need_vm
+            echo "$verb $vm $*" >> "$PVE_FAKE/power.log"
+            [ "$verb" = start ] && echo running > "$PVE_FAKE/vms/$vm.state"
+            [ "$verb" = shutdown ] && [ ! -e "$PVE_FAKE/shutdown_hangs" ] && echo stopped > "$PVE_FAKE/vms/$vm.state"
+            exit 0
+        fi
+        : > "$PVE_FAKE/power_called"
+        echo "fake-qm: $verb is never expected" >&2
+        exit 99
+        ;;
+    stop|reset|reboot|suspend|resume|destroy|migrate|unlock|clone|template)
+        : > "$PVE_FAKE/power_called"
+        echo "fake-qm: $verb is never expected" >&2
+        exit 99
+        ;;
+    *)
+        exit 1
+        ;;
+esac

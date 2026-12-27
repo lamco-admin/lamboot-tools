@@ -17,7 +17,7 @@ require_root_for_offline() {
 }
 
 require_jq() {
-    command -v jq >/dev/null 2>&1 || skip "jq not installed"
+    lbt_need jq
 }
 
 fixture() {

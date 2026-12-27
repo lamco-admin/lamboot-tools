@@ -1,6 +1,11 @@
 # Mirror checksums for lamboot-toolkit-pve
-# Generated: 2026-12-02T11:53:25Z
-# Source: /home/greg/lamboot-dev
+# Generated: 2026-12-27T13:51:28Z
+# Source: the LamBoot source repository, at the commit below
+# Source commit: 6d62ffc3ba92dfcc21f5d1aad2983435b913f426
 
-0659c52cd2a09b9df7e15604982dd461e73b536a06f676803ba96406cac69808  lamboot-pve-monitor  (from tools/lamboot-monitor.py)
-620a3bcc58ef20ad59db9904afc45415cc145597bba4ea418fa51eaf4d3fed77  lamboot-pve-ovmf-vars  (from tools/build-ovmf-vars.sh)
+15a199b602fe81062b81d08b74b2bb182048d0452133d7d68533ba7a86b6725f  tools/lamboot-pve-monitor  (from tools/lamboot-monitor.py)
+628dc1cec79b58077e4d8f5261f242f7fc47245fdf2c5d70255748460f861047  tools/lamboot-pve-ovmf-vars  (from tools/build-ovmf-vars.sh)
+9a1a2a5814bb50cd22e93796330a009e52ed4f3d5149890b33be7cf8afa63b87  share/lamboot-hookscript.pl  (from tools/lamboot-hookscript.pl)
+1e79376e03ab087556eefeb6f58192c665d42ac8d40b001552c951f9c5af56a1  systemd/lamboot-monitor.service  (from dist/systemd/lamboot-monitor.service)
+929dda9ef588aef1483086a6c19890903ee431bf5030fc7d107c5e324ebdd5fc  systemd/lamboot-monitor.timer  (from dist/systemd/lamboot-monitor.timer)
+f533738f7f7b7c0103661c98e8d35c8522fcd4f1fbcddc55fbb0f9cf09172900  systemd/lamboot-pve-monitor.service  (from dist/systemd/lamboot-pve-monitor.service)

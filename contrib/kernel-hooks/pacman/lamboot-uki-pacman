@@ -1,0 +1,45 @@
+#!/bin/sh
+# Run by zz-lamboot-uki.hook after a pacman transaction with the paths of the
+# changed kernel images on stdin (usr/lib/modules/VERSION/vmlinuz). An image
+# that exists gets a UKI; one that is gone has its UKI removed. Runs after
+# mkinitcpio's own hook (names sort that way), so the initramfs exists. Never
+# fails the transaction: a failure is logged and said on stderr.
+
+LOG="${LAMBOOT_UKI_HOOK_LOG:-/var/log/lamboot-uki-hook.log}"
+NAME=lamboot-uki-pacman
+MODULES="${LAMBOOT_UKI_MODULES_DIR:-/usr/lib/modules}"
+
+log() {
+    { printf '%s %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$NAME" "$*" >> "$LOG"; } 2>/dev/null \
+        || printf '%s: %s\n' "$NAME" "$*" >&2
+}
+
+# A kernel package's scripts can run with a PATH that leaves out /usr/local.
+PATH="$PATH:/usr/local/sbin:/usr/local/bin"
+tool=$(command -v lamboot-uki-build 2>/dev/null) || { echo "$NAME: lamboot-uki-build isn't found, so the unified kernel image isn't updated" >&2; log "lamboot-uki-build isn't installed: nothing done"; exit 0; }
+
+while IFS= read -r target; do
+    version=${target#usr/lib/modules/}
+    version=${version%/vmlinuz}
+    case "$version" in ''|*/*) continue ;; esac
+    if [ -e "$MODULES/$version/vmlinuz" ]; then
+        verb=install
+        # --auto and a closed standard input: the tool must not read the targets
+        # this loop is reading, or open a terminal to ask for a passphrase.
+        out=$("$tool" install --auto --kernel "$version" </dev/null 2>&1)
+    elif [ "$version" = "$(uname -r)" ]; then
+        # An update takes the running kernel away; the tool keeps its image.
+        log "kernel $version: its image stays, since that kernel is running"
+        continue
+    else
+        verb=remove
+        out=$("$tool" remove --auto --kernel "$version" </dev/null 2>&1)
+    fi
+    rc=$?
+    case "$rc" in
+        0|3) log "kernel $version: $verb exit $rc" ;;
+        *)   log "kernel $version: $verb failed with exit $rc: $out"
+             echo "$NAME: $verb for $version failed (exit $rc); see $LOG" >&2 ;;
+    esac
+done
+exit 0

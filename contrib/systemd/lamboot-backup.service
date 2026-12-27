@@ -1,0 +1,28 @@
+# Sample, not installed or enabled by any package.
+# Saves the UEFI boot configuration to the backup store under a label with
+# today's date. Saving twice in a day is a no-op: the unit looks for the label
+# first, because lamboot-backup save refuses an existing label with exit 4.
+#
+# Old snapshots aren't pruned. Remove one on purpose with
+# `lamboot-backup delete LABEL --yes`.
+#
+# To keep a copy of the ESP files too, add --include-esp to the save line, or
+# copy this file to lamboot-backup-esp.service with
+# `save esp-auto-DATE --esp-only --encrypt-to age:YOUR_PUBLIC_KEY`.
+[Unit]
+Description=Save the UEFI boot configuration (lamboot-backup)
+Documentation=man:lamboot-backup(1)
+ConditionPathExists=/sys/firmware/efi
+ConditionPathExists=/usr/bin/lamboot-backup
+
+[Service]
+Type=oneshot
+# %% is a literal percent sign in a unit file.
+ExecStart=/bin/sh -c 'label=auto-$(date +%%Y%%m%%d); /usr/bin/lamboot-backup show "$label" >/dev/null 2>&1 || exec /usr/bin/lamboot-backup save "$label"'
+# The store is /var/backups/lamboot. ProtectSystem=full keeps /var and /run
+# writable, which the store and the run lock need.
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes

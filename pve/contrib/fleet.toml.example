@@ -1,0 +1,30 @@
+# /etc/lamboot/fleet.toml: shared by lamboot-pve-setup, lamboot-pve-fleet,
+# lamboot-pve-monitor and the VM hookscript. Copy this file to
+# /etc/lamboot/fleet.toml and edit it; every key is optional.
+schema_version = 1
+
+[fleet]
+id = "prod-cluster-01"            # sent to each guest as its fleet id
+cluster_name = "Production Cluster 1"
+
+[roles]
+# A VMID's role, when its Proxmox tags don't say.
+100 = "webserver"
+101 = "database"
+
+[tags]
+# Proxmox tags that give a VM a role. Separate tags with ; or , in Proxmox.
+webserver = ["web", "nginx", "apache"]
+database = ["db", "postgres", "mysql"]
+
+[monitor]
+# lamboot-pve-monitor settings.
+# alert_webhook = "https://alerts.example.com/lamboot"
+log_path = "/var/log/lamboot-monitor.log"
+
+[hookscript]
+# The VM hookscript keeps one JSON file per VM here.
+config_dir = "/var/lib/lamboot"
+inject_fleet_id = true
+inject_role = true
+inject_vmid = true

@@ -1,0 +1,54 @@
+Source: lamboot-tools
+Section: admin
+Priority: optional
+Maintainer: Lamco Development LLC <office@lamco.io>
+Uploaders: Greg Lamberson <greg@lamco.io>
+Build-Depends:
+ debhelper-compat (= 13),
+ dh-python,
+ python3,
+ bats <!nocheck>,
+ python3-pytest <!nocheck>,
+ jq <!nocheck>,
+ file <!nocheck>
+Standards-Version: 4.7.2
+Homepage: https://lamco.ai/products/lamboot-tools/
+Rules-Requires-Root: no
+
+Package: lamboot-tools
+Architecture: all
+Depends: ${misc:Depends},
+         ${python3:Depends},
+         efibootmgr,
+         dosfstools
+Recommends: lamboot-capcheck,
+            gdisk,
+            parted,
+            jq,
+            rsync,
+            file,
+            openssl,
+            binutils,
+            python3-virt-firmware,
+            mokutil,
+            sbsigntool,
+            bubblewrap
+Suggests: lamboot (>= 0.16.0),
+          qemu-utils,
+          tpm2-tools,
+          systemd-ukify,
+          cryptsetup,
+          dracut
+Description: Linux UEFI boot toolkit: diagnose, repair, migrate
+ lamboot-tools is a suite of command-line tools for diagnosing, repairing,
+ migrating and maintaining UEFI boot configurations on Linux. It works with
+ GRUB, systemd-boot, rEFInd, Limine and LamBoot alike, on any UEFI system.
+ .
+ The tools are lamboot-diagnose (boot-chain scanner), lamboot-esp (EFI System
+ Partition health and cleanup), lamboot-backup (snapshot and restore of the
+ boot configuration), lamboot-repair (online and offline repair),
+ lamboot-migrate (BIOS to UEFI conversion), lamboot-doctor (guided diagnose,
+ repair and verify), lamboot-nvram (UEFI boot entry inventory and cleanup),
+ lamboot-uki-build (unified kernel image builder), lamboot-signing-keys
+ (Secure Boot key lifecycle) and lamboot-toolkit (the suite's dispatcher).
+ Every tool can emit JSON on a stable schema.

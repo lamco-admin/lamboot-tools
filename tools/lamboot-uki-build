@@ -1,5 +1,5 @@
 #!/bin/bash
-# lamboot-uki-build — host-side Unified Kernel Image builder
+# lamboot-uki-build: host-side Unified Kernel Image builder
 #
 # Wraps ukify/dracut/objcopy + sbsign/sbverify in a consistent CLI with
 # unified JSON output. Produces UKIs per UAPI.5 that work with any
@@ -7,15 +7,61 @@
 #
 # Part of the lamboot-tools suite (SPEC-LAMBOOT-TOOLKIT-V1.md §3.1).
 
+# The library runs as root, so it is loaded only from a directory no other user
+# can write to (a hostile LAMBOOT_LIB_DIR under sudo -E would be code execution
+# as root). The function below is the same text as lamboot_path_trusted in
+# lib/lamboot-toolkit-lib.sh; tests/lib-trust.bats fails when the two differ.
+lamboot_path_trusted() {
+    local p="${1:-}" mode="${2:-}" real cur st owner perms
+    [[ -n "$p" ]] || return 1
+    if [[ -z "$mode" ]]; then
+        if [[ $EUID -eq 0 ]]; then mode=strict; else mode=lenient; fi
+    fi
+    real=$(realpath -e -- "$p" 2>/dev/null) || return 1
+    cur="$real"
+    while :; do
+        st=$(stat -c '%u %a' -- "$cur" 2>/dev/null) || return 1
+        owner=${st% *}
+        perms=$(( 8#${st#* } ))
+        if [[ "$mode" == strict ]]; then
+            [[ "$owner" == 0 ]] || return 1
+        else
+            [[ "$owner" == 0 || "$owner" == "$EUID" ]] || return 1
+        fi
+        if (( perms & 2 )) || { [[ "$mode" == strict ]] && (( perms & 16 )); }; then
+            if [[ "$cur" == "$real" ]] || (( ! (perms & 512) )); then
+                return 1
+            fi
+        fi
+        [[ "$cur" == / ]] && break
+        cur=$(dirname -- "$cur")
+    done
+    return 0
+}
+
+lamboot_require_trusted_lib_dir() {
+    if ! lamboot_path_trusted "$1"; then
+        printf '%s: refusing to load the library from %s: the directory or a file in it is missing or writable by other users\n' "${0##*/}" "$1" >&2
+        return 1
+    fi
+}
+
+_lamboot_lib_dir="${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}"
+if [[ ! -r "$_lamboot_lib_dir/lamboot-toolkit-lib.sh" ]]; then
+    echo "${0##*/}: can't load lamboot-toolkit-lib.sh from $_lamboot_lib_dir; the installation is incomplete" >&2
+    exit 127
+fi
+lamboot_require_trusted_lib_dir "$_lamboot_lib_dir" || exit 7
 # shellcheck source=../lib/lamboot-toolkit-lib.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-lib.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-lib.sh"
 # shellcheck source=../lib/lamboot-toolkit-help.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-help.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-help.sh"
+# Without the library the functions below don't exist, and argument parsing
+# would spin forever on "command not found".
+declare -F die >/dev/null || { echo "${0##*/}: can't load lamboot-toolkit-lib.sh from ${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}; the installation is incomplete" >&2; exit 127; }
 
 LAMBOOT_TOOL_NAME="lamboot-uki-build"
-LAMBOOT_TOOL_VERSION="0.7.2"
-
-readonly DOC_BASE="https://github.com/lamco-admin/lamboot-tools"
+LAMBOOT_TOOL_VERSION="0.8.0"
 
 OPT_SUBCOMMAND=""
 OPT_KERNEL=""
@@ -32,6 +78,22 @@ OPT_KEY=""
 OPT_CERT=""
 OPT_OUTPUT=""
 OPT_INPUT=""
+OPT_ROOT=""               # --root DIR: look for kernels, initrds and os-release under DIR
+OPT_NO_INITRD=0           # --no-initrd: the kernel really needs no initramfs
+OPT_ARCH=""               # --arch x64|aarch64 (aarch64 is plumbing only: not lab-verified)
+OPT_SBAT=""
+OPT_MEASURE=0
+OPT_ESP=""
+OPT_NAME=""
+OPT_KEEP=""
+OPT_STAGE_DIR=""
+OPT_CONFIG=""
+OPT_PASSPHRASE_SRC=""
+OPT_ENGINE=""
+OPT_KEY_URI=""
+OPT_HOOK_DIR=""
+OPT_FAMILY=""
+UKI_POSITIONAL=()
 
 # ── Help registry ────────────────────────────────────────────────────────
 
@@ -40,83 +102,264 @@ _register_subcommands() {
         --name "build" \
         --category "UKI" \
         --summary "Compose a Unified Kernel Image from a kernel + initrd + cmdline" \
-        --syntax "lamboot-uki-build build OUTPUT.efi --kernel PATH [--initrd PATH]... [--cmdline STR] [--osrel PATH] [--splash PATH] [--backend ukify|objcopy]" \
-        --arg "OUTPUT.efi:Output UKI path" \
-        --arg "--kernel PATH:Source kernel vmlinuz (required)" \
-        --arg "--initrd PATH:Source initrd (repeatable for multi-initrd concat)" \
-        --arg "--cmdline STR:Kernel cmdline to embed (default: empty)" \
+        --syntax "lamboot-uki-build build [OUTPUT.efi] [--kernel VERSION|PATH] [--initrd PATH]... [--no-initrd] [--cmdline STR] [--osrel PATH] [--uname STR] [--splash PATH] [--dtb PATH] [--stub PATH] [--backend ukify|objcopy|auto] [--arch x64|aarch64] [--sbat LINE] [--profile ID=TITLE] [--measure] [--root DIR]" \
+        --arg "OUTPUT.efi:Output UKI path (default: MACHINE-ID-VERSION.efi in the staging directory, /var/lib/lamboot-tools/uki as root, outside the ESP until install). Built under a temporary name and renamed when the self-check passes" \
+        --arg "--kernel VERSION:A kernel version (the image and its initramfs are found under /boot, /usr/lib/modules and the ESP) or the path of a kernel image. Default: the running kernel" \
+        --arg "--initrd PATH:Source initrd (repeatable for multi-initrd concat). Found by itself for a version; refused when none exists" \
+        --arg "--no-initrd:Build with no initramfs: for a kernel that really needs none. Without it a missing initramfs is refused (exit 4) for a version, a warning for an explicit path" \
+        --arg "--root DIR:Look for the kernel, initramfs, os-release, machine id and stub under DIR instead of /" \
+        --arg "--arch NAME:Target architecture, x64 or aarch64 (default: x64). aarch64 finds linuxaa64.efi.stub and fails clearly when it is absent; it is NOT lab-verified on aarch64" \
+        --arg "--sbat LINE:SBAT line(s) added to the stub's own .sbat section (objcopy backend) or passed to ukify" \
+        --arg "--measure:Print the predicted PCR 11 of the finished image (systemd-measure when installed, else this tool's own computation) and store it beside the image as OUTPUT.pcr11; a stub it can't predict for gets a warning and no file" \
+        --arg "--cmdline STR:Kernel cmdline to embed (default: /etc/kernel/cmdline, else the running kernel's with BOOT_IMAGE= and initrd= removed, with a note, when the kernel is named by version or left out; empty for an explicit path)" \
         --arg "--osrel PATH:os-release file (default: /etc/os-release)" \
-        --arg "--uname STR:Kernel version for .uname" \
+        --arg "--uname STR:Kernel version for .uname (default: read from the kernel with file(1) when it says)" \
         --arg "--splash PATH:BMP splash image (optional)" \
         --arg "--dtb PATH:Device tree blob (optional)" \
         --arg "--stub PATH:EFI stub binary (default: auto-detect systemd-stub)" \
-        --arg "--backend ukify|objcopy:Build backend (default: auto — ukify if available)" \
+        --arg "--profile ID=TITLE:Multi-profile UKI (repeatable; ukify backend only: the objcopy backend refuses with exit 4)" \
+        --arg "--backend NAME:ukify, objcopy or auto (default: ukify when it is installed, else objcopy)" \
+        --arg "--output PATH:The same as the OUTPUT.efi argument" \
+        --arg "--force:Rebuild when the inputs are unchanged (otherwise exit 3, nothing rebuilt)" \
         --example "sudo lamboot-uki-build build /boot/efi/EFI/Linux/custom.efi --kernel /boot/vmlinuz-6.12 --initrd /boot/initramfs-6.12.img --cmdline 'root=UUID=abc ro quiet'" \
-        --example "lamboot-uki-build build /tmp/test.efi --kernel /boot/vmlinuz-\$(uname -r) --initrd /boot/initrd.img-\$(uname -r)" \
-        --notes "Wraps ukify (preferred) or objcopy (fallback). Produces UKIs per UAPI.5 spec that work with any UKI-aware bootloader." \
+        --example "lamboot-uki-build build /tmp/test.efi --kernel /boot/vmlinuz-\$(uname -r) --initrd /boot/initrd.img-\$(uname -r) --dry-run" \
+        --notes "With nothing but a version, or nothing at all, the tool finds the kernel and its initramfs (Debian initrd.img-VERSION, Fedora initramfs-VERSION.img, openSUSE initrd-VERSION, dracut's usr/lib/modules/VERSION/initrd, Arch's pkgbase file, kernel-install's MACHINE-ID/VERSION/initrd on the ESP) and refuses to build when it finds none: an image for a kernel without its initramfs panics at boot. An initramfs under 64 KiB found by name is refused as truncated. Unchanged inputs (hashed into OUTPUT.inputs.sha256) exit 3 without rebuilding; --force rebuilds. Wraps ukify (preferred) or objcopy, the only route where ukify isn't packaged (Debian 12, Proxmox 8). The objcopy backend places each section after the stub's own, from the stub's image base and section alignment, in ascending aligned order with no overlap, then re-reads its output and fails when a section is missing, the wrong size, overlapping or out of order. Refuses a UKI whose memory image would pass 4 GiB. A signed stub loses its signature first (sbattach), so sign the result afterward with 'sign'. A named --stub, --splash or --dtb that doesn't exist is an error. An existing OUTPUT is backed up first (give --backup-dir DIR when /var/backups isn't writable). --offline isn't supported for build." \
         --offline-capable "false" \
         --requires-root "false" \
         --see-also "inspect, sign, verify, lamboot-signing-keys" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "beta"
 
     register_subcommand \
         --name "inspect" \
         --category "UKI" \
         --summary "Parse an existing UKI and display its PE sections" \
-        --syntax "lamboot-uki-build inspect UKI.efi [--json]" \
-        --arg "UKI.efi:Input UKI file" \
+        --syntax "lamboot-uki-build inspect UKI.efi [--offline DISK] [--json]" \
+        --arg "UKI.efi:Input UKI file (with --offline, a path inside the disk's ESP such as /EFI/Linux/linux.efi)" \
+        --arg "--offline DISK:Read the UKI from the ESP of an unmounted disk or image (read-only, needs root)" \
         --example "lamboot-uki-build inspect /boot/efi/EFI/Linux/linux.efi" \
         --example "lamboot-uki-build inspect uki.efi --json | jq .findings" \
-        --notes "Read-only. Parses PE headers without external dependency. Extracts text content of .osrel, .cmdline, .uname sections." \
-        --offline-capable "false" \
+        --example "sudo lamboot-uki-build inspect /EFI/Linux/linux.efi --offline /dev/zvol/rpool/vm-100-disk-1" \
+        --notes "Read-only. Reads the PE headers with od, no external parser; one read covers the whole section table, and a table longer than the file is refused. Reports a layout problem (overlapping or out-of-order sections, a SizeOfImage that doesn't cover the last section) as a warning. Extracts text content of .osrel, .cmdline, .uname sections." \
+        --offline-capable "true" \
         --requires-root "false" \
         --see-also "build, sign, verify" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "beta"
 
     register_subcommand \
         --name "sign" \
         --category "UKI" \
         --summary "Sign a UKI with sbsign" \
-        --syntax "lamboot-uki-build sign UKI.efi --key KEY --cert CERT [--output OUT]" \
-        --arg "UKI.efi:UKI file to sign" \
+        --syntax "lamboot-uki-build sign UKI.efi --key KEY --cert CERT [--output OUT] [--passphrase SOURCE] [--engine NAME --key-uri URI] [--offline DISK]" \
+        --arg "UKI.efi:UKI file to sign (with --offline, a path inside the disk's ESP)" \
         --arg "--key PATH:Private key" \
         --arg "--cert PATH:Signing certificate" \
-        --arg "--output PATH:Output file (default: overwrite input)" \
+        --arg "--passphrase SOURCE:Unlock an encrypted key without a terminal: prompt (default; needs a terminal on standard input, and --yes or --auto refuse it), file:PATH, fd:N or env:VAR. The key is decrypted only into a private directory that is shredded on exit" \
+        --arg "--passphrase-file PATH:The same as --passphrase file:PATH" \
+        --arg "--engine NAME:Hand sbsign an OpenSSL engine (a token); with --key-uri URI instead of --key. Passed through as sbsign --engine NAME --key URI; not lab-verified" \
+        --arg "--output PATH:Output file (default: replace the input; with --offline, a host path)" \
+        --arg "--offline DISK:Sign a UKI that lives on the ESP of an unmounted disk or image (in place, the image is attached writable; with --output it is only read; needs root)" \
         --example "sudo lamboot-uki-build sign linux.efi --key /etc/keys/db.key --cert /etc/keys/db.crt" \
-        --notes "Wraps sbsign. Signed UKIs verify against the cert via sbverify or any Secure Boot chain that trusts the cert." \
-        --offline-capable "false" \
+        --example "sudo lamboot-uki-build sign /EFI/Linux/linux.efi --key db.key --cert db.crt --offline disk.img" \
+        --notes "Wraps sbsign. Signs into a temporary file next to the target and renames it, so an interrupted run leaves the original. The file it replaces is backed up first (give --backup-dir DIR when /var/backups isn't writable). Signed UKIs verify against the cert via sbverify or any Secure Boot chain that trusts the cert." \
+        --offline-capable "true" \
         --requires-root "false" \
         --see-also "build, verify, lamboot-signing-keys" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "beta"
 
     register_subcommand \
         --name "verify" \
         --category "UKI" \
         --summary "Verify a UKI's signature against a cert" \
-        --syntax "lamboot-uki-build verify UKI.efi --cert CERT" \
-        --arg "UKI.efi:UKI file to verify" \
+        --syntax "lamboot-uki-build verify UKI.efi --cert CERT [--offline DISK]" \
+        --arg "UKI.efi:UKI file to verify (with --offline, a path inside the disk's ESP)" \
         --arg "--cert PATH:Certificate to verify against" \
+        --arg "--offline DISK:Verify a UKI on the ESP of an unmounted disk or image (read-only, needs root)" \
         --example "lamboot-uki-build verify linux.efi --cert /etc/keys/db.crt" \
-        --notes "Wraps sbverify. Exit 0 on valid signature, non-zero on failure." \
-        --offline-capable "false" \
+        --notes "Wraps sbverify. Exit 0 on a valid signature, 2 when the signature doesn't verify (an issue found), 7 when sbverify is missing." \
+        --offline-capable "true" \
         --requires-root "false" \
         --see-also "build, sign" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
+        --maturity "beta"
+
+    register_subcommand \
+        --name "measure" \
+        --category "UKI" \
+        --summary "Predict PCR 11 for a built UKI" \
+        --syntax "lamboot-uki-build measure UKI.efi [--offline DISK] [--json]" \
+        --arg "UKI.efi:The image (with --offline, a path inside the disk's ESP)" \
+        --arg "--offline DISK:Read the image from the ESP of an unmounted disk or image (read-only, needs root)" \
+        --example "lamboot-uki-build measure /boot/efi/EFI/Linux/linux.efi" \
+        --notes "Prints the value the stub extends into PCR 11 (SHA-256 bank) after it has measured the image's sections, then the values after the boot phases, so it can be compared with a TPM's reading. Which phases a boot extends depends on the initrd: a systemd initrd (dracut, mkinitcpio's systemd hook) gives enter-initrd, leave-initrd, sysinit, ready, and an initrd without systemd (Debian's initramfs-tools) or none gives sysinit, ready. The phases are only extended when the booted system can load the TPM libraries (on Debian 12 the libtss2 packages, which aren't always installed); without them PCR 11 stays at the value after the stub. Both chains are printed and the JSON carries both; the output says which one this image's initrd selects, or that it is unknown and both are shown. Uses systemd-measure when installed and knows every section the stub measures, and the tool's own computation otherwise (a disagreement is a warning). Which sections count is read from the stub inside the image and checked against its version. When it can't be told (a stub older than systemd 252, not systemd's, newer than 263, or one whose list doesn't fit its version, or an image with hardware-selected sections), no value is given and measure exits 2. A multi-profile image is predicted for its first profile."\
+        --offline-capable "true" \
+        --requires-root "false" \
+        --see-also "build, inspect" \
+        --maturity "beta"
+
+    register_subcommand \
+        --name "install" \
+        --category "UKI" \
+        --summary "Build, sign and place a UKI for a kernel on the ESP" \
+        --syntax "lamboot-uki-build install [UKI.efi] [--kernel VERSION] [--esp PATH] [--name NAME] [--keep N] [--key KEY --cert CERT | --engine NAME --key-uri URI] [--passphrase SOURCE] [--no-initrd] [--config FILE]" \
+        --arg "UKI.efi:An image already built; without it the image is built for --kernel (default: the running kernel)" \
+        --arg "--kernel VERSION:The kernel to build for (the form the kernel-update hooks use)" \
+        --arg "--esp PATH:The ESP (default: found from /boot/efi, /efi, /boot)" \
+        --arg "--name NAME:File name without .efi (default: MACHINE-ID-VERSION)" \
+        --arg "--keep N:Keep the newest N images of this machine, never removing the running kernel's or the loader's default (default 3)" \
+        --arg "--key KEY:Sign with this private key (an encrypted key needs --passphrase file:PATH, fd:N or env:VAR when nobody can type)" \
+        --arg "--cert CERT:The certificate that goes with --key" \
+        --arg "--engine NAME:Pass an OpenSSL engine to sbsign instead of a key file, with --key-uri URI (a token; vendor-neutral, not lab-verified)" \
+        --arg "--key-uri URI:The engine's name for the key, used with --engine" \
+        --arg "--passphrase SOURCE:prompt (default; needs a terminal on standard input, and --yes or --auto refuse it), file:PATH, fd:N or env:VAR" \
+        --arg "--passphrase-file PATH:The same as --passphrase file:PATH" \
+        --arg "--stage-dir DIR:Where the image is built and signed before it reaches the ESP (default: /var/lib/lamboot-tools/uki as root, else under XDG_STATE_HOME/lamboot-tools/uki)" \
+        --arg "--force:Build and sign again even when the inputs are unchanged since the last build" \
+        --arg "--config FILE:Key, cert, passphrase, keep, esp, engine and key-uri as key = value lines (default /etc/lamboot/uki-build.conf, only if its owner alone can write it)" \
+        --arg "--no-initrd:The kernel needs no initramfs" \
+        --example "sudo lamboot-uki-build install --kernel 6.8.12-amd64" \
+        --example "sudo lamboot-uki-build install /var/lib/lamboot-tools/uki/ID-6.8.12-amd64.efi --keep 2" \
+        --notes "Everything is checked before the ESP is touched: the kernel and initramfs exist, the image has .linux, .osrel and (unless --no-initrd) .initrd, the signature verifies, and there is room. The image is built and signed in the staging directory, copied to a temporary name on the ESP, compared and renamed, so a failure leaves the ESP as it was. With Secure Boot enforcing an unsigned image is refused (exit 4). An image already on the ESP and every older image removed by --keep are saved first (give --backup-dir DIR when /var/backups isn't writable). Identical inputs and an identical file on the ESP exit 3." \
+        --offline-capable "false" \
+        --requires-root "true" \
+        --see-also "build, remove, install-hook, lamboot-signing-keys" \
+        --maturity "beta"
+
+    register_subcommand \
+        --name "remove" \
+        --category "UKI" \
+        --summary "Remove the UKI of a kernel that is being uninstalled" \
+        --syntax "lamboot-uki-build remove --kernel VERSION [--esp PATH] [--name NAME]" \
+        --arg "--kernel VERSION:The kernel whose image goes" \
+        --example "sudo lamboot-uki-build remove --kernel 6.8.10-amd64" \
+        --notes "The postrm hooks call it. Refuses the running kernel's image (exit 4). The image is saved first." \
+        --offline-capable "false" \
+        --requires-root "true" \
+        --see-also "install" \
+        --maturity "beta"
+
+    register_subcommand \
+        --name "install-hook" \
+        --category "UKI" \
+        --summary "Write the kernel-update hook of this distro family" \
+        --syntax "lamboot-uki-build install-hook [--family debian|kernel-install|pacman] [--hook-dir DIR] [--root DIR]" \
+        --arg "--family NAME:debian (postinst.d and postrm.d), kernel-install (Fedora and others) or pacman (default: detected)" \
+        --arg "--hook-dir DIR:Where the package keeps the hook scripts (default: the installed kernel-hooks directory, /usr/share/lamboot-tools/kernel-hooks for a distro package and under the prefix for another)" \
+        --arg "--root DIR:Write the hook under DIR instead of /" \
+        --arg "--force:Replace a different hook that is already there, after a backup" \
+        --arg "--yes:Answer the question that asks before the hook is written" \
+        --example "sudo lamboot-uki-build install-hook" \
+        --notes "The package never installs a hook by itself: after every kernel update the hook builds, signs and places a UKI, so a person asks for it. An existing different hook is replaced only with --force, after a backup. The hooks always exit 0, so they can't break a kernel package operation; what went wrong is logged to /var/log/lamboot-uki-hook.log." \
+        --offline-capable "false" \
+        --requires-root "true" \
+        --see-also "install, remove" \
         --maturity "beta"
 }
 
-# ── Remediation ──────────────────────────────────────────────────────────
+# ── PE reading (od + awk, no external parser) ────────────────────────────
 
-_remediation_json() {
-    local id="$1" summary="$2" cmd="${3:-}"
-    local doc="${DOC_BASE}/${id//.//}"
-    local cmd_field="\"\""
-    [[ -n "$cmd" ]] && cmd_field="\"$(json_escape "$cmd")\""
-    printf '{"summary":"%s","command":%s,"doc_url":"%s"}' \
-        "$(json_escape "$summary")" "$cmd_field" "$doc"
+# _pe_load FILE: parse the PE headers and the section table with one od read.
+# Sets PE_ERR (empty on success), PE_MACHINE, PE_NSEC, PE_BASE (image base),
+# PE_SALIGN, PE_FALIGN, PE_IMAGE_SIZE, PE_HEADERS_SIZE, PE_SIGSIZE (the
+# certificate-table size, 0 when unsigned) and the arrays PE_NAME, PE_VSIZE,
+# PE_RVA, PE_RAWSIZE, PE_RAWPTR. Returns 1 with PE_ERR set when the file is
+# not a PE this reader can trust; a section table longer than the file is
+# refused before anything is read, so a hostile NumberOfSections costs nothing.
+PE_ERR=""; PE_MACHINE=0; PE_NSEC=0; PE_BASE=0; PE_SALIGN=0; PE_FALIGN=0
+PE_IMAGE_SIZE=0; PE_SIGSIZE=0
+PE_NAME=(); PE_VSIZE=(); PE_RVA=(); PE_RAWSIZE=(); PE_RAWPTR=()
+
+_pe_load() {
+    local file="$1" fsize pe_off magic sig nsec optsz total tag a b c d e f g i
+    PE_ERR=""; PE_NAME=(); PE_VSIZE=(); PE_RVA=(); PE_RAWSIZE=(); PE_RAWPTR=()
+    fsize=$(stat -L -c %s -- "$file" 2>/dev/null) || { PE_ERR="can't read $file"; return 1; }
+    (( fsize >= 64 )) || { PE_ERR="file too small to be a UKI: $file"; return 1; }
+    magic=$(od -An -tx1 -N2 -- "$file" | tr -d ' \n')
+    [[ "$magic" == 4d5a ]] || { PE_ERR="not a PE binary (no MZ magic): $file"; return 1; }
+    pe_off=$(od -An -tu4 --endian=little -j60 -N4 -- "$file" | tr -d ' ')
+    if [[ ! "$pe_off" =~ ^[0-9]+$ ]] || (( pe_off + 24 > fsize )); then PE_ERR="PE offset out of range: $file"; return 1; fi
+    sig=$(od -An -tx1 -j"$pe_off" -N4 -- "$file" | tr -d ' \n')
+    [[ "$sig" == 50450000 ]] || { PE_ERR="not a PE binary (no PE signature): $file"; return 1; }
+    nsec=$(od -An -tu2 --endian=little -j$((pe_off + 6)) -N2 -- "$file" | tr -d ' ')
+    optsz=$(od -An -tu2 --endian=little -j$((pe_off + 20)) -N2 -- "$file" | tr -d ' ')
+    total=$(( pe_off + 24 + optsz + 40 * nsec ))
+    (( total <= fsize )) || { PE_ERR="the section table ($nsec sections) runs past the end of $file"; return 1; }
+    while read -r tag a b c d e f g _ i; do
+        case "$tag" in
+            ERR) PE_ERR="$a${b:+ $b}${c:+ $c}${d:+ $d}"; return 1 ;;
+            H) PE_MACHINE=$a; PE_NSEC=$b; PE_BASE=$d; PE_SALIGN=$e; PE_FALIGN=$f
+               PE_IMAGE_SIZE=$g; PE_SIGSIZE=$i ;;
+            S) PE_NAME+=("$a"); PE_VSIZE+=("$b"); PE_RVA+=("$c"); PE_RAWSIZE+=("$d"); PE_RAWPTR+=("$e") ;;
+        esac
+    done < <(od -An -v -tu1 -j"$pe_off" -N$(( total - pe_off )) -- "$file" | awk '
+        function u16(o) { return b[o] + b[o+1] * 256 }
+        function u32(o) { return b[o] + b[o+1] * 256 + b[o+2] * 65536 + b[o+3] * 16777216 }
+        { for (i = 1; i <= NF; i++) b[n++] = $i + 0 }
+        END {
+            machine = u16(4); nsec = u16(6); osz = u16(20); magic = u16(24)
+            if (magic == 523) { base = u32(48) + u32(52) * 4294967296; dir = 168; need = 152; nd = u32(132) }
+            else if (magic == 267) { base = u32(52); dir = 152; need = 136; nd = u32(116) }
+            else { print "ERR unknown optional header magic", magic; exit }
+            if (osz < 96) { print "ERR optional header too short"; exit }
+            sigsize = (osz >= need && nd > 4) ? u32(dir + 4) : 0
+            printf "H %d %d %d %.0f %d %d %d %d %d\n", machine, nsec, magic, base, u32(56), u32(60), u32(80), u32(84), sigsize
+            for (i = 0; i < nsec; i++) {
+                o = 24 + osz + i * 40; name = ""
+                for (j = 0; j < 8; j++) { c = b[o + j]; if (c == 0) break; name = name ((c > 32 && c < 127) ? sprintf("%c", c) : "?") }
+                if (name == "") name = "-"
+                printf "S %s %d %d %d %d\n", name, u32(o + 8), u32(o + 12), u32(o + 16), u32(o + 20)
+            }
+        }')
+    (( PE_NSEC == nsec )) || { PE_ERR="${PE_ERR:-could not read the PE headers of $file}"; return 1; }
+    (( PE_SALIGN > 0 && PE_FALIGN > 0 )) || { PE_ERR="the PE headers of $file have a zero alignment"; return 1; }
+    return 0
+}
+
+_align_up() {
+    # _align_up VALUE ALIGN: sets ALIGNED without a subshell.
+    ALIGNED=$(( ($1 + $2 - 1) / $2 * $2 ))
+}
+
+# The sections a UKI build adds to a stub. The stub's own sections (.text,
+# .data, .sdmagic, .sbat, .reloc and the rest) come with it, and a stock stub can
+# be off its own declared alignment (Debian 12's systemd-boot-efi 252 has
+# .sdmagic at RVA 0x19100 under a 512-byte section alignment), which is not
+# something a build did and not something it can fix.
+UKI_ADDED_SECTIONS=(.osrel .cmdline .uname .initrd .linux .splash .dtb .dtbauto .hwids .ucode .pcrpkey .pcrsig .profile)
+
+# _pe_layout_problems [NAME...]: print one line per problem in the sections
+# _pe_load read: out-of-order or overlapping virtual ranges, a section off the
+# section alignment, a raw pointer off the file alignment, or a SizeOfImage that
+# stops short of the last section. Prints nothing for a sound layout. With
+# names, only those sections are judged: a problem is reported when it is one
+# of theirs or an overlap between one of them and any other section.
+_pe_layout_problems() {
+    local i prev_end=0 prev_name="" rva end n named
+    _judged() {
+        (( $# == 0 )) && return 0
+        local want="$1" w; shift
+        for w in "$@"; do [[ "$w" == "$want" ]] && return 0; done
+        return 1
+    }
+    for (( i = 0; i < PE_NSEC; i++ )); do
+        rva=${PE_RVA[i]}
+        end=$(( rva + PE_VSIZE[i] ))
+        if (( i > 0 && rva < prev_end )); then
+            if (( $# == 0 )) || _judged "${PE_NAME[i]}" "$@" || _judged "$prev_name" "$@"; then
+                printf 'section %s (RVA 0x%x) starts before %s ends (0x%x): overlapping or out of order\n' "${PE_NAME[i]}" "$rva" "$prev_name" "$prev_end"
+            fi
+        fi
+        if _judged "${PE_NAME[i]}" "$@"; then
+            if (( rva % PE_SALIGN != 0 )); then
+                printf 'section %s (RVA 0x%x) is not on the %d-byte section alignment\n' "${PE_NAME[i]}" "$rva" "$PE_SALIGN"
+            fi
+            if (( PE_RAWSIZE[i] > 0 && PE_RAWPTR[i] % PE_FALIGN != 0 )); then
+                printf 'section %s file offset 0x%x is not on the %d-byte file alignment\n' "${PE_NAME[i]}" "${PE_RAWPTR[i]}" "$PE_FALIGN"
+            fi
+        fi
+        (( end > prev_end )) && { prev_end=$end; prev_name=${PE_NAME[i]}; }
+    done
+    if (( PE_IMAGE_SIZE < prev_end )); then
+        printf 'SizeOfImage 0x%x stops short of the last section end 0x%x\n' "$PE_IMAGE_SIZE" "$prev_end"
+    fi
 }
 
 # ── Backend selection ────────────────────────────────────────────────────
@@ -141,7 +384,7 @@ detect_backend() {
             fi
             ;;
         *)
-            die "unknown --backend: $OPT_BACKEND (use ukify, objcopy, or auto)"
+            die_usage "unknown --backend: $OPT_BACKEND (use ukify, objcopy, or auto)"
             ;;
     esac
 }
@@ -151,10 +394,11 @@ detect_backend() {
 detect_stub() {
     [[ -n "$OPT_STUB" ]] && { printf '%s' "$OPT_STUB"; return 0; }
 
-    for candidate in \
-        /usr/lib/systemd/boot/efi/linuxx64.efi.stub \
-        /usr/lib/systemd/boot/linuxx64.efi.stub \
-        /usr/lib/gummiboot/linuxx64.efi.stub; do
+    local candidate arch_stub dir
+    arch_stub=linuxx64.efi.stub
+    [[ "$(_target_arch)" == aarch64 ]] && arch_stub=linuxaa64.efi.stub
+    for dir in /usr/lib/systemd/boot/efi /usr/lib/systemd/boot /usr/lib/gummiboot; do
+        candidate=$(_rootpath "$dir/$arch_stub")
         if [[ -f "$candidate" ]]; then
             printf '%s' "$candidate"
             return 0
@@ -164,244 +408,813 @@ detect_stub() {
     return 1
 }
 
+# _target_arch: x64 or aarch64. aarch64 is plumbing only: it finds
+# linuxaa64.efi.stub and fails clearly when it is absent, but no aarch64 guest
+# has booted a UKI from it (not lab-verified). OPT_ARCH is validated when the
+# option is parsed.
+_target_arch() {
+    case "${OPT_ARCH:-}" in
+        aarch64) printf 'aarch64' ;;
+        x64)     printf 'x64' ;;
+        *)       case "$(uname -m 2>/dev/null)" in aarch64|arm64) printf 'aarch64' ;; *) printf 'x64' ;; esac ;;
+    esac
+}
+
 # ── Subcommand: build ────────────────────────────────────────────────────
 
-do_build() {
-    [[ -n "$OPT_OUTPUT" ]] || die "build requires OUTPUT path as first positional argument"
-    [[ -n "$OPT_KERNEL" ]] || die "build requires --kernel PATH"
-    [[ -f "$OPT_KERNEL" ]] || die "kernel not found: $OPT_KERNEL"
+# Names that cannot be left to the shell's pathname rules: every path a user
+# names must exist before anything is written, so a typo is one clear error
+# and never a silently different build.
+_require_named_files() {
+    local pair opt path
+    for pair in "--kernel:$OPT_KERNEL" "--splash:$OPT_SPLASH" "--dtb:$OPT_DTB" "--stub:$OPT_STUB" "--osrel:$OPT_OSREL"; do
+        opt="${pair%%:*}"; path="${pair#*:}"
+        [[ -z "$path" ]] && continue
+        [[ -f "$path" ]] || die "$opt $(terminal_safe "$path"): no such file"
+    done
+    for path in "${OPT_INITRDS[@]+"${OPT_INITRDS[@]}"}"; do
+        [[ -f "$path" ]] || die "--initrd $(terminal_safe "$path"): no such file"
+    done
+}
 
-    if [[ ${#OPT_INITRDS[@]} -eq 0 ]]; then
+# The sections the objcopy backend adds, in the order they're placed (the order
+# ukify uses; the stub finds sections by name).
+UKI_SEC_NAME=(); UKI_SEC_FILE=(); UKI_SEC_SIZE=(); UKI_SEC_RVA=(); UKI_SEC_BYTES=()
+UKI_STUB_COPY=""
+UKI_TMP_OUT=""
+
+_uki_cleanup() {
+    [[ -n "$UKI_TMP_OUT" && -e "$UKI_TMP_OUT" ]] && rm -f -- "$UKI_TMP_OUT"
+    return 0
+}
+
+# _uki_add_section NAME FILE [BYTES]: BYTES 0 means the self-check only looks
+# for the section and its size, not its content (the joined initrds of a ukify
+# build, whose bytes are never in one file).
+_uki_add_section() {
+    local name="$1" file="$2" check="${3:-1}" size
+    size=$(stat -L -c %s -- "$file") || die "can't read $(terminal_safe "$file")"
+    (( size > 0 )) || die "$(terminal_safe "$file") is empty, so it can't become section $name"
+    UKI_SEC_NAME+=("$name"); UKI_SEC_FILE+=("$file"); UKI_SEC_SIZE+=("$size"); UKI_SEC_BYTES+=("$check")
+}
+
+# _uki_plan_layout: place each section after the stub's own, from the stub's
+# image base and section alignment. The first goes at the next section
+# boundary past everything the stub already uses; each following one at the
+# boundary after the one before. Refuses a memory image of 4 GiB or more:
+# SizeOfImage is 32 bits.
+_uki_plan_layout() {
+    local i end=0 rva ceiling=$(( 0xFFFFFFFF ))
+    for (( i = 0; i < PE_NSEC; i++ )); do
+        (( PE_RVA[i] + PE_VSIZE[i] > end )) && end=$(( PE_RVA[i] + PE_VSIZE[i] ))
+    done
+    (( PE_IMAGE_SIZE > end )) && end=$PE_IMAGE_SIZE
+    UKI_SEC_RVA=()
+    for (( i = 0; i < ${#UKI_SEC_NAME[@]}; i++ )); do
+        _align_up "$end" "$PE_SALIGN"; rva=$ALIGNED
+        UKI_SEC_RVA+=("$rva")
+        end=$(( rva + UKI_SEC_SIZE[i] ))
+    done
+    _align_up "$end" "$PE_SALIGN"
+    if (( ALIGNED > ceiling )); then
+        die_unsafe "the UKI's memory image would be $ALIGNED bytes (0x$(printf '%x' "$ALIGNED")), above the 4 GiB limit of a PE image (SizeOfImage is 32 bits); use a smaller kernel or initrd"
+    fi
+    UKI_IMAGE_END=$ALIGNED
+}
+
+_uki_print_layout() {
+    local i
+    printf 'layout (image base 0x%x, section alignment 0x%x, image size 0x%x):\n' "$PE_BASE" "$PE_SALIGN" "$UKI_IMAGE_END" >&2
+    for (( i = 0; i < ${#UKI_SEC_NAME[@]}; i++ )); do
+        printf '  %-9s VMA 0x%x  %d bytes\n' "${UKI_SEC_NAME[i]}" $(( PE_BASE + UKI_SEC_RVA[i] )) "${UKI_SEC_SIZE[i]}" >&2
+    done
+}
+
+_uki_layout_json() {
+    local i out="" sep=""
+    for (( i = 0; i < ${#UKI_SEC_NAME[@]}; i++ )); do
+        out+="${sep}{\"name\":\"$(json_escape "${UKI_SEC_NAME[i]}")\",\"vma\":$(( PE_BASE + UKI_SEC_RVA[i] )),\"size\":${UKI_SEC_SIZE[i]}}"
+        sep=","
+    done
+    printf '[%s]' "$out"
+}
+
+# _byte_is_nul FILE OFFSET: 0 when the byte at OFFSET (0 based) is NUL.
+_byte_is_nul() {
+    [[ "$(dd if="$1" bs=1 skip="$2" count=1 2>/dev/null | od -An -t u1 | tr -d ' \n')" == 0 ]]
+}
+
+# _uki_selfcheck FILE EXACT: re-read the file the backend wrote. Every section
+# asked for must be there, hold the bytes of its input and, when EXACT is 1
+# (the objcopy backend, which was told where to put them), be at least as large
+# as the input and at the planned address; and the layout as a whole must be
+# sound (_pe_layout_problems). A backend that exits 0 and leaves a broken file
+# is the failure this exists for. Returns 1 with the reasons on stderr.
+#
+# With EXACT 0 (ukify) a section equals its input when the bytes are equal
+# after ignoring one trailing NUL on either side. The tool writes .cmdline and
+# .uname with a terminating NUL, which objcopy keeps. ukify decides for itself:
+# a ukify that ends the section with a NUL gives the input's length, and ukify
+# 262 (Debian forky) writes the text without it, one byte shorter. A section
+# that is shorter than that, or whose bytes differ, still fails.
+_uki_selfcheck() {
+    local file="$1" exact="$2" bad=0 i j found line in_n in_eff out_n out_eff
+    _pe_load "$file" || { warn "self-check: $PE_ERR"; return 1; }
+    for (( i = 0; i < ${#UKI_SEC_NAME[@]}; i++ )); do
+        found=-1
+        for (( j = 0; j < PE_NSEC; j++ )); do
+            [[ "${PE_NAME[j]}" == "${UKI_SEC_NAME[i]}" ]] && found=$j
+        done
+        if (( found < 0 )); then
+            warn "self-check: section ${UKI_SEC_NAME[i]} is missing from the output"; bad=1; continue
+        fi
+        in_n=${UKI_SEC_SIZE[i]}; in_eff=$in_n
+        out_n=${PE_VSIZE[found]}; (( PE_RAWSIZE[found] < out_n )) && out_n=${PE_RAWSIZE[found]}
+        out_eff=$out_n
+        if (( ! exact )); then
+            (( in_n > 1 )) && _byte_is_nul "${UKI_SEC_FILE[i]}" $(( in_n - 1 )) && in_eff=$(( in_n - 1 ))
+            (( out_n > 1 )) && _byte_is_nul "$file" $(( PE_RAWPTR[found] + out_n - 1 )) && out_eff=$(( out_n - 1 ))
+            if (( out_eff < in_eff )); then
+                warn "self-check: section ${UKI_SEC_NAME[i]} is smaller than its input ($out_n against $in_n bytes)"; bad=1; continue
+            fi
+        elif (( PE_RAWSIZE[found] < in_n || PE_VSIZE[found] < in_n )); then
+            warn "self-check: section ${UKI_SEC_NAME[i]} is smaller than its input (${PE_VSIZE[found]} against $in_n bytes)"; bad=1; continue
+        fi
+        if (( UKI_SEC_BYTES[i] )) && ! cmp -s -n "$in_eff" -i "0:${PE_RAWPTR[found]}" -- "${UKI_SEC_FILE[i]}" "$file"; then
+            warn "self-check: section ${UKI_SEC_NAME[i]} doesn't hold the bytes of its input"; bad=1; continue
+        fi
+        if (( exact )) && (( PE_RVA[found] != UKI_SEC_RVA[i] )); then
+            warn "self-check: section ${UKI_SEC_NAME[i]} is at RVA 0x${PE_RVA[found]} but 0x${UKI_SEC_RVA[i]} was planned"
+            bad=1
+        fi
+    done
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        warn "self-check: $line"; bad=1
+    done < <(_pe_layout_problems "${UKI_SEC_NAME[@]+"${UKI_SEC_NAME[@]}"}")
+    return $bad
+}
+
+# _bzimage_version FILE: the version an x86 Linux bzImage carries. The boot
+# header has "HdrS" at 0x202 and, at 0x20e, a 2-byte offset which, plus 0x200,
+# points at a text that starts with the version ("6.1.0-13-amd64 (builder) #1 ...").
+# Read with od and dd, so a minimal system without file(1) can do it. Exit 1 when
+# FILE has no such header.
+_bzimage_version() {
+    local f="$1" magic lo hi off text
+    magic=$(dd if="$f" bs=1 skip=$((0x202)) count=4 2>/dev/null | od -An -c | tr -d ' \n')
+    [[ "$magic" == "HdrS" ]] || return 1
+    read -r lo hi < <(dd if="$f" bs=1 skip=$((0x20e)) count=2 2>/dev/null | od -An -t u1)
+    [[ "$lo" =~ ^[0-9]+$ && "$hi" =~ ^[0-9]+$ ]] || return 1
+    off=$(( lo + hi * 256 + 0x200 ))
+    text=$(dd if="$f" iflag=skip_bytes,count_bytes bs=256 skip="$off" count=128 2>/dev/null | tr -c '[:print:]' ' ')
+    text=${text%% *}
+    [[ "$text" =~ ^[0-9][A-Za-z0-9._+~-]*$ ]] || return 1
+    printf '%s' "$text"
+}
+
+# _uki_detect_uname: the version for .uname, from the first place that has it:
+# --uname, the kernel's own header, file(1), then the version the kernel was named
+# by (--kernel VERSION, or a vmlinuz-VERSION file name). Exit 1 when none has it.
+_uki_detect_uname() {
+    [[ -n "$OPT_UNAME" ]] && { printf '%s' "$OPT_UNAME"; return 0; }
+    local desc v
+    if v=$(_bzimage_version "$OPT_KERNEL" 2>/dev/null); then printf '%s' "$v"; return 0; fi
+    if command -v file >/dev/null 2>&1 && desc=$(file -bL -- "$OPT_KERNEL" 2>/dev/null) && [[ "$desc" =~ [Vv]ersion\ ([^\ ,]+) ]]; then
+        printf '%s' "${BASH_REMATCH[1]}"; return 0
+    fi
+    if [[ -n "$UKI_VERSION" ]]; then printf '%s' "$UKI_VERSION"; return 0; fi
+    v=$(basename -- "$OPT_KERNEL")
+    if [[ "$v" == vmlinuz-* ]]; then printf '%s' "${v#vmlinuz-}"; return 0; fi
+    return 1
+}
+
+# ── Finding the inputs ───────────────────────────────────────────────────
+
+_rootpath() { printf '%s%s' "${OPT_ROOT%/}" "$1"; }
+
+_esp_dir() {
+    if [[ -n "$OPT_ESP" ]]; then
+        [[ -d "$OPT_ESP" ]] || return 1
+        printf '%s' "${OPT_ESP%/}"
+        return 0
+    fi
+    detect_esp
+}
+
+_machine_id() {
+    local f id
+    f=$(_rootpath /etc/machine-id)
+    [[ -r "$f" ]] || return 1
+    id=$(head -c 64 -- "$f" | tr -d ' \n')
+    [[ "$id" =~ ^[0-9a-f]{32}$ ]] || return 1
+    printf '%s' "$id"
+}
+
+# A version ends up inside paths, so it can't carry a slash or "..".
+_valid_version() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._+~-]*$ && "$1" != *..* ]]; }
+
+UKI_SEARCHED=()
+# _find_in VAR PATH...: VAR gets the first non-empty regular file among PATH...
+_find_in() {
+    local __var="$1" f
+    shift
+    for f in "$@"; do
+        UKI_SEARCHED+=("$f")
+        if [[ -f "$f" && -s "$f" ]]; then
+            printf -v "$__var" '%s' "$f"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Where each distro family keeps the initramfs that matches a kernel. An entry
+# or image for a kernel whose initramfs is missing panics at boot (LamBoot
+# backlog lamboot/bug/32), so a name is only used when the file exists, is not
+# empty and is not a stub of a file.
+UKI_MIN_INITRD_BYTES=65536
+
+_initrd_candidates() {
+    local v="$1" mid="$2" esp="$3" pkgbase=""
+    printf '%s\n' "$(_rootpath "/boot/initrd.img-$v")" \
+        "$(_rootpath "/boot/initramfs-$v.img")" \
+        "$(_rootpath "/boot/initrd-$v")" \
+        "$(_rootpath "/usr/lib/modules/$v/initrd")"
+    if [[ -r "$(_rootpath "/usr/lib/modules/$v/pkgbase")" ]]; then
+        pkgbase=$(head -n 1 -- "$(_rootpath "/usr/lib/modules/$v/pkgbase")" | tr -d '\r\n')
+        [[ "$pkgbase" =~ ^[A-Za-z0-9._+-]+$ ]] && printf '%s\n' "$(_rootpath "/boot/initramfs-$pkgbase.img")"
+    fi
+    if [[ -n "$mid" ]]; then
+        [[ -n "$esp" ]] && printf '%s\n' "$esp/$mid/$v/initrd"
+        printf '%s\n' "$(_rootpath "/boot/$mid/$v/initrd")"
+    fi
+}
+
+_kernel_candidates() {
+    local v="$1" mid="$2" esp="$3"
+    printf '%s\n' "$(_rootpath "/boot/vmlinuz-$v")" "$(_rootpath "/usr/lib/modules/$v/vmlinuz")"
+    if [[ -n "$mid" ]]; then
+        [[ -n "$esp" ]] && printf '%s\n' "$esp/$mid/$v/linux"
+        printf '%s\n' "$(_rootpath "/boot/$mid/$v/linux")"
+    fi
+}
+
+UKI_VERSION=""
+UKI_AUTO=0
+OPT_CMDLINE_SET=0
+# Read from here, not from the environment; tests replace it.
+UKI_PROC_CMDLINE=/proc/cmdline
+
+# _refuse_missing WHAT: the one refusal for a kernel or initramfs the tool
+# can't find. Exit 4 and the paths it looked at.
+_refuse_missing() {
+    local what="$1" hint="$2" id list="" p n=0
+    case "$what" in
+        "kernel image") id="ukibuild.kernel.missing" ;;
+        *)              id="ukibuild.initrd.missing" ;;
+    esac
+    for p in "${UKI_SEARCHED[@]}"; do
+        n=$((n + 1)); (( n <= 8 )) || break
+        list+="${list:+, }$(terminal_safe "$p")"
+    done
+    emit_finding "$id" "uki" "error" "fail" \
+        "No $what found for kernel ${UKI_VERSION:-(unknown version)}" \
+        "Looked at: ${list:-nothing}. $hint" \
+        "{\"version\":\"$(json_escape "$UKI_VERSION")\"}" \
+        "$(remediation_json "$id" "$hint")"
+    lamboot_finish_report "$EXIT_UNSAFE"
+}
+
+# _resolve_inputs MODE: fill in what the user left out. With no --kernel the
+# running kernel is used; a --kernel without a slash is a version and the
+# tool finds the image and its initramfs; a path is used as given. MODE
+# install always refuses to go on without an initramfs.
+_resolve_inputs() {
+    local mode="$1" v="" mid esp="" found=""
+    UKI_SEARCHED=()
+    UKI_AUTO=0
+    if [[ -z "$OPT_KERNEL" ]]; then
+        v=$(uname -r 2>/dev/null) || die "can't read the running kernel's version (uname -r)"
+        UKI_AUTO=1
+    elif [[ "$OPT_KERNEL" != */* ]]; then
+        v="$OPT_KERNEL"
+        UKI_AUTO=1
+    else
+        v="$OPT_UNAME"
+        if [[ -z "$v" ]]; then
+            v=$(_uki_detect_uname 2>/dev/null) || v=""
+        fi
+        if [[ -z "$v" && "$(basename -- "$OPT_KERNEL")" == vmlinuz-* ]]; then
+            v="$(basename -- "$OPT_KERNEL")"; v="${v#vmlinuz-}"
+        fi
+    fi
+    [[ -z "$v" ]] || _valid_version "$v" || die_usage "$(terminal_safe "$v") isn't a kernel version this tool will put into a path"
+    UKI_VERSION="$v"
+    mid=$(_machine_id) || mid=""
+    esp=$(_esp_dir 2>/dev/null) || esp=""
+
+    if (( UKI_AUTO )); then
+        mapfile -t cands < <(_kernel_candidates "$v" "$mid" "$esp")
+        _find_in found "${cands[@]}" || _refuse_missing "kernel image" \
+            "Install the kernel package for $v, or pass the image with --kernel PATH (a name with no slash is a version: use ./NAME for a file here)."
+        OPT_KERNEL="$found"
+        [[ -n "$OPT_UNAME" ]] || OPT_UNAME="$v"
+    fi
+
+    if [[ ${#OPT_INITRDS[@]} -eq 0 && $OPT_NO_INITRD -eq 0 ]]; then
+        UKI_SEARCHED=()
+        if [[ -n "$v" ]]; then
+            mapfile -t cands < <(_initrd_candidates "$v" "$mid" "$esp")
+            if _find_in found "${cands[@]}"; then
+                if (( $(stat -L -c %s -- "$found") < UKI_MIN_INITRD_BYTES )); then
+                    UKI_SEARCHED=("$found (only $(stat -L -c %s -- "$found") bytes: too small for an initramfs)")
+                else
+                    OPT_INITRDS=("$found")
+                    info "initramfs: $found"
+                fi
+            fi
+        fi
+        if [[ ${#OPT_INITRDS[@]} -eq 0 ]] && { (( UKI_AUTO )) || [[ "$mode" == install ]]; }; then
+            _refuse_missing "initramfs" \
+                "A UKI without its initramfs panics at boot. Generate it (update-initramfs, dracut, mkinitcpio), name it with --initrd PATH, or pass --no-initrd if this kernel needs none."
+        fi
+    fi
+
+    if (( UKI_AUTO )) || [[ "$mode" == install ]]; then
+        if [[ $OPT_CMDLINE_SET -eq 0 ]]; then
+            OPT_CMDLINE=$(_default_cmdline)
+        fi
+    fi
+}
+
+# _default_cmdline: /etc/kernel/cmdline when it exists, else the running
+# kernel's command line without BOOT_IMAGE= and initrd=, which name files of
+# the boot that is running now.
+_default_cmdline() {
+    local f c word out=""
+    f=$(_rootpath /etc/kernel/cmdline)
+    if [[ -r "$f" ]]; then
+        c=$(tr '\n' ' ' < "$f" | tr -s ' ')
+        printf '%s' "${c% }"
+        return 0
+    fi
+    if [[ -n "$OPT_ROOT" || ! -r "$UKI_PROC_CMDLINE" ]]; then
+        warn "no /etc/kernel/cmdline: the UKI is built with an empty command line (pass --cmdline)"
+        return 0
+    fi
+    read -r c < "$UKI_PROC_CMDLINE" || true
+    for word in $c; do
+        case "$word" in BOOT_IMAGE=*|initrd=*) continue ;; esac
+        out+="${out:+ }$word"
+    done
+    warn "no /etc/kernel/cmdline: using the running kernel's command line, which may carry options of this boot only; review it or pass --cmdline"
+    printf '%s' "$out"
+}
+
+# The default output name and the staging directory (outside the ESP: nothing
+# reaches the ESP until install has checked the image).
+_stage_dir_path() {
+    if [[ -n "$OPT_STAGE_DIR" ]]; then
+        printf '%s' "$OPT_STAGE_DIR"
+    elif [[ $EUID -eq 0 ]]; then
+        _rootpath /var/lib/lamboot-tools/uki
+    else
+        printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/lamboot-tools/uki"
+    fi
+}
+
+# _uki_base_name: the file name a UKI for this kernel gets, with no .efi.
+_uki_base_name() {
+    local mid
+    if [[ -n "$OPT_NAME" ]]; then printf '%s' "$OPT_NAME"; return 0; fi
+    [[ -n "$UKI_VERSION" ]] || return 1
+    mid=$(_machine_id) || return 1
+    printf '%s-%s' "$mid" "$UKI_VERSION"
+}
+
+# _build_prepare: everything that can be decided and checked without writing:
+# the backend, the stub, the sections and where each goes. Sets UKI_BACKEND
+# and UKI_OSREL. Shared by build, install and --dry-run.
+UKI_BACKEND=""
+UKI_OSREL=""
+_build_prepare() {
+    _require_named_files
+
+    if [[ ${#OPT_INITRDS[@]} -eq 0 && $OPT_NO_INITRD -eq 0 ]]; then
         warn "no --initrd provided; UKI will lack an initrd section"
     fi
 
-    local backend
-    backend=$(detect_backend)
-    verbose "backend: $backend"
+    # A die inside the substitution ends only its subshell; stop here with its status.
+    UKI_BACKEND=$(detect_backend) || exit $?
+    verbose "backend: $UKI_BACKEND"
 
-    local osrel="${OPT_OSREL:-/etc/os-release}"
-    [[ -f "$osrel" ]] || die "os-release not found: $osrel (use --osrel)"
+    if [[ ${#OPT_PROFILES[@]} -gt 0 && "$UKI_BACKEND" == objcopy ]]; then
+        emit_finding "ukibuild.build.profile_needs_ukify" "uki" "error" "fail" \
+            "--profile needs the ukify backend" \
+            "The objcopy backend can't build a multi-profile UKI: a profile repeats section names such as .cmdline, and objcopy refuses a second section of the same name." \
+            '{}' "$(remediation_json "ukibuild.build.profile_needs_ukify" "Install ukify (systemd-ukify) and build with --backend ukify")"
+        lamboot_finish_report "$EXIT_UNSAFE"
+    fi
+
+    UKI_OSREL="${OPT_OSREL:-$(_rootpath /etc/os-release)}"
+    [[ -f "$UKI_OSREL" ]] || die "os-release not found: $UKI_OSREL (use --osrel)"
+
+    if [[ "$UKI_BACKEND" == "objcopy" ]]; then
+        _prepare_objcopy_build "$UKI_OSREL"
+    else
+        if [[ "$(_target_arch)" == aarch64 && -z "$OPT_STUB" ]]; then
+            OPT_STUB=$(detect_stub) || die_prerequisite "$(_stub_missing_message)"
+        fi
+        _collect_sections "$UKI_OSREL" ukify
+    fi
+}
+
+# _build_write OUTPUT BACKUP: compose into a temporary name beside OUTPUT,
+# re-read it, and only then rename it over OUTPUT. BACKUP 1 saves an existing
+# OUTPUT first. Nothing but OUTPUT's own directory is touched.
+_build_write() {
+    local out="$1" backup="$2" outdir base
+    outdir=$(dirname -- "$out")
+    [[ -d "$outdir" ]] || die "the directory for the output doesn't exist: $(terminal_safe "$outdir")"
+    if (( backup )) && [[ -e "$out" || -L "$out" ]]; then
+        backup_before_mutation uki-build "$(realpath -m -- "$out")"
+    fi
+    base=$(basename -- "$out")
+    UKI_TMP_OUT="$outdir/.$base.lamboot-tmp.$$"
+    [[ ! -e "$UKI_TMP_OUT" ]] || die "$UKI_TMP_OUT already exists"
+    lamboot_on_exit _uki_cleanup
+
+    case "$UKI_BACKEND" in
+        ukify)   build_with_ukify "$UKI_OSREL" "$UKI_TMP_OUT" ;;
+        objcopy) build_with_objcopy "$UKI_TMP_OUT" ;;
+    esac
+    [[ -f "$UKI_TMP_OUT" ]] || die "build completed but output not found: $UKI_TMP_OUT"
+
+    if [[ "$UKI_BACKEND" == "objcopy" ]]; then
+        _uki_selfcheck "$UKI_TMP_OUT" 1 || die_with_code "$EXIT_ERROR" "the objcopy output failed its own check; no UKI was written"
+        _uki_sbat_check "$UKI_TMP_OUT" || die_with_code "$EXIT_ERROR" "the objcopy output failed its own check (.sbat); no UKI was written"
+    else
+        _uki_selfcheck "$UKI_TMP_OUT" 0 || die_with_code "$EXIT_ERROR" "the ukify output failed its own check; no UKI was written"
+    fi
+    mv -f -- "$UKI_TMP_OUT" "$out" || die "can't move the finished UKI into place: $out"
+    UKI_TMP_OUT=""
+}
+
+# _inputs_digest: one sha256 over everything the image is made of, so a hook
+# that runs on every package operation can tell that nothing changed.
+_inputs_digest() {
+    local f p
+    {
+        printf 'backend %s\narch %s\nversion %s\ncmdline %s\nsbat %s\nname %s\n' \
+            "$UKI_BACKEND" "$(_target_arch)" "$UKI_VERSION" "$OPT_CMDLINE" "$OPT_SBAT" "$OPT_NAME"
+        for p in "${OPT_PROFILES[@]+"${OPT_PROFILES[@]}"}"; do printf 'profile %s\n' "$p"; done
+        for f in "$OPT_KERNEL" "${OPT_INITRDS[@]+"${OPT_INITRDS[@]}"}" "$UKI_OSREL" "${UKI_STUB_COPY:-}" "$OPT_SPLASH" "$OPT_DTB" "${OPT_CERT:-}"; do
+            [[ -n "$f" && -f "$f" ]] || continue
+            printf 'file %s %s\n' "$(sha256sum -- "$f" | cut -d' ' -f1)" "$f"
+        done
+    } | sha256sum | cut -d' ' -f1
+}
+
+do_build() {
+    _resolve_inputs build
+    [[ -n "$OPT_KERNEL" ]] || die_usage "build needs --kernel VERSION or PATH"
+
+    local default_output=0
+    if [[ -z "$OPT_OUTPUT" ]]; then
+        local base
+        base=$(_uki_base_name) || die_usage "build can't name its output without a machine id and a kernel version: give OUTPUT.efi"
+        OPT_OUTPUT="$(_stage_dir_path)/$base.efi"
+        default_output=1
+    fi
+    _build_prepare
+
+    local outdir
+    outdir=$(dirname -- "$OPT_OUTPUT")
+    if (( default_output )) && [[ $LAMBOOT_DRY_RUN -eq 0 && ! -d "$outdir" ]]; then
+        (umask 077; mkdir -p -- "$outdir") || die "can't create $(terminal_safe "$outdir")"
+    fi
+    if [[ $LAMBOOT_DRY_RUN -eq 0 || $default_output -eq 0 ]]; then
+        [[ -d "$outdir" ]] || die "the directory for the output doesn't exist: $(terminal_safe "$outdir")"
+    fi
 
     if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
-        info "DRY-RUN: would build $OPT_OUTPUT via $backend"
+        info "DRY-RUN: would build $OPT_OUTPUT via $UKI_BACKEND"
         info "  kernel: $OPT_KERNEL"
         info "  initrd(s): ${OPT_INITRDS[*]:-(none)}"
         info "  cmdline: ${OPT_CMDLINE:-(empty)}"
-        info "  osrel: $osrel"
+        info "  osrel: $UKI_OSREL"
+        local layout='[]'
+        if [[ "$UKI_BACKEND" == "objcopy" ]]; then
+            [[ $LAMBOOT_QUIET -eq 1 ]] || _uki_print_layout
+            layout=$(_uki_layout_json)
+        fi
         record_action "uki.build.dry_run" "$OPT_OUTPUT" "ok" "false" \
-            "{\"backend\":\"$backend\"}" "null"
+            "{\"backend\":\"$UKI_BACKEND\"}" "null"
         emit_finding "ukibuild.build.dry_run" "uki" "info" "pass" \
             "DRY-RUN: UKI build planned" "" \
+            "{\"output\":\"$(json_escape "$OPT_OUTPUT")\",\"backend\":\"$UKI_BACKEND\",\"sections\":$layout}" '{}'
+        lamboot_finish_report "$EXIT_OK"
+    fi
+
+    acquire_run_lock "lamboot-uki-build build"
+
+    local digest sidecar
+    digest=$(_inputs_digest)
+    sidecar="$OPT_OUTPUT.inputs.sha256"
+    if [[ $LAMBOOT_FORCE -eq 0 && -f "$OPT_OUTPUT" && -f "$sidecar" ]] && [[ "$(cat -- "$sidecar" 2>/dev/null)" == "$digest" ]]; then
+        emit_finding "ukibuild.build.unchanged" "uki" "info" "pass" \
+            "Nothing changed since the last build" \
+            "Every input hashes to the value in $sidecar, so $OPT_OUTPUT was not rebuilt (--force rebuilds)." \
             "{\"output\":\"$(json_escape "$OPT_OUTPUT")\"}" '{}'
-        emit_json "$EXIT_OK"
-        exit "$EXIT_OK"
+        lamboot_finish_report "$EXIT_NOOP"
     fi
 
-    case "$backend" in
-        ukify)
-            build_with_ukify "$osrel"
-            ;;
-        objcopy)
-            build_with_objcopy "$osrel"
-            ;;
-    esac
-
-    if [[ ! -f "$OPT_OUTPUT" ]]; then
-        die "build completed but output not found: $OPT_OUTPUT"
-    fi
+    _build_write "$OPT_OUTPUT" 1
+    printf '%s\n' "$digest" > "$sidecar"
 
     local size_kb
     size_kb=$(( $(stat -L -c %s "$OPT_OUTPUT" 2>/dev/null || printf '0') / 1024 ))
 
     emit_finding "ukibuild.build.complete" "uki" "info" "pass" \
         "UKI built: $OPT_OUTPUT (${size_kb} KiB)" \
-        "Backend: $backend." \
-        "{\"output\":\"$(json_escape "$OPT_OUTPUT")\",\"backend\":\"$backend\",\"size_kb\":${size_kb}}" \
+        "Backend: $UKI_BACKEND. The result was re-read and checked." \
+        "{\"output\":\"$(json_escape "$OPT_OUTPUT")\",\"backend\":\"$UKI_BACKEND\",\"size_kb\":${size_kb}}" \
         '{}'
     record_action "uki.build.compose" "$OPT_OUTPUT" "ok" "false" \
-        "{\"backend\":\"$backend\",\"kernel\":\"$(json_escape "$OPT_KERNEL")\"}" "null"
+        "{\"backend\":\"$UKI_BACKEND\",\"kernel\":\"$(json_escape "$OPT_KERNEL")\"}" "$LAMBOOT_BACKUP_REF"
 
     success "Built UKI → $OPT_OUTPUT (${size_kb} KiB)"
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+    [[ $OPT_MEASURE -eq 0 ]] || _measure_report "$OPT_OUTPUT" 1 || true
+    lamboot_finish_report "$EXIT_OK"
 }
 
 build_with_ukify() {
-    local osrel="$1"
-    local args=(build "--linux=$OPT_KERNEL" "--os-release=@$osrel" "--output=$OPT_OUTPUT")
+    local osrel="$1" out="$2"
+    local args=(build "--linux=$OPT_KERNEL" "--os-release=@$osrel" "--output=$out")
 
     local initrd
-    for initrd in "${OPT_INITRDS[@]+${OPT_INITRDS[@]}}"; do
+    for initrd in "${OPT_INITRDS[@]+"${OPT_INITRDS[@]}"}"; do
         args+=("--initrd=$initrd")
     done
 
     [[ -n "$OPT_CMDLINE" ]] && args+=("--cmdline=$OPT_CMDLINE")
     [[ -n "$OPT_UNAME" ]] && args+=("--uname=$OPT_UNAME")
-    [[ -n "$OPT_SPLASH" ]] && [[ -f "$OPT_SPLASH" ]] && args+=("--splash=$OPT_SPLASH")
-    [[ -n "$OPT_DTB" ]] && [[ -f "$OPT_DTB" ]] && args+=("--devicetree=$OPT_DTB")
-    [[ -n "$OPT_STUB" ]] && [[ -f "$OPT_STUB" ]] && args+=("--stub=$OPT_STUB")
+    [[ -n "$OPT_SPLASH" ]] && args+=("--splash=$OPT_SPLASH")
+    [[ -n "$OPT_DTB" ]] && args+=("--devicetree=$OPT_DTB")
+    [[ -n "$OPT_SBAT" ]] && args+=("--sbat=$OPT_SBAT")
+    local prof pid ptitle
+    for prof in "${OPT_PROFILES[@]+"${OPT_PROFILES[@]}"}"; do
+        pid="${prof%%=*}"; ptitle="${prof#*=}"
+        [[ "$prof" == *=* ]] || ptitle="$pid"
+        args+=("--profile=ID=$pid"$'\n'"TITLE=$ptitle")
+    done
+    if [[ "$(_target_arch)" == aarch64 ]]; then
+        [[ -n "$OPT_STUB" ]] || OPT_STUB=$(detect_stub) || die_prerequisite "$(_stub_missing_message)"
+        args+=("--efi-arch=aa64")
+    fi
+    [[ -n "$OPT_STUB" ]] && args+=("--stub=$OPT_STUB")
 
     lamboot_run ukify "${args[@]}" || die "ukify build failed"
 }
 
+# _collect_sections OSREL BACKEND: gather the inputs of every section the
+# build adds, in the order they're placed (ukify's order; the stub finds
+# sections by name). Under --dry-run no temporary file holds a concatenation.
+_collect_sections() {
+    local osrel="$1" backend="$2" uname_val cmdline_file uname_file initrd_file i f total=0
+    UKI_SEC_NAME=(); UKI_SEC_FILE=(); UKI_SEC_SIZE=(); UKI_SEC_BYTES=()
+    # Both backends are held to the text's bytes; ukify's one allowed difference
+    # is a trailing NUL (see _uki_selfcheck).
+    local text_check=1
+    _uki_add_section .osrel "$osrel" "$text_check"
+
+    make_temp_file cmdline_file cmdline || die "can't create a temporary file"
+    printf '%s\0' "${OPT_CMDLINE:-}" > "$cmdline_file"
+    if [[ "$backend" == objcopy || -n "$OPT_CMDLINE" ]]; then
+        _uki_add_section .cmdline "$cmdline_file" "$text_check"
+    fi
+
+    [[ -n "$OPT_DTB" ]] && _uki_add_section .dtb "$OPT_DTB" "$text_check"
+    if [[ "$backend" == objcopy ]]; then uname_val=$(_uki_detect_uname) || uname_val=""; else uname_val="$OPT_UNAME"; fi
+    if [[ -z "$uname_val" && "$backend" == objcopy ]]; then
+        warn "no .uname section: the kernel's version couldn't be found (no x86 boot header, no file(1), and the kernel wasn't named by version); give --uname VERSION. Without it a UKI can't be installed by file name"
+    fi
+    if [[ -n "$uname_val" ]]; then
+        make_temp_file uname_file uname || die "can't create a temporary file"
+        printf '%s\0' "$uname_val" > "$uname_file"
+        _uki_add_section .uname "$uname_file" "$text_check"
+    fi
+    [[ -n "$OPT_SPLASH" ]] && _uki_add_section .splash "$OPT_SPLASH" "$text_check"
+
+    if [[ ${#OPT_INITRDS[@]} -eq 1 ]]; then
+        _uki_add_section .initrd "${OPT_INITRDS[0]}"
+    elif [[ ${#OPT_INITRDS[@]} -gt 1 ]]; then
+        if [[ "$backend" == objcopy && $LAMBOOT_DRY_RUN -eq 0 ]]; then
+            make_temp_file initrd_file initrd || die "can't create a temporary file"
+            for i in "${OPT_INITRDS[@]}"; do
+                cat -- "$i" >> "$initrd_file" || die "failed to concat initrd: $i"
+            done
+            _uki_add_section .initrd "$initrd_file"
+        else
+            # Planned (or ukify-joined): the size is the sum and only the section's presence is checked.
+            _uki_add_section .initrd "${OPT_INITRDS[0]}" 0
+            for f in "${OPT_INITRDS[@]}"; do total=$(( total + $(stat -L -c %s -- "$f") )); done
+            UKI_SEC_SIZE[${#UKI_SEC_SIZE[@]}-1]=$total
+        fi
+    fi
+    _uki_add_section .linux "$OPT_KERNEL"
+}
+
+# _prepare_objcopy_build OSREL: read the stub and plan the sections' addresses.
+# Runs for --dry-run too, so the plan is visible before anything is written.
+_prepare_objcopy_build() {
+    local osrel="$1" stub
+    stub=$(detect_stub) || die_prerequisite "$(_stub_missing_message)"
+    [[ -f "$stub" ]] || die "--stub $(terminal_safe "$stub"): no such file"
+    _pe_load "$stub" || die "--stub $(terminal_safe "$stub"): $PE_ERR"
+
+    case "$PE_MACHINE" in
+        34404) ;;
+        43620)
+            objcopy --info 2>/dev/null | grep -q 'pei-aarch64-little' \
+                || die_prerequisite "this host's objcopy can't write aarch64 PE files (objcopy --info lists no pei-aarch64-little); build on a host with a multi-arch binutils or use ukify (aarch64 builds are not lab-verified)"
+            ;;
+        *) die "--stub $(terminal_safe "$stub"): unsupported machine type $PE_MACHINE" ;;
+    esac
+
+    UKI_STUB_COPY="$stub"
+    UKI_SBAT_EXPECT=""
+    local need_copy=0
+    (( PE_SIGSIZE > 0 )) && need_copy=1
+    [[ -z "$OPT_SBAT" ]] || need_copy=1
+    if (( PE_SIGSIZE > 0 )); then
+        # objcopy would leave the stub's old signature pointing at bytes that
+        # no longer match; sign the result afterwards with `sign`.
+        require_tool sbattach "install sbsigntool (Debian/Ubuntu) or sbsigntools (Fedora): the stub is signed and its signature must be removed first"
+    fi
+    if (( need_copy )) && [[ $LAMBOOT_DRY_RUN -eq 0 ]]; then
+        make_temp_file UKI_STUB_COPY stub || die "can't create a temporary stub copy"
+        cp -- "$stub" "$UKI_STUB_COPY" || die "can't copy the stub"
+        if (( PE_SIGSIZE > 0 )); then
+            sbattach --remove "$UKI_STUB_COPY" >/dev/null 2>&1 || die "sbattach --remove failed on the stub"
+            info "the stub carried a signature; it was removed from a copy (sign the built UKI afterward with 'lamboot-uki-build sign')"
+            _pe_load "$UKI_STUB_COPY" || die "the stub copy no longer reads as a PE: $PE_ERR"
+        fi
+    elif (( PE_SIGSIZE > 0 )); then
+        info "the stub carries a signature; a real build removes it from a copy first"
+    fi
+    [[ -z "$OPT_SBAT" ]] || _apply_sbat_to_stub
+
+    _collect_sections "$osrel" objcopy
+    _uki_plan_layout
+}
+
+_stub_missing_message() {
+    local arch_stub=linuxx64.efi.stub
+    [[ "$(_target_arch)" == aarch64 ]] && arch_stub=linuxaa64.efi.stub
+    printf "systemd-stub not found: no %s under /usr/lib/systemd/boot/efi (install systemd-boot-efi, or name one with --stub)%s" "$arch_stub" \
+        "$([[ "$arch_stub" == linuxaa64.efi.stub ]] && printf '. aarch64 builds are not lab-verified')"
+}
+
+# _apply_sbat_to_stub: add the --sbat lines to the stub copy's own .sbat
+# section (the stub already has one, and a second would collide). objcopy
+# can't make a section longer in a PE, so the bytes are written into the
+# section's file space and its VirtualSize is raised in the section header;
+# that needs the longer content to fit in the section's file space and before
+# the next section in memory. Expected content is kept in UKI_SBAT_EXPECT for
+# the check after the build.
+UKI_SBAT_EXPECT=""
+_apply_sbat_to_stub() {
+    local i found=-1 next=$PE_IMAGE_SIZE old new_file size pe_off optsz hdr
+    for (( i = 0; i < PE_NSEC; i++ )); do
+        [[ "${PE_NAME[i]}" == .sbat ]] && found=$i
+    done
+    (( found >= 0 )) || die_unsafe "the stub has no .sbat section to extend"
+    for (( i = 0; i < PE_NSEC; i++ )); do
+        (( PE_RVA[i] > PE_RVA[found] && PE_RVA[i] < next )) && next=${PE_RVA[i]}
+    done
+    old=$(dd if="$UKI_STUB_COPY" iflag=skip_bytes,count_bytes skip="${PE_RAWPTR[found]}" count="${PE_VSIZE[found]}" status=none 2>/dev/null | tr -d '\0')
+    make_temp_file new_file sbat || die "can't create a temporary file"
+    {
+        [[ -z "$old" ]] || printf '%s\n' "${old%$'\n'}"
+        printf '%s\n' "$OPT_SBAT"
+    } > "$new_file"
+    size=$(stat -c %s -- "$new_file")
+    if (( size > PE_RAWSIZE[found] || PE_RVA[found] + size > next )); then
+        die_unsafe "the stub's .sbat section can't grow to $size bytes: $(( PE_RAWSIZE[found] < next - PE_RVA[found] ? PE_RAWSIZE[found] : next - PE_RVA[found] )) fit in the stub's own layout"
+    fi
+    UKI_SBAT_EXPECT="$new_file"
+    [[ $LAMBOOT_DRY_RUN -eq 0 ]] || return 0
+    pe_off=$(od -An -tu4 --endian=little -j60 -N4 -- "$UKI_STUB_COPY" | tr -d ' ')
+    optsz=$(od -An -tu2 --endian=little -j$((pe_off + 20)) -N2 -- "$UKI_STUB_COPY" | tr -d ' ')
+    hdr=$(( pe_off + 24 + optsz + 40 * found ))
+    # SAFETY: UKI_STUB_COPY is this run's private copy of the stub; the offsets
+    # come from its own headers, and the content stays inside the section's file space.
+    dd if=/dev/zero of="$UKI_STUB_COPY" bs=1 seek="${PE_RAWPTR[found]}" count="${PE_RAWSIZE[found]}" conv=notrunc status=none
+    dd if="$new_file" of="$UKI_STUB_COPY" bs=1 seek="${PE_RAWPTR[found]}" conv=notrunc status=none
+    # shellcheck disable=SC2059  # the format is the \xHH escapes of a 32-bit little-endian size
+    printf "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $((size & 255)) $((size >> 8 & 255)) $((size >> 16 & 255)) $((size >> 24 & 255)))" \
+        | dd of="$UKI_STUB_COPY" bs=1 seek=$((hdr + 8)) conv=notrunc status=none
+    _pe_load "$UKI_STUB_COPY" || die "the stub copy no longer reads as a PE after the .sbat update: $PE_ERR"
+}
+
+# _uki_sbat_check FILE: with --sbat, the output's .sbat starts with the
+# content that was asked for.
+_uki_sbat_check() {
+    local file="$1" i
+    [[ -n "$UKI_SBAT_EXPECT" ]] || return 0
+    _pe_load "$file" || { warn "self-check: $PE_ERR"; return 1; }
+    for (( i = 0; i < PE_NSEC; i++ )); do
+        [[ "${PE_NAME[i]}" == .sbat ]] || continue
+        if cmp -s -n "$(stat -c %s -- "$UKI_SBAT_EXPECT")" -i "0:${PE_RAWPTR[i]}" -- "$UKI_SBAT_EXPECT" "$file"; then return 0; fi
+        warn "self-check: section .sbat doesn't hold the SBAT lines that were asked for"
+        return 1
+    done
+    warn "self-check: section .sbat is missing from the output"
+    return 1
+}
+
 build_with_objcopy() {
-    local osrel="$1"
-
-    local stub
-    stub=$(detect_stub) || die "systemd-stub not found; specify with --stub"
-
-    # Concat initrds if more than one
-    local initrd_file=""
-    if [[ ${#OPT_INITRDS[@]} -gt 0 ]]; then
-        initrd_file=$(mktemp -t lamboot-uki-initrd.XXXXXX)
-        for i in "${OPT_INITRDS[@]}"; do
-            cat "$i" >> "$initrd_file" || die "failed to concat initrd: $i"
-        done
-    fi
-
-    # cmdline to a file
-    local cmdline_file
-    cmdline_file=$(mktemp -t lamboot-uki-cmdline.XXXXXX)
-    printf '%s\x00' "${OPT_CMDLINE:-}" > "$cmdline_file"
-
-    # Build the section arguments for objcopy
-    local obj_args=("--add-section" ".osrel=$osrel" \
-                    "--change-section-vma" ".osrel=0x20000" \
-                    "--add-section" ".cmdline=$cmdline_file" \
-                    "--change-section-vma" ".cmdline=0x30000" \
-                    "--add-section" ".linux=$OPT_KERNEL" \
-                    "--change-section-vma" ".linux=0x2000000")
-
-    if [[ -n "$initrd_file" ]]; then
-        obj_args+=("--add-section" ".initrd=$initrd_file" \
-                   "--change-section-vma" ".initrd=0x3000000")
-    fi
-
-    if [[ -n "$OPT_SPLASH" ]] && [[ -f "$OPT_SPLASH" ]]; then
-        obj_args+=("--add-section" ".splash=$OPT_SPLASH" \
-                   "--change-section-vma" ".splash=0x40000")
-    fi
-
-    if [[ -n "$OPT_DTB" ]] && [[ -f "$OPT_DTB" ]]; then
-        obj_args+=("--add-section" ".dtb=$OPT_DTB" \
-                   "--change-section-vma" ".dtb=0x40000")
-    fi
-
-    lamboot_run objcopy "${obj_args[@]}" "$stub" "$OPT_OUTPUT" || {
-        rm -f "$cmdline_file" "$initrd_file" 2>/dev/null
-        die "objcopy failed"
-    }
-
-    rm -f "$cmdline_file" "$initrd_file" 2>/dev/null
+    local out="$1" i obj_args=()
+    for (( i = 0; i < ${#UKI_SEC_NAME[@]}; i++ )); do
+        obj_args+=("--add-section" "${UKI_SEC_NAME[i]}=${UKI_SEC_FILE[i]}"
+                   "--set-section-flags" "${UKI_SEC_NAME[i]}=data,readonly"
+                   "--change-section-vma" "${UKI_SEC_NAME[i]}=$(printf '0x%x' $(( PE_BASE + UKI_SEC_RVA[i] )))")
+    done
+    lamboot_run objcopy "${obj_args[@]}" "$UKI_STUB_COPY" "$out" || die "objcopy failed"
 }
 
 # ── Subcommand: inspect ──────────────────────────────────────────────────
 
-# Read a u16 LE from a binary file at offset
-_read_u16le() {
-    local file="$1" offset="$2"
-    od -An -tu2 -N2 -j"$offset" --endian=little "$file" 2>/dev/null | tr -d ' '
+# _offline_uki_path PATH: inside --offline, PATH names a file on the disk's
+# ESP. Prints the host path; refuses anything that leaves the mount.
+_offline_uki_path() {
+    local rel="$1" esp real
+    esp="$LAMBOOT_OFFLINE_ESP"
+    [[ -n "$esp" ]] || die "no ESP was found on $LAMBOOT_OFFLINE_DISK"
+    [[ "$rel" != *..* ]] || die_unsafe "$(terminal_safe "$rel"): '..' isn't allowed in a path inside the image"
+    real=$(realpath -e -- "$esp/${rel#/}" 2>/dev/null) || die "$(terminal_safe "$rel"): not found on the ESP of $LAMBOOT_OFFLINE_DISK"
+    [[ "$real" == "$(realpath -e -- "$esp")"/* ]] || die_unsafe "$(terminal_safe "$rel") resolves outside the image's ESP"
+    printf '%s' "$real"
 }
 
-# Read a u32 LE from a binary file at offset
-_read_u32le() {
-    local file="$1" offset="$2"
-    od -An -tu4 -N4 -j"$offset" --endian=little "$file" 2>/dev/null | tr -d ' '
-}
-
-# Read a raw bytes range from a file
-_read_bytes() {
-    local file="$1" offset="$2" length="$3"
-    dd if="$file" bs=1 count="$length" skip="$offset" 2>/dev/null
+# _offline_prepare_input: with --offline, mount the disk and turn OPT_INPUT
+# into the real path of the file inside its ESP.
+_offline_prepare_input() {
+    [[ -n "$LAMBOOT_OFFLINE_DISK" ]] || return 0
+    local mode="${1:-ro}"
+    offline_target_check "$LAMBOOT_OFFLINE_DISK"
+    # Under --dry-run only the inspect mode attaches, and only read-only: a
+    # plan that names the real file needs to look inside the image.
+    (( LAMBOOT_DRY_RUN )) && mode=inspect
+    offline_setup "$LAMBOOT_OFFLINE_DISK" "$mode"
+    OPT_INPUT=$(_offline_uki_path "$OPT_INPUT") || exit $?
 }
 
 parse_uki_sections() {
-    local file="$1"
-
+    local file="$1" i name offset found_sections=0 line arch_name="unknown"
     [[ -f "$file" ]] || die "file not found: $file"
+    _pe_load "$file" || die "$PE_ERR"
 
-    local filesize
-    filesize=$(stat -L -c %s "$file" 2>/dev/null || printf '0')
-    [[ "$filesize" -lt 64 ]] && die "file too small to be a UKI: $file"
-
-    # Check DOS magic "MZ"
-    local magic
-    magic=$(_read_bytes "$file" 0 2 | od -An -tx1 | tr -d ' \n')
-    if [[ "$magic" != "4d5a" ]]; then
-        die "not a PE binary (no MZ magic): $file"
-    fi
-
-    # Read e_lfanew (PE offset) at 0x3C
-    local pe_offset
-    pe_offset=$(_read_u32le "$file" 60)
-    [[ -z "$pe_offset" ]] && die "failed to read PE offset"
-    [[ "$pe_offset" -ge "$filesize" ]] && die "PE offset out of range"
-
-    # Check PE signature at pe_offset
-    local pe_magic
-    pe_magic=$(_read_bytes "$file" "$pe_offset" 4 | od -An -tx1 | tr -d ' \n')
-    if [[ "$pe_magic" != "50450000" ]]; then
-        die "not a PE binary (no PE signature)"
-    fi
-
-    # Read COFF header
-    local coff_off=$((pe_offset + 4))
-    local machine
-    machine=$(_read_u16le "$file" "$coff_off")
-    local num_sections
-    num_sections=$(_read_u16le "$file" $((coff_off + 2)))
-    local opt_hdr_size
-    opt_hdr_size=$(_read_u16le "$file" $((coff_off + 16)))
-
-    local arch_name="unknown"
-    case "$machine" in
-        34404) arch_name="x86_64" ;;  # 0x8664
+    case "$PE_MACHINE" in
+        34404) arch_name="x86_64" ;;   # 0x8664
         43620) arch_name="aarch64" ;;  # 0xAA64
     esac
 
     emit_finding "ukibuild.inspect.header" "uki" "info" "pass" \
-        "PE header: ${arch_name}, ${num_sections} sections" "" \
-        "{\"machine\":${machine},\"architecture\":\"$arch_name\",\"sections\":${num_sections}}" '{}'
+        "PE header: ${arch_name}, ${PE_NSEC} sections" "" \
+        "{\"machine\":${PE_MACHINE},\"architecture\":\"$arch_name\",\"sections\":${PE_NSEC},\"image_base\":${PE_BASE},\"section_alignment\":${PE_SALIGN},\"size_of_image\":${PE_IMAGE_SIZE}}" '{}'
 
-    # Section table starts at coff_off + 20 + opt_hdr_size
-    local sec_table=$((coff_off + 20 + opt_hdr_size))
-    local sec_size=40
-
-    local i
-    local found_sections=0
-    for ((i = 0; i < num_sections; i++)); do
-        local sec_off=$((sec_table + i * sec_size))
-
-        # Section name is 8 bytes, null-padded ASCII
-        local name_raw
-        # The padding is stripped before the substitution: bash drops NUL
-        # bytes from one anyway, and since 4.4 it warns on stderr each time,
-        # which put a warning per section in front of the JSON output.
-        name_raw=$(_read_bytes "$file" "$sec_off" 8 | tr -d '\0')
-        local name
-        name=$(printf '%s' "$name_raw" | head -c 20)
-
-        # SizeOfRawData at +16, PointerToRawData at +20
-        local raw_size
-        raw_size=$(_read_u32le "$file" $((sec_off + 16)))
-        local raw_offset
-        raw_offset=$(_read_u32le "$file" $((sec_off + 20)))
-
-        # Only surface UKI-relevant sections
+    for (( i = 0; i < PE_NSEC; i++ )); do
+        name="${PE_NAME[i]}"; offset="${PE_RAWPTR[i]}"
         case "$name" in
-            .osrel|.cmdline|.uname|.linux|.initrd|.splash|.dtb|.profile|.sbat|.hwids|.pcrsig)
+            .osrel|.cmdline|.uname|.linux|.initrd|.splash|.dtb|.profile|.sbat|.hwids|.pcrsig|.pcrpkey|.ucode)
                 found_sections=$((found_sections + 1))
-                _emit_section_finding "$file" "$name" "$raw_offset" "$raw_size"
+                _emit_section_finding "$file" "$name" "$offset" "${PE_VSIZE[i]}"
                 ;;
         esac
     done
+
+    local problems=""
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && problems+="${problems:+; }$line"
+    done < <(_pe_layout_problems "${UKI_ADDED_SECTIONS[@]}")
+    if [[ -n "$problems" ]]; then
+        emit_finding "ukibuild.inspect.layout_invalid" "uki" "warning" "warn" \
+            "The section layout is not sound" "$problems" \
+            "{\"file\":\"$(json_escape "$file")\"}" \
+            "$(remediation_json "ukibuild.inspect.layout_invalid" \
+                "Rebuild the UKI; the objcopy backend of this tool places sections from the stub's own layout and checks them" \
+                "lamboot-uki-build build <output> --kernel <vmlinuz> --initrd <initrd>")"
+    fi
 
     if [[ $found_sections -eq 0 ]]; then
         emit_finding "ukibuild.inspect.no_uki_sections" "uki" "warning" "warn" \
             "No UKI-specific sections found" \
             "File is a valid PE binary but contains no .osrel, .cmdline, or other UKI sections." \
             "{\"file\":\"$(json_escape "$file")\"}" \
-            "$(_remediation_json "ukibuild.inspect.no_uki_sections" \
+            "$(remediation_json "ukibuild.inspect.no_uki_sections" \
                 "Rebuild as a UKI" \
                 "lamboot-uki-build build <output> --kernel <vmlinuz> --initrd <initrd>")"
     fi
@@ -420,15 +1233,15 @@ _emit_section_finding() {
         .osrel|.cmdline|.uname)
             if [[ "$size" -lt 8192 ]] && [[ "$size" -gt 0 ]]; then
                 local content
-                content=$(_read_bytes "$file" "$offset" "$size" | tr -d '\0')
+                content=$(dd if="$file" iflag=skip_bytes,count_bytes skip="$offset" count="$size" status=none 2>/dev/null | tr -d '\0')
                 local esc
                 esc=$(json_escape "$(printf '%s' "$content" | head -c 512)")
                 ctx="{\"name\":\"$(json_escape "$name")\",\"offset\":${offset},\"size\":${size},\"content_preview\":\"$esc\"}"
 
                 if [[ "$name" == ".cmdline" ]]; then
-                    title="Kernel cmdline: $(printf '%s' "$content" | head -c 80)$([[ ${#content} -gt 80 ]] && printf '...' || true)"
+                    title="Kernel cmdline: $(terminal_safe "$(printf '%s' "$content" | head -c 80)")$([[ ${#content} -gt 80 ]] && printf '...' || true)"
                 elif [[ "$name" == ".uname" ]]; then
-                    title="Kernel version: $(printf '%s' "$content" | head -c 80)"
+                    title="Kernel version: $(terminal_safe "$(printf '%s' "$content" | head -c 80)")"
                 fi
             fi
             ;;
@@ -439,58 +1252,85 @@ _emit_section_finding() {
 }
 
 do_inspect() {
-    [[ -n "$OPT_INPUT" ]] || die "inspect requires input UKI path as first positional argument"
+    [[ -n "$OPT_INPUT" ]] || die_usage "inspect requires input UKI path as first positional argument"
+    _offline_prepare_input
     parse_uki_sections "$OPT_INPUT"
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+    lamboot_finish_report "$EXIT_OK"
 }
 
 # ── Subcommand: sign ─────────────────────────────────────────────────────
 
 do_sign() {
-    [[ -n "$OPT_INPUT" ]] || die "sign requires input UKI path as first positional argument"
-    [[ -f "$OPT_INPUT" ]] || die "input not found: $OPT_INPUT"
-    [[ -n "$OPT_KEY" ]] || die "sign requires --key PATH"
-    [[ -n "$OPT_CERT" ]] || die "sign requires --cert PATH"
-    [[ -f "$OPT_KEY" ]] || die "key file not found: $OPT_KEY"
+    [[ -n "$OPT_INPUT" ]] || die_usage "sign requires input UKI path as first positional argument"
+    _load_config
+    [[ -n "$OPT_KEY" || -n "$OPT_ENGINE" ]] || die_usage "sign requires --key PATH (or --engine NAME with --key-uri URI)"
+    [[ -n "$OPT_CERT" ]] || die_usage "sign requires --cert PATH"
+    [[ -n "$OPT_ENGINE" || -f "$OPT_KEY" ]] || die "key file not found: $OPT_KEY"
+    [[ -n "$OPT_ENGINE" || -z "$OPT_KEY_URI" ]] || die_usage "--key-uri needs --engine NAME"
     [[ -f "$OPT_CERT" ]] || die "cert file not found: $OPT_CERT"
 
     require_tool sbsign "install sbsigntool (Debian/Ubuntu) or sbsigntools (Fedora)"
+
+    # Signing in place writes the image's ESP, so it is attached writable (the
+    # loop device of a read-only attach can't be remounted); with --output the
+    # image is only read.
+    local in_place_offline=0
+    if [[ -n "$LAMBOOT_OFFLINE_DISK" ]]; then
+        if [[ -z "$OPT_OUTPUT" ]]; then
+            in_place_offline=1
+            _offline_prepare_input rw-esp
+        else
+            _offline_prepare_input ro
+        fi
+    fi
+    [[ -f "$OPT_INPUT" ]] || die "input not found: $OPT_INPUT"
 
     local output="${OPT_OUTPUT:-$OPT_INPUT}"
 
     if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
         info "DRY-RUN: would sign $OPT_INPUT → $output"
         record_action "uki.sign.dry_run" "$output" "ok" "false" '{}' "null"
-        emit_json "$EXIT_OK"
-        exit "$EXIT_OK"
+        lamboot_finish_report "$EXIT_OK"
     fi
 
-    lamboot_run sbsign --key "$OPT_KEY" --cert "$OPT_CERT" --output "$output" "$OPT_INPUT" \
-        || die "sbsign failed"
+    acquire_run_lock "lamboot-uki-build sign"
+    if [[ -e "$output" || -L "$output" ]]; then
+        backup_before_mutation uki-build "$(realpath -m -- "$output")"
+    fi
+
+    local outdir base
+    outdir=$(dirname -- "$output"); base=$(basename -- "$output")
+    UKI_TMP_OUT="$outdir/.$base.lamboot-tmp.$$"
+    [[ ! -e "$UKI_TMP_OUT" ]] || die "$UKI_TMP_OUT already exists"
+    lamboot_on_exit _uki_cleanup
+
+    _prepare_signing_key
+    _run_sbsign "$OPT_INPUT" "$UKI_TMP_OUT" || die "sbsign failed"
+    mv -f -- "$UKI_TMP_OUT" "$output" || die "can't move the signed file into place: $output"
+    UKI_TMP_OUT=""
 
     emit_finding "ukibuild.sign.complete" "uki" "info" "pass" \
         "UKI signed → $output" \
-        "Using key: $OPT_KEY, cert: $OPT_CERT." \
-        "{\"output\":\"$(json_escape "$output")\",\"cert\":\"$(json_escape "$OPT_CERT")\"}" \
+        "Using key: ${OPT_KEY:-$OPT_KEY_URI}, cert: $OPT_CERT." \
+        "{\"output\":\"$(json_escape "$output")\",\"cert\":\"$(json_escape "$OPT_CERT")\",\"offline_in_place\":$([[ $in_place_offline -eq 1 ]] && printf true || printf false)}" \
         '{}'
     record_action "uki.sign.signed" "$output" "ok" "false" \
-        "{\"cert\":\"$(json_escape "$OPT_CERT")\"}" "null"
+        "{\"cert\":\"$(json_escape "$OPT_CERT")\"}" "$LAMBOOT_BACKUP_REF"
 
     success "Signed → $output"
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+    lamboot_finish_report "$EXIT_OK"
 }
 
 # ── Subcommand: verify ───────────────────────────────────────────────────
 
 do_verify() {
-    [[ -n "$OPT_INPUT" ]] || die "verify requires input UKI path as first positional argument"
-    [[ -f "$OPT_INPUT" ]] || die "input not found: $OPT_INPUT"
-    [[ -n "$OPT_CERT" ]] || die "verify requires --cert PATH"
+    [[ -n "$OPT_INPUT" ]] || die_usage "verify requires input UKI path as first positional argument"
+    [[ -n "$OPT_CERT" ]] || die_usage "verify requires --cert PATH"
     [[ -f "$OPT_CERT" ]] || die "cert file not found: $OPT_CERT"
 
     require_tool sbverify "install sbsigntool (Debian/Ubuntu) or sbsigntools (Fedora)"
+    _offline_prepare_input
+    [[ -f "$OPT_INPUT" ]] || die "input not found: $OPT_INPUT"
 
     if sbverify --cert "$OPT_CERT" "$OPT_INPUT" >/dev/null 2>&1; then
         emit_finding "ukibuild.verify.pass" "uki" "info" "pass" \
@@ -498,68 +1338,1153 @@ do_verify() {
             "{\"file\":\"$(json_escape "$OPT_INPUT")\",\"cert\":\"$(json_escape "$OPT_CERT")\"}" \
             '{}'
         success "Signature valid"
-        emit_json "$EXIT_OK"
-        exit "$EXIT_OK"
+        lamboot_finish_report "$EXIT_OK"
     fi
 
     emit_finding "ukibuild.verify.fail" "uki" "error" "fail" \
         "Signature verification FAILED" \
         "The UKI is not signed by this cert, or signature is corrupt." \
         "{\"file\":\"$(json_escape "$OPT_INPUT")\",\"cert\":\"$(json_escape "$OPT_CERT")\"}" \
-        "$(_remediation_json "ukibuild.verify.fail" \
+        "$(remediation_json "ukibuild.verify.fail" \
             "Re-sign with the correct key" \
             "sudo lamboot-uki-build sign <file> --key <key> --cert $OPT_CERT")"
-    emit_json "$EXIT_ERROR"
-    exit "$EXIT_ERROR"
+    lamboot_finish_report "$EXIT_PARTIAL"
+}
+
+# ── PCR 11 prediction ────────────────────────────────────────────────────
+#
+# The stub measures, into PCR 11, each of these sections that the image has,
+# in this order (not the order they sit in the file): first the section's name
+# with its terminating NUL, then its contents. Each measurement extends the
+# register: new = SHA-256(old || SHA-256(measured bytes)), starting from 32
+# zero bytes. Before the kernel runs, systemd then extends the register once
+# per boot phase with the SHA-256 of the phase word.
+# Which sections those are depends on the stub, not on this host: releases added
+# names (252: the first that measures into PCR 11; 254: .uname .sbat; 256:
+# .ucode; 257: .profile .dtbauto .hwids; 258: .efifw) and distributions backport
+# them (RHEL 9 from 252-20.el9 has .uname and .sbat). The stub holds its list as
+# strings in its own data, so the list is read there and the version in .sdmagic
+# only confirms it. The order below is the stub's: new names were inserted,
+# never moved.
+UKI_MEASURED_SECTIONS=(.linux .osrel .cmdline .initrd .ucode .splash .dtb .uname .sbat .pcrpkey .profile .dtbauto .hwids .efifw)
+# The newest systemd release whose stub was checked against this.
+UKI_STUB_NEWEST=263
+# The phases systemd extends PCR 11 with depend on the initrd. In a systemd
+# initrd systemd-pcrphase-initrd.service (ConditionPathExists=/etc/initrd-release)
+# measures enter-initrd and leave-initrd, then the real system measures sysinit
+# and ready. An initrd without systemd (Debian's initramfs-tools) measures
+# nothing of its own, so the chain is stub-end, sysinit, ready. Each entry is
+# CHAIN:PATH, the path being what systemd-measure takes as --phase.
+UKI_PHASE_PATHS=(systemd:enter-initrd systemd:enter-initrd:leave-initrd systemd:enter-initrd:leave-initrd:sysinit
+                 systemd:enter-initrd:leave-initrd:sysinit:ready plain:sysinit plain:sysinit:ready)
+# Set by a test to point at (or away from) systemd-measure; empty finds it.
+UKI_MEASURE_TOOL=""
+
+_hex_to_bin() {
+    local h="$1" i out=""
+    for (( i = 0; i < ${#h}; i += 2 )); do out+="\\x${h:i:2}"; done
+    # shellcheck disable=SC2059  # the format is the \xHH escapes built above
+    printf "$out"
+}
+
+# _pcr_extend OLD_HEX DIGEST_HEX: the next register value.
+_pcr_extend() {
+    { _hex_to_bin "$1"; _hex_to_bin "$2"; } | sha256sum | cut -d' ' -f1
+}
+
+_sha256_of_string0() { printf '%s\0' "$1" | sha256sum | cut -d' ' -f1; }
+
+# _section_bytes FILE INDEX: the section as the stub sees it in memory: its
+# virtual size, zero-filled past what the file holds.
+_section_bytes() {
+    local file="$1" i="$2" size=${PE_VSIZE[$2]} fill=0
+    (( PE_RAWSIZE[i] >= size )) || { fill=$(( size - PE_RAWSIZE[i] )); size=${PE_RAWSIZE[i]}; }
+    dd if="$file" bs=1M iflag=skip_bytes,count_bytes skip="${PE_RAWPTR[i]}" count="$size" status=none 2>/dev/null || return 1
+    (( fill == 0 )) || head -c "$fill" /dev/zero
+}
+
+_section_digest() { _section_bytes "$1" "$2" | sha256sum | cut -d' ' -f1; }
+
+# _stub_name_list: reads a data section on stdin and prints the longest run of
+# section names that starts ".linux .osrel .cmdline", the stub's table of what
+# it looks for. The 257 stub's linker also puts .dtbauto and .hwids elsewhere.
+_stub_name_list() {
+    LC_ALL=C tr '\000' '\n' | LC_ALL=C awk '
+        BEGIN { n = split(".linux .osrel .cmdline .initrd .ucode .splash .dtb .uname .sbat .pcrsig .pcrpkey .profile .dtbauto .hwids .efifw", a, " "); for (i = 1; i <= n; i++) known[a[i]] = 1 }
+        function keep() { if (index(run " ", ".linux .osrel .cmdline ") == 1 && length(run) > length(best)) best = run; run = "" }
+        $0 == "" { next }
+        $0 == ".dtbauto" || $0 == ".hwids" { extra[$0] = 1 }
+        $0 == ".linux" { keep(); run = $0; next }
+        run != "" && ($0 in known) { run = run " " $0; next }
+        { keep() }
+        END {
+            keep()
+            if (best ~ / \.profile( |$)/) for (e in extra) if (index(best " ", " " e " ") == 0) best = best " " e
+            print best
+        }'
+}
+
+# _stub_names_for MAJOR VERSION: the names a stub of that release looks for.
+_stub_names_for() {
+    local major="$1" out=".linux .osrel .cmdline .initrd .splash .dtb .pcrsig .pcrpkey"
+    if (( major >= 254 )) || { [[ "$2" =~ -([0-9]+)[^-]*\.el9 ]] && (( major == 252 && 10#${BASH_REMATCH[1]} >= 20 )); }; then
+        out+=" .uname .sbat"
+    fi
+    (( major < 256 )) || out+=" .ucode"
+    (( major < 257 )) || out+=" .profile .dtbauto .hwids"
+    (( major < 258 )) || out+=" .efifw"
+    printf '%s' "$out"
+}
+
+_sorted_words() { tr ' ' '\n' <<< "$1" | LC_ALL=C sort | tr '\n' ' '; }
+
+# _stub_identify FILE DIR: what the stub inside FILE measures. Sets STUB_VERSION,
+# STUB_NAMES, and MEASURE_SEL ("name:index" in measurement order). Exit 1 with
+# STUB_WHY set when the value can't be predicted.
+_stub_identify() {
+    local file="$1" dir="$2" i name magic="" list best="" major j
+    STUB_VERSION="" STUB_NAMES="" STUB_WHY="" MEASURE_SEL=()
+    _pe_load "$file" || { STUB_WHY=$PE_ERR; return 1; }
+    for (( i = 0; i < PE_NSEC; i++ )); do
+        case "${PE_NAME[i]}" in
+            .sdmagic) magic=$(_section_bytes "$file" "$i" | head -c 256 | tr -d '\000') ;;
+            .data|.rodata|.rdata)
+                list=$(_section_bytes "$file" "$i" | _stub_name_list)
+                (( ${#list} <= ${#best} )) || best=$list ;;
+        esac
+    done
+    if [[ "$magic" =~ ^'#### LoaderInfo: systemd-stub '([^\ ]+)' ####' ]]; then
+        STUB_VERSION=${BASH_REMATCH[1]}
+    fi
+    [[ "$STUB_VERSION" =~ ^([0-9]+) ]] || { STUB_WHY="the stub in the image carries no systemd version: it isn't systemd's stub, or an old one such as 249, which measures nothing of the image into PCR 11"; return 1; }
+    major=$(( 10#${BASH_REMATCH[1]} ))
+    (( major >= 252 )) || { STUB_WHY="the stub is systemd-stub $STUB_VERSION, and before 252 the stub measures nothing of the image into PCR 11"; return 1; }
+    (( major <= UKI_STUB_NEWEST )) || { STUB_WHY="the stub is systemd-stub $STUB_VERSION, newer than $UKI_STUB_NEWEST, the newest release this tool knows"; return 1; }
+    [[ -n "$best" ]] || { STUB_WHY="the list of measured sections can't be read from the stub (systemd-stub $STUB_VERSION)"; return 1; }
+    STUB_NAMES=$best
+    if [[ "$(_sorted_words "$best")" != "$(_sorted_words "$(_stub_names_for "$major" "$STUB_VERSION")")" ]]; then
+        STUB_WHY="the stub says it is systemd-stub $STUB_VERSION, but its list of sections ($best) isn't the one known for that release"
+        return 1
+    fi
+
+    # A multi-profile image: profile 0, the default, is the sections before the
+    # first .profile, overridden by those from it up to the second.
+    local p0=-1 p1=$PE_NSEC twice=""
+    local -A seen=()
+    for (( j = 0; j < PE_NSEC; j++ )); do
+        name=${PE_NAME[j]}
+        [[ " $STUB_NAMES " == *" $name "* && "$name" != .pcrsig ]] || continue
+        if [[ "$name" == .profile ]]; then
+            if (( p0 < 0 )); then p0=$j; elif (( p1 == PE_NSEC )); then p1=$j; fi
+        fi
+        [[ -z "${seen[$name]:-}" ]] || twice=$name
+        seen[$name]=1
+    done
+    for name in .dtbauto .efifw; do
+        [[ -z "${seen[$name]:-}" ]] || { STUB_WHY="the image has $name sections, and the stub picks among them by the hardware it boots on"; return 1; }
+    done
+    if [[ " $STUB_NAMES " != *" .profile "* ]]; then
+        for (( j = 0; j < PE_NSEC; j++ )); do
+            [[ "${PE_NAME[j]}" != .profile ]] || { STUB_WHY="the image has profiles, which systemd-stub $STUB_VERSION doesn't know"; return 1; }
+        done
+        [[ -z "$twice" ]] || { STUB_WHY="the image has more than one $twice section"; return 1; }
+    fi
+    local found
+    for name in "${UKI_MEASURED_SECTIONS[@]}"; do
+        [[ " $STUB_NAMES " == *" $name "* ]] || continue
+        found=-1
+        if (( p0 >= 0 )); then
+            for (( j = p0; j < p1; j++ )); do [[ "${PE_NAME[j]}" != "$name" ]] || { found=$j; break; }; done
+        fi
+        if (( found < 0 )); then
+            for (( j = 0; j < (p0 >= 0 ? p0 : PE_NSEC); j++ )); do [[ "${PE_NAME[j]}" != "$name" ]] || { found=$j; break; }; done
+        fi
+        (( found >= 0 && PE_VSIZE[found] > 0 )) || continue
+        MEASURE_SEL+=("$name:$found")
+    done
+    MEASURE_PROFILES=$(( p0 >= 0 ))
+    return 0
+}
+
+# _predict_pcr11 FILE: prints "stub-end HEX", then "CHAIN PATH HEX" for every
+# phase of both chains (see UKI_PHASE_PATHS). Needs _stub_identify's MEASURE_SEL.
+_predict_pcr11() {
+    local file="$1" pcr stub_end sel name entry chain path word cur
+    pcr=$(printf '0%.0s' {1..64})
+    for sel in "${MEASURE_SEL[@]}"; do
+        name=${sel%:*}
+        pcr=$(_pcr_extend "$pcr" "$(_sha256_of_string0 "$name")")
+        pcr=$(_pcr_extend "$pcr" "$(_section_digest "$file" "${sel##*:}")")
+    done
+    stub_end=$pcr
+    printf 'stub-end %s\n' "$stub_end"
+    # Each chain starts again from the value after the stub.
+    for chain in systemd plain; do
+        cur=$stub_end
+        for entry in "${UKI_PHASE_PATHS[@]}"; do
+            [[ "${entry%%:*}" == "$chain" ]] || continue
+            path=${entry#*:}
+            word=${path##*:}
+            cur=$(_pcr_extend "$cur" "$(printf '%s' "$word" | sha256sum | cut -d' ' -f1)")
+            printf '%s %s %s\n' "$chain" "$path" "$cur"
+        done
+    done
+    return 0
+}
+
+# _cpio_kind: reads a stream on stdin and prints systemd (a cpio that holds
+# /etc/initrd-release and usr/lib/systemd/systemd), plain (one that holds an init
+# but not both of those) or other (no cpio, or one without an init, such as a
+# microcode archive). Only file names count: a newc header is the magic and 13
+# fields of 8 hex digits, then the name up to a NUL. A search of the whole stream
+# would also find "/etc/initrd-release" inside libsystemd-shared, which
+# initramfs-tools copies in with udevd.
+_cpio_kind() {
+    head -c 268435456 | tr '\000' '\n' \
+        | LC_ALL=C grep -a -o -E '07070[12][0-9A-Fa-f]{104}.*$' | cut -b 111- \
+        | LC_ALL=C awk '
+            { sub(/^\.?\//, "") }
+            $0 == "init" { init = 1 }
+            $0 == "etc/initrd-release" { rel = 1 }
+            $0 == "usr/lib/systemd/systemd" { sd = 1 }
+            END { print (rel && sd) ? "systemd" : (init ? "plain" : "other") }'
+}
+
+# _initrd_kind FILE DIR: what the image's initrd says about the boot. Prints
+# none (the image has no .initrd), systemd (systemd runs in it and measures the
+# initrd phases), plain (it has an init, but not systemd: initramfs-tools, dracut
+# without systemd) or unknown (the archive with the init can't be read here, for
+# instance because this host lacks the decompressor). An initrd is a row of
+# archives: uncompressed ones (microcode, and modules on Debian and Ubuntu), each
+# ended by TRAILER!!! and NUL padding, then usually a compressed one. So the file
+# is read as it is, and then from its start and from behind each trailer.
+_initrd_kind() {
+    local file="$1" dir="$2" j found=-1 raw off skip magic dec kind best=unknown
+    raw="$dir/initrd.bin"
+    _pe_load "$file" || { printf unknown; return 0; }
+    for (( j = 0; j < PE_NSEC; j++ )); do
+        [[ "${PE_NAME[j]}" == .initrd ]] && { found=$j; break; }
+    done
+    (( found >= 0 )) || { printf none; return 0; }
+    dd if="$file" bs=1M iflag=skip_bytes,count_bytes skip="${PE_RAWPTR[found]}" count="${PE_VSIZE[found]}" of="$raw" status=none 2>/dev/null || { printf unknown; return 0; }
+    kind=$(_cpio_kind < "$raw") || true
+    case "$kind" in
+        systemd) printf systemd; return 0 ;;
+        plain)   best=plain ;;
+    esac
+    while read -r off; do
+        [[ "$off" =~ ^[0-9]+$ ]] || continue
+        # The first byte behind the padding, and the 6 bytes from there.
+        read -r skip magic < <(tail -c "+$((off + 1))" "$raw" 2>/dev/null | head -c 65536 | od -An -v -tx1 -w1 \
+            | awk '!f && $1 != "00" { f = 1; s = NR - 1 } f && n < 6 { m = m $1; n++ } END { if (f) print s, m }') || true
+        case "${magic:-}" in
+            1f8b*)            dec="gzip -dc" ;;
+            fd377a585a00|5d0000*) dec="xz -dc" ;;
+            28b52ffd*)        dec="zstd -dc" ;;
+            02214c18*|04224d18*) dec="lz4 -dc" ;;
+            425a68*)          dec="bzip2 -dc" ;;
+            894c5a4f*)        dec="lzop -dc" ;;
+            *) continue ;;
+        esac
+        command -v "${dec%% *}" >/dev/null 2>&1 || continue
+        # The verdict is what _cpio_kind prints. The pipe's exit status isn't one:
+        # a decompressor also fails over padding behind its archive.
+        # shellcheck disable=SC2086  # dec is a command and its option
+        kind=$(tail -c "+$((off + skip + 1))" "$raw" 2>/dev/null | $dec 2>/dev/null | _cpio_kind) || true
+        case "$kind" in
+            systemd) printf systemd; return 0 ;;
+            plain)   best=plain ;;
+        esac
+    done < <(echo 0; LC_ALL=C grep -obUaF 'TRAILER!!!' "$raw" 2>/dev/null | head -n 16 | awk -F: '{ print $1 + 10 }')
+    printf '%s' "$best"
+}
+
+# _measure_tool: the systemd-measure to use, if there is one.
+_measure_tool() {
+    local tool="$UKI_MEASURE_TOOL"
+    [[ -n "$tool" ]] || tool=$(command -v systemd-measure 2>/dev/null || true)
+    [[ -n "$tool" || ! -x /usr/lib/systemd/systemd-measure ]] || tool=/usr/lib/systemd/systemd-measure
+    [[ -x "$tool" ]] && printf '%s' "$tool"
+}
+
+# _measure_tool_lacks: the sections of MEASURE_SEL that this host's
+# systemd-measure has no option for, being of an older release than the stub.
+_measure_tool_lacks() {
+    local tool help sel name out=""
+    tool=$(_measure_tool) || return 0
+    help=$("$tool" --help 2>/dev/null) || true
+    for sel in "${MEASURE_SEL[@]}"; do
+        name=${sel%:*}
+        [[ "$help" == *"--${name#.}="* ]] || out+="${out:+ }$name"
+    done
+    printf '%s' "$out"
+}
+
+# _measure_with_systemd FILE DIR: the phases of both chains from systemd-measure,
+# fed the sections cut out of FILE. Prints "CHAIN PATH HEX" lines; exit 1 when the
+# tool is missing or fails.
+_measure_with_systemd() {
+    local file="$1" dir="$2" tool name sel args=() line entry
+    tool=$(_measure_tool) || return 1
+    for sel in "${MEASURE_SEL[@]}"; do
+        name=${sel%:*}
+        _section_bytes "$file" "${sel##*:}" > "$dir/$name" || return 1
+        args+=("--${name#.}=$dir/$name")
+    done
+    for entry in "${UKI_PHASE_PATHS[@]}"; do args+=("--phase=${entry#*:}"); done
+    # Piped, systemd-measure prints one "11:sha256=HEX" line per phase, in the
+    # order the --phase options were given, each phase cumulative.
+    local n=0
+    while IFS= read -r line; do
+        case "$line" in
+            11:sha256=*)
+                (( n < ${#UKI_PHASE_PATHS[@]} )) || return 1
+                entry=${UKI_PHASE_PATHS[n]}
+                printf '%s %s %s\n' "${entry%%:*}" "${entry#*:}" "${line#11:sha256=}"
+                n=$((n + 1)) ;;
+        esac
+    done < <("$tool" calculate --bank=sha256 "${args[@]}" 2>/dev/null)
+    (( n == ${#UKI_PHASE_PATHS[@]} ))
+}
+
+# _measure_report FILE WRITE: print the prediction for FILE. WRITE 1 also
+# stores it beside the image as FILE.pcr11. When systemd-measure is installed
+# its answer is the reported one and a difference from this tool's own
+# computation is a warning. A systemd-measure that lacks a section the stub
+# measures would compute for its own release, so it isn't used. Exit 1 when the
+# stub gives no way to predict: then no value is printed or stored. Both chains are shown (see UKI_PHASE_PATHS) with the
+# one this image's initrd selects named, or "unknown" with both.
+_measure_report() {
+    local file="$1" write="$2" own lacks note="" sys="" stub_end="" source=own phases="" sep="" chain path hex mdir="" kind applies verdict
+    make_temp_dir mdir measure || die "can't create a private temporary directory"
+    if ! _stub_identify "$file" "$mdir"; then
+        (( ! write )) || rm -f -- "$file.pcr11"
+        warn "PCR 11 can't be predicted for this image: $STUB_WHY"
+        emit_finding "ukibuild.measure.unpredictable" "uki" "warning" "warn" \
+            "PCR 11 can't be predicted for this image" \
+            "No value is given, because $STUB_WHY. Read PCR 11 from the TPM of the booted system instead." \
+            "{\"file\":\"$(json_escape "$file")\",\"stub_version\":\"$(json_escape "$STUB_VERSION")\",\"reason\":\"$(json_escape "$STUB_WHY")\"}" '{}'
+        return 1
+    fi
+    own=$(_predict_pcr11 "$file")
+    lacks=$(_measure_tool_lacks)
+    if [[ -n "$lacks" ]]; then
+        note="systemd-measure on this host doesn't know $lacks, which the image's stub measures, so this tool's own computation is used."
+    else
+        sys=$(_measure_with_systemd "$file" "$mdir" 2>/dev/null) || sys=""
+    fi
+    kind=$(_initrd_kind "$file" "$mdir")
+    case "$kind" in
+        systemd) applies=systemd; verdict="systemd runs in the initrd, so the first chain applies" ;;
+        plain)   applies=plain;   verdict="no systemd in the initrd, so the second chain applies" ;;
+        none)    applies=plain;   verdict="the image has no initrd, so the second chain applies" ;;
+        *)       applies=both;    verdict="unknown: both chains are shown, because the initrd can't be read here" ;;
+    esac
+    local rows
+    rows=$(printf '%s\n' "$own" | grep -v '^stub-end ')
+    if [[ -n "$sys" ]]; then
+        source=systemd-measure
+        if [[ "$rows" != "$sys" ]]; then
+            emit_finding "ukibuild.measure.disagree" "uki" "warning" "warn" \
+                "systemd-measure and this tool predict different PCR 11 values" \
+                "The value from systemd-measure is the one reported. Check the section list of the stub's systemd release." '{}' '{}'
+        fi
+        rows=$sys
+    fi
+    stub_end=$(printf '%s\n' "$own" | awk '$1 == "stub-end" { print $2 }')
+    while read -r chain path hex; do
+        [[ -n "$chain" ]] || continue
+        phases+="${sep}{\"chain\":\"$chain\",\"phase\":\"$(json_escape "$path")\",\"sha256\":\"$hex\"}"; sep=","
+    done <<< "$rows"
+    info "PCR 11 (sha256) predicted from $source, for systemd-stub $STUB_VERSION:"
+    [[ -z "$note" ]] || info "  $note"
+    (( ! MEASURE_PROFILES )) || info "  for the first profile (@0); booting another one gives other values"
+    info "  after the stub, before the kernel runs: $stub_end"
+    info "  with a systemd initrd (dracut, mkinitcpio's systemd hook):"
+    while read -r chain path hex; do [[ "$chain" == systemd ]] && info "    $path: $hex"; done <<< "$rows"
+    info "  without a systemd initrd (initramfs-tools, no initrd):"
+    while read -r chain path hex; do [[ "$chain" == plain ]] && info "    $path: $hex"; done <<< "$rows"
+    info "  this image: $verdict"
+    emit_finding "ukibuild.measure.predicted" "uki" "info" "pass" \
+        "Predicted PCR 11 (sha256): $stub_end" \
+        "The value after the stub has measured the image's sections and before systemd extends a boot phase; source: $source. The phases after it depend on the initrd: ${verdict}.${note:+ $note}" \
+        "{\"file\":\"$(json_escape "$file")\",\"bank\":\"sha256\",\"source\":\"$source\",\"stub_version\":\"$(json_escape "$STUB_VERSION")\",\"stub_end\":\"$stub_end\",\"initrd\":\"$kind\",\"applies\":\"$applies\",\"phases\":[${phases}]}" '{}'
+    if (( write )); then
+        printf 'sha256:%s\n' "$stub_end" > "$file.pcr11"
+    fi
+}
+
+do_measure() {
+    [[ -n "$OPT_INPUT" ]] || die_usage "measure requires input UKI path as first positional argument"
+    _offline_prepare_input
+    [[ -f "$OPT_INPUT" ]] || die "file not found: $OPT_INPUT"
+    _measure_report "$OPT_INPUT" 0 || lamboot_finish_report "$EXIT_PARTIAL"
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# ── Signing keys for unattended use ────────────────────────────────────────────────
+#
+# LIBRARY REQUEST: the passphrase sources below are the same text as the
+# helpers in lamboot-signing-keys (_pass_*); a library copy would serve both
+# tools. A secret reaches openssl only as -passin file: or env:, and a copy of
+# a decrypted key lives only in the library's private session directory.
+
+PASS_DIR=""
+PASS_ARG=""
+
+_pass_cleanup() {
+    [[ -n "$PASS_DIR" && -d "$PASS_DIR" ]] || return 0
+    find "$PASS_DIR" -type f -exec shred -u -- {} + 2>/dev/null || true
+    return 0
+}
+
+_pass_validate_source() {
+    local src="$1"
+    case "$src" in
+        prompt) return 0 ;;
+        file:?*) return 0 ;;
+        fd:*)  [[ "${src#fd:}" =~ ^[0-9]+$ ]] && return 0 ;;
+        env:*) [[ "${src#env:}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && return 0 ;;
+    esac
+    die_usage "--passphrase takes prompt, file:PATH, fd:N or env:VAR. A passphrase itself is never accepted on the command line, where it would show in ps, /proc and shell history"
+}
+
+_pass_file_problem() {
+    local f="$1" st
+    [[ -e "$f" ]] || { printf "doesn't exist"; return; }
+    [[ ! -L "$f" ]] || { printf 'is a symlink'; return; }
+    [[ -f "$f" ]] || { printf 'is not a regular file'; return; }
+    st=$(stat -c '%u %a' -- "$f" 2>/dev/null) || { printf "can't be read"; return; }
+    [[ "${st% *}" == "$EUID" ]] || { printf 'is not owned by you'; return; }
+    (( (8#${st#* } & 077) == 0 )) || { printf 'is readable by others (use mode 0600 or 0400)'; return; }
+}
+
+# _pass_require_terminal: the prompt is for a person at a terminal. When
+# standard input isn't one, or --yes or --auto asked for an unattended run (a
+# kernel-update hook, cron), a read from /dev/tty would block on whatever
+# terminal the process was started from, so /dev/tty is never opened and the
+# run ends with the way out instead.
+_pass_require_terminal() {
+    local why=""
+    if (( LAMBOOT_YES || LAMBOOT_AUTO )); then
+        why="--yes or --auto asked for an unattended run"
+    elif [[ ! -t 0 ]]; then
+        why="standard input isn't a terminal"
+    elif ! { [[ -r /dev/tty && -w /dev/tty ]] && { : < /dev/tty; } 2>/dev/null; }; then
+        why="there is no controlling terminal"
+    fi
+    [[ -z "$why" ]] || die_prerequisite "no terminal to ask for the key's passphrase ($why); use --passphrase file:PATH, fd:N or env:VAR (or set passphrase in the configuration file)"
+}
+
+_pass_resolve() {
+    local src="${OPT_PASSPHRASE_SRC:-prompt}" path why line
+    case "$src" in
+        env:*)
+            local var="${src#env:}"
+            [[ -n "${!var:-}" ]] || die_unsafe "the environment variable $var is empty or unset"
+            PASS_ARG="env:$var"
+            ;;
+        file:*)
+            path="${src#file:}"
+            why=$(_pass_file_problem "$path")
+            [[ -z "$why" ]] || die_unsafe "passphrase file $(terminal_safe "$path") $why"
+            [[ -s "$path" ]] || die_unsafe "passphrase file $(terminal_safe "$path") is empty"
+            PASS_ARG="file:$path"
+            ;;
+        fd:*)
+            _pass_dir_ready
+            { IFS= read -r -u "${src#fd:}" line; } 2>/dev/null || [[ -n "${line:-}" ]] \
+                || die_unsafe "nothing could be read from file descriptor ${src#fd:}"
+            [[ -n "$line" ]] || die_unsafe "the line read from file descriptor ${src#fd:} is empty"
+            (umask 077; printf '%s\n' "$line" > "$PASS_DIR/key.pass")
+            PASS_ARG="file:$PASS_DIR/key.pass"
+            line=""
+            ;;
+        prompt)
+            _pass_require_terminal
+            _pass_dir_ready
+            IFS= read -rs -p "Passphrase for the signing key: " line < /dev/tty 2>/dev/tty; printf '\n' >&2
+            [[ -n "$line" ]] || die_unsafe "an empty passphrase is refused"
+            (umask 077; printf '%s\n' "$line" > "$PASS_DIR/key.pass")
+            PASS_ARG="file:$PASS_DIR/key.pass"
+            line=""
+            ;;
+    esac
+}
+
+# A passphrase copy and a decrypted key belong in memory: the library's tmpfs
+# directory is asked for first. Where there is none (a non-root run without a
+# runtime directory, or one on disk) the private session directory is used and
+# the warning says so, then the files are shredded on exit.
+_pass_dir_ready() {
+    [[ -n "$PASS_DIR" ]] && return 0
+    if ! make_temp_dir PASS_DIR passphrase tmpfs 2>/dev/null; then
+        warn "no directory in memory (tmpfs) is available, so the passphrase and any decrypted key are kept in a private directory that is not in memory; it is shredded and removed on exit"
+        make_temp_dir PASS_DIR passphrase || die "can't create a private directory for the passphrase"
+    fi
+    lamboot_on_exit _pass_cleanup
+}
+
+# _prepare_signing_key: UKI_SIGN_KEY becomes what sbsign takes as --key: a
+# file (an encrypted key is decrypted into the private directory first) or,
+# with --engine, the key URI the engine understands. The engine form is a
+# pass-through: this tool knows no vendor.
+UKI_SIGN_KEY=""
+_prepare_signing_key() {
+    if [[ -n "$OPT_ENGINE" ]]; then
+        [[ -n "$OPT_KEY_URI" ]] || die_usage "--engine needs --key-uri URI"
+        UKI_SIGN_KEY="$OPT_KEY_URI"
+        return 0
+    fi
+    [[ -z "$OPT_KEY_URI" ]] || die_usage "--key-uri needs --engine NAME"
+    [[ -f "$OPT_KEY" ]] || die "key file not found: $OPT_KEY"
+    if head -n 5 -- "$OPT_KEY" 2>/dev/null | grep -q 'ENCRYPTED'; then
+        require_tool openssl "install openssl"
+        _pass_dir_ready
+        _pass_resolve
+        UKI_SIGN_KEY="$PASS_DIR/$$.key"
+        (umask 077; openssl pkey -in "$OPT_KEY" -passin "$PASS_ARG" -out "$UKI_SIGN_KEY" 2>/dev/null) \
+            || { rm -f -- "$UKI_SIGN_KEY"; UKI_SIGN_KEY=""; die_unsafe "$(terminal_safe "$OPT_KEY") couldn't be decrypted with that passphrase"; }
+    else
+        UKI_SIGN_KEY="$OPT_KEY"
+    fi
+}
+
+# _signing_configured: 0 when the options (or the configuration file) name a
+# key and a certificate, or an engine, a key URI and a certificate.
+_signing_configured() {
+    [[ -n "$OPT_CERT" ]] || return 1
+    [[ -n "$OPT_KEY" || ( -n "$OPT_ENGINE" && -n "$OPT_KEY_URI" ) ]]
+}
+
+# _run_sbsign IN OUT: sbsign with the prepared key. With an engine the
+# arguments are exactly --engine NAME --key URI.
+_run_sbsign() {
+    local in="$1" out="$2" args=()
+    [[ -z "$OPT_ENGINE" ]] || args+=(--engine "$OPT_ENGINE")
+    args+=(--key "$UKI_SIGN_KEY" --cert "$OPT_CERT" --output "$out" "$in")
+    sbsign "${args[@]}" >/dev/null || return 1
+}
+
+# ── Secure Boot state and the signature of an image ──────────────────────
+
+# _secure_boot_enforcing: 0 enforcing, 1 not, 2 can't tell.
+_secure_boot_enforcing() {
+    local v
+    v=$(lamboot_efivar_global_u8 SecureBoot) || return 2
+    [[ "$v" == 1 ]] && return 0
+    [[ "$v" == 0 ]] && return 1
+    return 2
+}
+
+_uki_is_signed() {
+    command -v sbverify >/dev/null 2>&1 || return 2
+    sbverify --list "$1" 2>/dev/null | grep -q 'signature'
+}
+
+# _db_extract_certs DIR: the certificates of the firmware's db, as PEM files
+# db1.pem, db2.pem... in DIR. UKI_DB_COUNT is how many. Reads the variable
+# the kernel exposes (a 4-byte attribute word, then EFI_SIGNATURE_LISTs) and
+# keeps only the X.509 entries. Exit 1 when db can't be read.
+UKI_DB_COUNT=0
+_db_extract_certs() {
+    local dir="$1" f off len der n=0
+    f="${LAMBOOT_EFIVARS_DIR:-/sys/firmware/efi/efivars}/db-d719b2cb-3d3a-4596-a3bc-dad00e67656f"
+    UKI_DB_COUNT=0
+    [[ -r "$f" ]] || return 1
+    while read -r off len; do
+        n=$((n + 1)); der="$dir/db$n.der"
+        lamboot_efivar_stream "$f" "$off" "$len" > "$der" || continue
+        openssl x509 -inform DER -in "$der" -out "$dir/db$n.pem" 2>/dev/null && UKI_DB_COUNT=$((UKI_DB_COUNT + 1))
+    done < <(od -An -v -tu1 -- "$f" 2>/dev/null | awk '
+        function u32(o) { return b[o] + b[o+1] * 256 + b[o+2] * 65536 + b[o+3] * 16777216 }
+        { for (i = 1; i <= NF; i++) b[n++] = $i + 0 }
+        END {
+            split("161 89 192 165 228 148 167 74 135 181 171 21 92 43 240 114", x509, " ")
+            pos = 4
+            while (pos + 28 <= n) {
+                lsize = u32(pos + 16); hsize = u32(pos + 20); ssize = u32(pos + 24)
+                if (lsize < 28 || pos + lsize > n) break
+                ok = 1
+                for (i = 0; i < 16; i++) if (b[pos + i] != x509[i + 1]) ok = 0
+                sig = pos + 28 + hsize
+                while (ok && ssize > 16 && sig + ssize <= pos + lsize) { print sig + 16, ssize - 16; sig += ssize }
+                pos += lsize
+            }
+        }')
+}
+
+# _signer_trust_report FILE: with Secure Boot enforcing, say whom the image's
+# signature is trusted by. A signature from a key in the firmware's db passes;
+# one from a key enrolled as a MOK is for shim to judge; anything else is a
+# warning, because the firmware would refuse the image at the next boot.
+_signer_trust_report() {
+    local file="$1" dir pem trusted="" rc
+    command -v sbverify >/dev/null 2>&1 || return 0
+    if [[ -n "$OPT_CERT" ]] && command -v mokutil >/dev/null 2>&1; then
+        rc=0; _mok_is_enrolled_cert "$OPT_CERT" || rc=$?
+        (( rc == 0 )) && trusted="a Machine Owner Key (MOK) that shim trusts"
+    fi
+    if [[ -z "$trusted" ]] && command -v openssl >/dev/null 2>&1; then
+        make_temp_dir dir dbcerts || return 0
+        if _db_extract_certs "$dir"; then
+            for pem in "$dir"/db*.pem; do
+                [[ -e "$pem" ]] || continue
+                if sbverify --cert "$pem" "$file" >/dev/null 2>&1; then trusted="a key in the firmware's db"; break; fi
+            done
+            if [[ -z "$trusted" && $UKI_DB_COUNT -eq 0 ]]; then
+                info "the firmware's db holds no readable certificate to compare the signature with"
+                return 0
+            fi
+        else
+            info "the firmware's db can't be read here, so the signer wasn't compared with it"
+            return 0
+        fi
+    fi
+    if [[ -n "$trusted" ]]; then
+        emit_finding "ukibuild.install.signer_trusted" "uki" "info" "pass" \
+            "The signature is from $trusted" "" '{}' '{}'
+    else
+        emit_finding "ukibuild.install.signer_not_in_db" "uki" "warning" "warn" \
+            "The signer isn't in the firmware's db" \
+            "Compared with $UKI_DB_COUNT certificate(s) in db. If the signing key is enrolled as a MOK, shim accepts the image; otherwise the firmware refuses it at the next boot, and the previous images stay in place." \
+            '{}' "$(remediation_json "ukibuild.install.signer_not_in_db" \
+                "Enroll the signing certificate (lamboot-signing-keys mok-enroll, or the firmware's db), or sign with a key that is enrolled")"
+    fi
+}
+
+# _mok_is_enrolled_cert CERT: 0 only when CERT's own fingerprint is in
+# mokutil's enrolled list. An exit status decides nothing: mokutil 0.7.2 exits
+# 0 from --test-key whether or not the certificate is enrolled, and a
+# certificate that is only staged (--list-new) isn't enrolled until the next
+# boot. The same reading as lamboot-signing-keys's _mok_is_enrolled, kept here
+# because each tool runs on its own (a library version would serve both).
+_mok_is_enrolled_cert() {
+    command -v openssl >/dev/null 2>&1 || return 1
+    local f="$1" inform=PEM alg fp out lines
+    openssl x509 -in "$f" -inform PEM -noout -fingerprint -sha1 >/dev/null 2>&1 || inform=DER
+    out=$(mokutil --list-enrolled 2>&1 </dev/null) || true
+    lines=$(printf '%s\n' "$out" | grep -i 'fingerprint' | tr -d ':' | tr 'a-f' 'A-F')
+    for alg in sha1 sha256; do
+        fp=$(openssl x509 -in "$f" -inform "$inform" -noout -fingerprint "-$alg" 2>/dev/null) || continue
+        fp=${fp#*=}; fp=$(printf '%s' "${fp//:/}" | tr 'a-f' 'A-F')
+        [[ -n "$fp" ]] && printf '%s\n' "$lines" | grep -qF -- "$fp" && return 0
+    done
+    return 1
+}
+
+# ── The configuration file ─────────────────────────────────────────────────────────────────────────────
+#
+# key = value lines for key, cert, passphrase, keep, esp, engine and key-uri.
+# Read as data, never sourced; the file must be one only its owner can write
+# (root's, when root runs it).
+
+_load_config() {
+    local f="${OPT_CONFIG:-/etc/lamboot/uki-build.conf}" line k v
+    if [[ ! -e "$f" ]]; then
+        [[ -z "$OPT_CONFIG" ]] || die "--config $(terminal_safe "$f"): no such file"
+        return 0
+    fi
+    lamboot_path_trusted "$f" || die_unsafe "configuration file $(terminal_safe "$f") is writable by other users (or one of its directories is); it names the signing key"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%%#*}"
+        [[ "$line" == *=* ]] || continue
+        k="${line%%=*}"; v="${line#*=}"
+        k="${k//[[:space:]]/}"; v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+        case "$k" in
+            key)        [[ -n "$OPT_KEY" ]] || OPT_KEY="$v" ;;
+            cert)       [[ -n "$OPT_CERT" ]] || OPT_CERT="$v" ;;
+            passphrase) [[ -n "$OPT_PASSPHRASE_SRC" ]] || { _pass_validate_source "$v"; OPT_PASSPHRASE_SRC="$v"; } ;;
+            keep)       [[ -n "$OPT_KEEP" ]] || OPT_KEEP="$v" ;;
+            esp)        [[ -n "$OPT_ESP" ]] || OPT_ESP="$v" ;;
+            engine)     [[ -n "$OPT_ENGINE" ]] || OPT_ENGINE="$v" ;;
+            key-uri)    [[ -n "$OPT_KEY_URI" ]] || OPT_KEY_URI="$v" ;;
+            *)          warn "$(terminal_safe "$f"): ignoring the unknown setting '$(terminal_safe "$k")'" ;;
+        esac
+    done < "$f"
+}
+
+# ── Checking an image before it replaces a working one ───────────────────
+
+# _image_section_problems FILE: print one line per reason FILE isn't a UKI
+# worth installing: not a sound PE, or no .linux, .osrel or (unless
+# --no-initrd) .initrd, or an empty one. Nothing printed means fine.
+_image_section_problems() {
+    local file="$1" want name i have line
+    _pe_load "$file" || { printf '%s\n' "$PE_ERR"; return 0; }
+    want=(.linux .osrel)
+    (( OPT_NO_INITRD )) || want+=(.initrd)
+    for name in "${want[@]}"; do
+        have=0
+        for (( i = 0; i < PE_NSEC; i++ )); do
+            [[ "${PE_NAME[i]}" == "$name" ]] && (( PE_VSIZE[i] > 0 )) && have=1
+        done
+        (( have )) || printf 'the image has no %s section\n' "$name"
+    done
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && printf '%s\n' "$line"
+    done < <(_pe_layout_problems "${UKI_ADDED_SECTIONS[@]}")
+}
+
+# _uname_of_image FILE: the version in .uname, empty when there is none.
+_uname_of_image() {
+    local file="$1" i
+    _pe_load "$file" || return 1
+    for (( i = 0; i < PE_NSEC; i++ )); do
+        [[ "${PE_NAME[i]}" == .uname ]] || continue
+        dd if="$file" iflag=skip_bytes,count_bytes skip="${PE_RAWPTR[i]}" count="${PE_VSIZE[i]}" status=none 2>/dev/null | tr -d '\0\n'
+        return 0
+    done
+    return 1
+}
+
+# ── Subcommand: install ──────────────────────────────────────────────────
+
+_prune_candidates() {
+    # _prune_candidates DIR MID KEEP NEWNAME RUNNING: names to remove, newest kept.
+    local dir="$1" mid="$2" keep="$3" newname="$4" running="$5" name n=0 default_glob="" line
+    [[ -e "$dir/$newname.efi" ]] || n=1
+    local protect=("$newname.efi")
+    [[ -z "$running" ]] || protect+=("$mid-$running.efi")
+    if [[ -r "$ESP_FOR_PRUNE/loader/loader.conf" ]]; then
+        while IFS= read -r line; do
+            [[ "$line" =~ ^default[[:space:]]+([^[:space:]]+) ]] && default_glob="${BASH_REMATCH[1]}"
+        done < "$ESP_FOR_PRUNE/loader/loader.conf"
+    fi
+    while IFS= read -r name; do
+        n=$((n + 1))
+        (( n > keep )) || continue
+        local p keepit=0
+        for p in "${protect[@]}"; do [[ "$name" == "$p" ]] && keepit=1; done
+        # shellcheck disable=SC2053  # the loader's default is a glob
+        [[ -n "$default_glob" && "$name" == $default_glob ]] && keepit=1
+        (( keepit )) || printf '%s\n' "$name"
+    done < <(cd -- "$dir" && find . -maxdepth 1 -type f -name "$mid-*.efi" -printf '%f\n' 2>/dev/null | sort -rV)
+}
+ESP_FOR_PRUNE=""
+
+do_install() {
+    require_root
+    _load_config
+    local esp dest_dir mid base name running keep sign=0 enforcing=2
+    esp=$(_esp_dir) || die_prerequisite "no ESP found; mount it or name it with --esp PATH"
+    dest_dir="$esp/EFI/Linux"
+    ESP_FOR_PRUNE="$esp"
+    keep="${OPT_KEEP:-3}"
+    [[ "$keep" =~ ^[0-9]+$ ]] && (( keep >= 1 )) || die_usage "--keep must be a number of at least 1 (got: $(terminal_safe "$keep"))"
+    _signing_configured && sign=1
+    _secure_boot_enforcing && enforcing=0 || enforcing=$?
+    running=$(uname -r 2>/dev/null) || running=""
+
+    local mode="build" stage_out="" digest=""
+    [[ -z "$OPT_INPUT" ]] || mode="file"
+
+    if [[ "$mode" == build ]]; then
+        _resolve_inputs install
+        base=$(_uki_base_name) || die_usage "install can't name the image without a machine id and a kernel version (give --name)"
+        if (( enforcing == 0 && sign == 0 )); then
+            _refuse_unsigned "no signing key is configured"
+        fi
+        _build_prepare
+        stage_out="$(_stage_dir_path)/$base.efi"
+        digest=$(_inputs_digest)
+    else
+        [[ -f "$OPT_INPUT" ]] || die "UKI not found: $(terminal_safe "$OPT_INPUT")"
+        local problems
+        problems=$(_image_section_problems "$OPT_INPUT")
+        if [[ -n "$problems" ]]; then
+            _refuse_bad_image "$problems"
+        fi
+        if [[ -n "$OPT_NAME" ]]; then base="$OPT_NAME"
+        else
+            local v
+            v=$(_uname_of_image "$OPT_INPUT") || v=""
+            _valid_version "$v" || die_usage "can't tell which kernel $(terminal_safe "$OPT_INPUT") is for (no usable .uname section); give --name"
+            UKI_VERSION="$v"
+            base=$(_uki_base_name) || die_usage "can't name the image without a machine id; give --name"
+        fi
+        if (( enforcing == 0 && sign == 0 )); then
+            _uki_is_signed "$OPT_INPUT" || _refuse_unsigned "$(terminal_safe "$OPT_INPUT") carries no signature"
+        fi
+    fi
+    mid=$(_machine_id) || mid=""
+    name="$base.efi"
+    [[ "$name" != */* && "$name" != .* ]] || die_usage "$(terminal_safe "$name") isn't a file name for EFI/Linux"
+
+    local prune=() p
+    if [[ -n "$mid" && -d "$dest_dir" ]]; then
+        mapfile -t prune < <(_prune_candidates "$dest_dir" "$mid" "$keep" "$base" "$running")
+    fi
+
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        info "DRY-RUN: would put $name in $dest_dir (sign: $([[ $sign -eq 1 ]] && printf yes || printf no); Secure Boot enforcing: $([[ $enforcing -eq 0 ]] && printf yes || printf 'no or unknown'))"
+        for p in "${prune[@]+"${prune[@]}"}"; do info "DRY-RUN: would remove $dest_dir/$p (older than the newest $keep, after a backup)"; done
+        emit_finding "ukibuild.install.dry_run" "uki" "info" "pass" \
+            "DRY-RUN: UKI install planned" "" \
+            "{\"name\":\"$(json_escape "$name")\",\"esp\":\"$(json_escape "$esp")\",\"sign\":$([[ $sign -eq 1 ]] && printf true || printf false),\"prune\":${#prune[@]}}" '{}'
+        lamboot_finish_report "$EXIT_OK"
+    fi
+
+    [[ -w "$esp" ]] || die "the ESP $(terminal_safe "$esp") isn't writable (mounted read-only?)"
+    acquire_run_lock "lamboot-uki-build install"
+
+    local final
+    if [[ "$mode" == build ]]; then
+        (umask 077; mkdir -p -- "$(dirname -- "$stage_out")") || die "can't create the staging directory"
+        local rebuilt=0
+        if [[ $LAMBOOT_FORCE -eq 0 && -f "$stage_out" && -f "$stage_out.inputs.sha256" && "$(cat -- "$stage_out.inputs.sha256")" == "$digest" ]]; then
+            info "the inputs are unchanged since the last build: reusing $stage_out"
+        else
+            # A signed copy left by an earlier run belongs to the inputs of that run.
+            rm -f -- "$stage_out.signed" "$stage_out.signed.for"
+            _build_write "$stage_out" 0
+            printf '%s\n' "$digest" > "$stage_out.inputs.sha256"
+            rebuilt=1
+        fi
+        final="$stage_out"
+        if (( sign )); then
+            # The signed image is reused only when it was made from these inputs
+            # with this key and certificate; never because it equals what is on the ESP.
+            final="$stage_out.signed"
+            local signed_for
+            signed_for=$(_signed_identity "$digest")
+            if (( rebuilt )) || [[ ! -f "$final" ]] || [[ "$(cat -- "$final.for" 2>/dev/null)" != "$signed_for" ]]; then
+                rm -f -- "$final" "$final.for"
+                _sign_into "$stage_out" "$final"
+                printf '%s\n' "$signed_for" > "$final.for"
+            fi
+        fi
+    else
+        final="$OPT_INPUT"
+        if (( sign )); then
+            (umask 077; mkdir -p -- "$(_stage_dir_path)") || die "can't create the staging directory"
+            final="$(_stage_dir_path)/$base.efi.signed"
+            _sign_into "$OPT_INPUT" "$final"
+        fi
+    fi
+
+    local problems
+    problems=$(_image_section_problems "$final")
+    [[ -z "$problems" ]] || _refuse_bad_image "$problems"
+    if (( enforcing == 0 )); then
+        _uki_is_signed "$final" || _refuse_unsigned "the image to install carries no signature"
+        _signer_trust_report "$final"
+    fi
+
+    if [[ -f "$dest_dir/$name" ]] && cmp -s -- "$final" "$dest_dir/$name"; then
+        # Nothing to install, but --keep still applies to the older images.
+        local pruned_now=0 backup_now=()
+        for p in "${prune[@]+"${prune[@]}"}"; do backup_now+=("$dest_dir/$p"); done
+        if [[ ${#backup_now[@]} -gt 0 ]]; then
+            backup_before_mutation uki-build "${backup_now[@]}"
+            for p in "${prune[@]}"; do
+                rm -f -- "$dest_dir/$p" && pruned_now=$((pruned_now + 1))
+            done
+            info "removed $pruned_now older image(s) beyond the newest $keep (saved first)"
+        fi
+        emit_finding "ukibuild.install.unchanged" "uki" "info" "pass" \
+            "$name is already on the ESP" "The installed file is byte for byte the image just built from the same inputs.$([[ $pruned_now -gt 0 ]] && printf ' Removed %d older image(s) beyond the newest %s.' "$pruned_now" "$keep")" \
+            "{\"name\":\"$(json_escape "$name")\",\"pruned\":$pruned_now}" '{}'
+        lamboot_finish_report "$EXIT_NOOP"
+    fi
+
+    local size avail
+    size=$(stat -L -c %s -- "$final")
+    avail=$(df -P -B1 -- "$esp" 2>/dev/null | awk 'NR == 2 { print $4 }')
+    if [[ "$avail" =~ ^[0-9]+$ ]] && (( avail < size + 1048576 )); then
+        emit_finding "ukibuild.install.no_space" "uki" "error" "fail" \
+            "The ESP has no room for $name" \
+            "It needs $size bytes plus 1 MiB and $avail are free; nothing was written. Free space with 'lamboot-esp clean' or install with a smaller --keep." \
+            "{\"needed\":$size,\"free\":$avail}" \
+            "$(remediation_json "ukibuild.install.no_space" "Free space on the ESP, then run the install again" "lamboot-esp clean")"
+        lamboot_finish_report "$EXIT_UNSAFE"
+    fi
+
+    [[ -d "$dest_dir" ]] || mkdir -p -- "$dest_dir" || die "can't create $(terminal_safe "$dest_dir")"
+    local backup_paths=()
+    [[ ! -e "$dest_dir/$name" ]] || backup_paths+=("$dest_dir/$name")
+    for p in "${prune[@]+"${prune[@]}"}"; do backup_paths+=("$dest_dir/$p"); done
+    if [[ ${#backup_paths[@]} -gt 0 ]]; then
+        backup_before_mutation uki-build "${backup_paths[@]}"
+    fi
+
+    UKI_TMP_OUT="$dest_dir/.$name.lamboot-tmp.$$"
+    lamboot_on_exit _uki_cleanup
+    cp --no-preserve=mode,ownership -- "$final" "$UKI_TMP_OUT" || die "can't copy the image to the ESP; the ESP was left as it was"
+    cmp -s -- "$final" "$UKI_TMP_OUT" || die "the copy on the ESP doesn't match the image; the ESP was left as it was"
+    sync -- "$UKI_TMP_OUT" 2>/dev/null || sync
+    mv -f -- "$UKI_TMP_OUT" "$dest_dir/$name" || die "can't move the image into place: $(terminal_safe "$dest_dir/$name")"
+    UKI_TMP_OUT=""
+
+    local removed=0
+    for p in "${prune[@]+"${prune[@]}"}"; do
+        rm -f -- "$dest_dir/$p" && removed=$((removed + 1))
+    done
+
+    emit_finding "ukibuild.install.complete" "uki" "info" "pass" \
+        "UKI installed: $dest_dir/$name" \
+        "$([[ $sign -eq 1 ]] && printf 'Signed. ' )Removed $removed older image(s) beyond the newest $keep; the running kernel's image and the newest are never removed." \
+        "{\"path\":\"$(json_escape "$dest_dir/$name")\",\"signed\":$([[ $sign -eq 1 ]] && printf true || printf false),\"pruned\":$removed}" '{}'
+    record_action "uki.install" "$dest_dir/$name" "ok" "false" \
+        "{\"pruned\":$removed}" "$LAMBOOT_BACKUP_REF"
+    success "Installed $dest_dir/$name"
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# _signed_identity DIGEST: what a signed image was made from, beyond the inputs
+# that DIGEST covers: the certificate's fingerprint, the key (its file and its
+# bytes, or the engine and the key URI). A new key or certificate means a new
+# signature even for the same image.
+_signed_identity() {
+    local fp="" kh=""
+    if command -v openssl >/dev/null 2>&1 && [[ -f "${OPT_CERT:-}" ]]; then
+        fp=$(openssl x509 -in "$OPT_CERT" -noout -fingerprint -sha256 2>/dev/null || openssl x509 -in "$OPT_CERT" -inform DER -noout -fingerprint -sha256 2>/dev/null || true)
+    fi
+    [[ -f "${OPT_KEY:-}" ]] && kh=$(sha256sum -- "$OPT_KEY" | cut -d' ' -f1)
+    printf 'digest %s\ncert %s\nkey %s %s\nengine %s %s\n' "$1" "$fp" "${OPT_KEY:-}" "$kh" "${OPT_ENGINE:-}" "${OPT_KEY_URI:-}" | sha256sum | cut -d' ' -f1
+}
+
+# _sign_into IN OUT: sign IN into OUT (a temporary name, renamed on success)
+# and check the signature against the certificate.
+_sign_into() {
+    local in="$1" out="$2" tmp="$2.part.$$"
+    require_tool sbsign "install sbsigntool (Debian/Ubuntu) or sbsigntools (Fedora)"
+    _prepare_signing_key
+    UKI_TMP_OUT="$tmp"
+    lamboot_on_exit _uki_cleanup
+    _run_sbsign "$in" "$tmp" || die "sbsign failed; nothing was installed"
+    if command -v sbverify >/dev/null 2>&1; then
+        sbverify --cert "$OPT_CERT" "$tmp" >/dev/null 2>&1 || die_unsafe "the signed image doesn't verify against $(terminal_safe "$OPT_CERT"); nothing was installed"
+    fi
+    mv -f -- "$tmp" "$out" || die "can't write the signed image"
+    UKI_TMP_OUT=""
+}
+
+_refuse_unsigned() {
+    emit_finding "ukibuild.install.unsigned_refused" "uki" "error" "fail" \
+        "Refusing to install an unsigned UKI while Secure Boot is enforcing" \
+        "$1. The firmware would refuse to run it, and a boot entry for it would fail at the next restart." \
+        '{}' "$(remediation_json "ukibuild.install.unsigned_refused" \
+            "Sign the image: pass --key and --cert (or --engine and --key-uri), or name them in /etc/lamboot/uki-build.conf")"
+    lamboot_finish_report "$EXIT_UNSAFE"
+}
+
+_refuse_bad_image() {
+    local list="${1//$'\n'/; }"
+    emit_finding "ukibuild.install.image_incomplete" "uki" "error" "fail" \
+        "Refusing to install an image that is missing what it needs" \
+        "$(terminal_safe "$list"). The image already on the ESP was not touched." \
+        '{}' "$(remediation_json "ukibuild.install.image_incomplete" \
+            "Rebuild the image with its initramfs; pass --no-initrd only for a kernel that needs none")"
+    lamboot_finish_report "$EXIT_UNSAFE"
+}
+
+# ── Subcommand: remove ───────────────────────────────────────────────────
+
+do_remove() {
+    require_root
+    _load_config
+    local esp mid running name f
+    [[ -n "$OPT_KERNEL" && "$OPT_KERNEL" != */* ]] || die_usage "remove needs --kernel VERSION"
+    _valid_version "$OPT_KERNEL" || die_usage "$(terminal_safe "$OPT_KERNEL") isn't a kernel version this tool will put into a path"
+    esp=$(_esp_dir) || die_prerequisite "no ESP found; mount it or name it with --esp PATH"
+    mid=$(_machine_id) || die_usage "no machine id: can't tell which image is this kernel's"
+    UKI_VERSION="$OPT_KERNEL"
+    name="${OPT_NAME:-$mid-$OPT_KERNEL}.efi"
+    f="$esp/EFI/Linux/$name"
+    running=$(uname -r 2>/dev/null) || running=""
+    if [[ "$OPT_KERNEL" == "$running" ]]; then
+        emit_finding "ukibuild.remove.running_kernel" "uki" "error" "fail" \
+            "Refusing to remove the running kernel's UKI" \
+            "$name belongs to the kernel running now; removing it could leave the next boot with nothing to start." \
+            '{}' '{}'
+        lamboot_finish_report "$EXIT_UNSAFE"
+    fi
+    if [[ ! -e "$f" ]]; then
+        emit_finding "ukibuild.remove.absent" "uki" "info" "pass" "No UKI for $OPT_KERNEL on the ESP" "" '{}' '{}'
+        lamboot_finish_report "$EXIT_NOOP"
+    fi
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        info "DRY-RUN: would remove $f after a backup"
+        lamboot_finish_report "$EXIT_OK"
+    fi
+    acquire_run_lock "lamboot-uki-build remove"
+    backup_before_mutation uki-build "$f"
+    rm -f -- "$f" || die "can't remove $(terminal_safe "$f")"
+    emit_finding "ukibuild.remove.complete" "uki" "info" "pass" "Removed $name" "" \
+        "{\"path\":\"$(json_escape "$f")\"}" '{}'
+    record_action "uki.remove" "$f" "ok" "false" '{}' "$LAMBOOT_BACKUP_REF"
+    success "Removed $f"
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# ── Subcommand: install-hook ─────────────────────────────────────────────
+#
+# Writes the kernel-update hook of one distro family. Never done by a
+# package: the hook builds and signs on every kernel update, so a person asks
+# for it. The scripts come from the directory packaging ships them in.
+
+UKI_HOOK_SRC_DEFAULT=/usr/share/lamboot-tools/kernel-hooks
+
+_hook_family() {
+    [[ -z "$OPT_FAMILY" ]] || { printf '%s' "$OPT_FAMILY"; return 0; }
+    if [[ -d "$(_rootpath /etc/kernel/postinst.d)" ]]; then printf 'debian'
+    elif command -v pacman >/dev/null 2>&1 || [[ -d "$(_rootpath /etc/pacman.d)" ]]; then printf 'pacman'
+    elif command -v kernel-install >/dev/null 2>&1; then printf 'kernel-install'
+    else return 1
+    fi
+}
+
+# The hook only ever runs `build`, at a kernel update, where a missing program
+# is a line in a log nobody reads. So what a build needs is asked for now, in
+# the system the hook is written into.
+_hook_build_prerequisites() {
+    local p found=0
+    for p in ukify objcopy; do
+        if [[ -n "${OPT_ROOT%/}" ]]; then
+            [[ -x "$(_rootpath "/usr/bin/$p")" || -L "$(_rootpath "/usr/bin/$p")" ]] && found=1
+        elif command -v "$p" >/dev/null 2>&1; then
+            found=1
+        fi
+    done
+    (( found )) || die_prerequisite "neither ukify nor objcopy available; install systemd-ukify or binutils"
+    detect_stub >/dev/null || die_prerequisite "$(_stub_missing_message)"
+}
+
+# _hook_content SRC REL: the bytes install-hook writes for one hook file. The
+# pacman hook names its script by absolute path, so that line follows the
+# directory the scripts really are in (a /usr/local prefix, a --hook-dir);
+# everything else is copied as it is.
+_hook_content() {
+    local src="$1" rel="$2" line real dir
+    if [[ "$rel" != *.hook ]]; then
+        # A tool installed somewhere else is named in the hook, which would
+        # not find it by itself. Under --root the path here says nothing.
+        dir=$(dirname -- "$(realpath -e -- "${BASH_SOURCE[0]}")")
+        if [[ -n "$OPT_ROOT" || "$dir" == /usr/bin || "$dir" == /usr/local/bin ]]; then cat -- "$src/$rel"; return; fi
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            [[ "$line" != 'PATH="$PATH:/usr/local/bin"' ]] || line="PATH=\"\$PATH:/usr/local/bin:\"$(printf '%q' "$dir")"
+            printf '%s\n' "$line"
+        done < "$src/$rel"
+        return
+    fi
+    real=$(realpath -e -- "$src") || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" == "Exec = "*lamboot-uki-pacman ]]; then line="Exec = $real/pacman/lamboot-uki-pacman"; fi
+        printf '%s\n' "$line"
+    done < "$src/$rel"
+}
+
+do_install_hook() {
+    require_root
+    local family src dest_root files=() src_rel dest_rel mode d s t want
+    family=$(_hook_family) || die_prerequisite "can't tell the distro family; name it with --family debian, kernel-install or pacman"
+    case "$family" in
+        debian)
+            files=("debian/postinst.d/zz-lamboot-uki:/etc/kernel/postinst.d/zz-lamboot-uki"
+                   "debian/postrm.d/zz-lamboot-uki:/etc/kernel/postrm.d/zz-lamboot-uki") ;;
+        kernel-install)
+            files=("kernel-install/91-lamboot-uki.install:/etc/kernel/install.d/91-lamboot-uki.install") ;;
+        pacman)
+            files=("pacman/zz-lamboot-uki.hook:/etc/pacman.d/hooks/zz-lamboot-uki.hook") ;;
+        *) die_usage "--family takes debian, kernel-install or pacman" ;;
+    esac
+    src="${OPT_HOOK_DIR:-$UKI_HOOK_SRC_DEFAULT}"
+    [[ -d "$src" ]] || die_prerequisite "the kernel-update hooks aren't installed: $(terminal_safe "$src") doesn't exist. Install the package's hook files there, or name the directory with --hook-dir DIR"
+    lamboot_path_trusted "$src" || die_unsafe "the hook directory $(terminal_safe "$src") is writable by other users (or a directory above it is), so its scripts can't be trusted; make it owned by root and not writable by others"
+    dest_root="${OPT_ROOT%/}"
+    _hook_build_prerequisites
+
+    for s in "${files[@]}"; do
+        src_rel="${s%%:*}"
+        [[ -f "$src/$src_rel" ]] || die "the package's hook $(terminal_safe "$src/$src_rel") is missing"
+    done
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        for s in "${files[@]}"; do info "DRY-RUN: would write $dest_root${s#*:} from $src/${s%%:*}"; done
+        lamboot_finish_report "$EXIT_OK"
+    fi
+    confirm "Install the $family kernel-update hook (a signed UKI is built on each kernel update)?" || lamboot_finish_report "$EXIT_ABORT"
+    acquire_run_lock "lamboot-uki-build install-hook"
+    for s in "${files[@]}"; do
+        src_rel="${s%%:*}"; dest_rel="${s#*:}"
+        d="$dest_root$dest_rel"; t="$d.lamboot-tmp.$$"
+        make_temp_file want hookfile || die "can't create a private temporary file"
+        _hook_content "$src" "$src_rel" > "$want" || die "can't read $(terminal_safe "$src/$src_rel")"
+        if [[ -e "$d" ]] && ! cmp -s -- "$want" "$d"; then
+            [[ $LAMBOOT_FORCE -eq 1 ]] || die_unsafe "$(terminal_safe "$d") exists and differs; --force replaces it (after a backup)"
+            backup_before_mutation uki-build "$(realpath -m -- "$d")"
+        fi
+        mkdir -p -- "$(dirname -- "$d")" || die "can't create $(terminal_safe "$(dirname -- "$d")")"
+        mode=0755; [[ "$d" == *.hook ]] && mode=0644
+        install -m "$mode" -- "$want" "$t" && mv -f -- "$t" "$d" || { rm -f -- "$t"; die "can't write $(terminal_safe "$d")"; }
+        success "Wrote $d"
+    done
+    emit_finding "ukibuild.install_hook.complete" "uki" "info" "pass" \
+        "Kernel-update hook installed for $family" "" "{\"family\":\"$(json_escape "$family")\"}" '{}'
+    lamboot_finish_report "$EXIT_OK"
 }
 
 # ── CLI ──────────────────────────────────────────────────────────────────
 
-parse_args() {
-    local positional=()
-    while [[ $# -gt 0 ]]; do
-        parse_common_flag "$1"
-        local rc=$?
-        case $rc in
-            1) shift; continue ;;
-            2) _register_subcommands; dispatch_help; exit 0 ;;
-            3) printf 'lamboot-uki-build %s (lamboot-tools %s)\n' \
-                "$LAMBOOT_TOOL_VERSION" "$LAMBOOT_TOOLKIT_VERSION"; exit 0 ;;
-            4) printf '{"$schema":"https://github.com/lamco-admin/lamboot-tools"}\n'; exit 0 ;;
-            5) shift; shift; continue ;;  # --offline accepted but not used
-            0) ;;
-        esac
+_uki_option() {
+    case "$1" in
+        --kernel)    need_value "$@"; OPT_KERNEL="$2"; return 2 ;;
+        --initrd)    need_value "$@"; OPT_INITRDS+=("$2"); return 2 ;;
+        --cmdline)   need_value "$@"; OPT_CMDLINE="$2"; OPT_CMDLINE_SET=1; return 2 ;;
+        --osrel)     need_value "$@"; OPT_OSREL="$2"; return 2 ;;
+        --uname)     need_value "$@"; OPT_UNAME="$2"; return 2 ;;
+        --splash)    need_value "$@"; OPT_SPLASH="$2"; return 2 ;;
+        --dtb)       need_value "$@"; OPT_DTB="$2"; return 2 ;;
+        --stub)      need_value "$@"; OPT_STUB="$2"; return 2 ;;
+        --profile)   need_value "$@"; OPT_PROFILES+=("$2"); return 2 ;;
+        --backend)   need_value "$@"; OPT_BACKEND="$2"; return 2 ;;
+        --root)      need_value "$@"; OPT_ROOT="$2"; return 2 ;;
+        --no-initrd) OPT_NO_INITRD=1; return 1 ;;
+        --arch)      need_value "$@"
+                     case "$2" in
+                         x64|x86_64|amd64) OPT_ARCH=x64 ;;
+                         aarch64|arm64)    OPT_ARCH=aarch64 ;;
+                         *) die_usage "--arch takes x64 or aarch64 (got: $(terminal_safe "$2"))" ;;
+                     esac
+                     return 2 ;;
+        --sbat)      need_value "$@"; OPT_SBAT="$2"; return 2 ;;
+        --measure)   OPT_MEASURE=1; return 1 ;;
+        --esp)       need_value "$@"; OPT_ESP="$2"; return 2 ;;
+        --name)      need_value "$@"; OPT_NAME="$2"; return 2 ;;
+        --keep)      need_value "$@"; OPT_KEEP="$2"; return 2 ;;
+        --stage-dir) need_value "$@"; OPT_STAGE_DIR="$2"; return 2 ;;
+        --config)    need_value "$@"; OPT_CONFIG="$2"; return 2 ;;
+        --passphrase)   need_value "$@"; _pass_validate_source "$2"; OPT_PASSPHRASE_SRC="$2"; return 2 ;;
+        --passphrase=*) _pass_validate_source "${1#--passphrase=}"; OPT_PASSPHRASE_SRC="${1#--passphrase=}"; return 1 ;;
+        --passphrase-file) need_value "$@"; OPT_PASSPHRASE_SRC="file:$2"; _pass_validate_source "$OPT_PASSPHRASE_SRC"; return 2 ;;
+        --engine)    need_value "$@"; OPT_ENGINE="$2"; return 2 ;;
+        --key-uri)   need_value "$@"; OPT_KEY_URI="$2"; return 2 ;;
+        --hook-dir)  need_value "$@"; OPT_HOOK_DIR="$2"; return 2 ;;
+        --family)    need_value "$@"; OPT_FAMILY="$2"; return 2 ;;
+        --key)       need_value "$@"; OPT_KEY="$2"; return 2 ;;
+        --cert)      need_value "$@"; OPT_CERT="$2"; return 2 ;;
+        --output)    need_value "$@"; OPT_OUTPUT="$2"; return 2 ;;
+        build|inspect|sign|verify|measure|install|remove|install-hook|help)
+            if [[ -z "$OPT_SUBCOMMAND" ]]; then
+                OPT_SUBCOMMAND="$1"
+            else
+                UKI_POSITIONAL+=("$1")
+            fi
+            return 1 ;;
+        -*)          return 0 ;;
+        *)           UKI_POSITIONAL+=("$1"); return 1 ;;
+    esac
+}
 
-        case "$1" in
-            --kernel)    OPT_KERNEL="${2:-}"; shift 2 ;;
-            --initrd)    OPT_INITRDS+=("${2:-}"); shift 2 ;;
-            --cmdline)   OPT_CMDLINE="${2:-}"; shift 2 ;;
-            --osrel)     OPT_OSREL="${2:-}"; shift 2 ;;
-            --uname)     OPT_UNAME="${2:-}"; shift 2 ;;
-            --splash)    OPT_SPLASH="${2:-}"; shift 2 ;;
-            --dtb)       OPT_DTB="${2:-}"; shift 2 ;;
-            --stub)      OPT_STUB="${2:-}"; shift 2 ;;
-            --profile)   OPT_PROFILES+=("${2:-}"); shift 2 ;;
-            --backend)   OPT_BACKEND="${2:-auto}"; shift 2 ;;
-            --key)       OPT_KEY="${2:-}"; shift 2 ;;
-            --cert)      OPT_CERT="${2:-}"; shift 2 ;;
-            --output)    OPT_OUTPUT="${2:-}"; shift 2 ;;
-            build|inspect|sign|verify|help)
-                if [[ -z "$OPT_SUBCOMMAND" ]]; then
-                    OPT_SUBCOMMAND="$1"
-                else
-                    positional+=("$1")
-                fi
-                shift ;;
-            -*)          die "unknown option: $1" ;;
-            *)           positional+=("$1"); shift ;;
-        esac
-    done
+parse_args() {
+    lamboot_parse_args _uki_option "$@"
+    UKI_POSITIONAL+=("${LAMBOOT_POSITIONAL[@]+"${LAMBOOT_POSITIONAL[@]}"}")
 
     if [[ "$OPT_SUBCOMMAND" == "help" ]]; then
         _register_subcommands
-        if [[ ${#positional[@]} -gt 0 ]]; then
-            dispatch_help "${positional[0]}"
+        if [[ ${#UKI_POSITIONAL[@]} -gt 0 ]]; then
+            # An unknown subcommand is a usage error, not a successful help.
+            dispatch_help "${UKI_POSITIONAL[0]}" || exit 1
         else
             dispatch_help
         fi
@@ -567,25 +2492,30 @@ parse_args() {
     fi
 
     # First positional is the file argument for each subcommand
-    if [[ ${#positional[@]} -gt 0 ]]; then
+    if [[ ${#UKI_POSITIONAL[@]} -gt 0 ]]; then
         case "$OPT_SUBCOMMAND" in
-            build)    OPT_OUTPUT="${positional[0]}" ;;
-            inspect|sign|verify) OPT_INPUT="${positional[0]}" ;;
+            build)    OPT_OUTPUT="${UKI_POSITIONAL[0]}" ;;
+            inspect|sign|verify|measure|install) OPT_INPUT="${UKI_POSITIONAL[0]}" ;;
         esac
+        [[ ${#UKI_POSITIONAL[@]} -le 1 ]] || die_usage "unexpected argument: ${UKI_POSITIONAL[1]}"
     fi
 }
 
 main() {
     parse_args "$@"
 
-    [[ -z "$OPT_SUBCOMMAND" ]] && die "no subcommand (try: lamboot-uki-build help)"
+    [[ -z "$OPT_SUBCOMMAND" ]] && die_usage "no subcommand (try: lamboot-uki-build help)"
 
     case "$OPT_SUBCOMMAND" in
-        build)   do_build ;;
-        inspect) do_inspect ;;
-        sign)    do_sign ;;
-        verify)  do_verify ;;
-        *)       die "unknown subcommand: $OPT_SUBCOMMAND" ;;
+        build)   require_offline_form build "the output is written to the host; an offline build isn't built yet"; do_build ;;
+        inspect) require_offline_form inspect; do_inspect ;;
+        sign)    require_offline_form sign; do_sign ;;
+        verify)  require_offline_form verify; do_verify ;;
+        measure) require_offline_form measure; do_measure ;;
+        install) require_offline_form install "the image is written to the running system's ESP; an offline install isn't built yet"; do_install ;;
+        remove)  require_offline_form remove "the image is removed from the running system's ESP; an offline remove isn't built yet"; do_remove ;;
+        install-hook) require_offline_form install-hook "the hook belongs to the running system"; do_install_hook ;;
+        *)       die_usage "unknown subcommand: $OPT_SUBCOMMAND" ;;
     esac
 }
 

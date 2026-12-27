@@ -18,9 +18,9 @@ packages; until then this is an apt.lamco.ai / AUR / Copr / OBS package. See
 
 ## Decoupling (see ../PACKAGING.md §5)
 
-- **Upstream version** = `[upstream] version` in `../release.toml` (`0.8.0`).
-- **Packaging revision** = the `-N` in `debian/changelog` (`0.8.0-1`). A
-  packaging-only fix bumps to `0.8.0-2` with **no upstream re-tag**.
+- **Upstream version** = `[upstream] version` in `../release.toml` (`X.Y.Z`).
+- **Packaging revision** = the `-N` in `debian/changelog` (`X.Y.Z-1`). A
+  packaging-only fix bumps to `X.Y.Z-2` with **no upstream re-tag**.
 - **No checksums committed.** The orig tarball is the published release tarball;
   the pipeline provides + verifies it at build time.
 
@@ -48,24 +48,24 @@ shared-library deps to scan).
 
 ```
 # 1. Fetch the published release tarball and present it as the orig tarball
-curl -L -o lamboot-tools_0.8.0.orig.tar.gz \
-    https://github.com/lamco-admin/lamboot-tools/releases/download/v0.8.0/lamboot-tools-0.8.0.tar.gz
+curl -L -o lamboot-tools_X.Y.Z.orig.tar.gz \
+    https://github.com/lamco-admin/lamboot-tools/releases/download/vX.Y.Z/lamboot-tools-X.Y.Z.tar.gz
 # (verify the .sha256/.asc before use)
 
 # 2. Assemble the build tree: extracted upstream + this debian/
-tar xf lamboot-tools_0.8.0.orig.tar.gz        # -> lamboot-tools-0.8.0/
-cp -a packaging/deb/debian lamboot-tools-0.8.0/debian
+tar xf lamboot-tools_X.Y.Z.orig.tar.gz        # -> lamboot-tools-X.Y.Z/
+cp -a packaging/deb/debian lamboot-tools-X.Y.Z/debian
 
 # 3. Build the binary deb for the host arch (no compile; just install + package)
-cd lamboot-tools-0.8.0 && debuild -us -uc -b   # -> ../lamboot-tools_0.8.0-1_amd64.deb
+cd lamboot-tools-X.Y.Z && debuild -us -uc -b   # -> ../lamboot-tools_X.Y.Z-1_amd64.deb
 
-# 4. Publish to apt.lamco.ai (reprepro on toom) - PER-ACTION APPROVAL REQUIRED
-ssh greg@toom "reprepro -b /var/www/apt.lamco.ai includedeb stable \
-    /tmp/lamboot-tools_0.8.0-1_amd64.deb"
+# 4. Publishing to apt.lamco.ai is a step of the release procedure and needs
+#    the maintainer's approval at the time; nothing here does it.
 ```
 
-arm64: build on (or cross to) arm64 so `DEB_HOST_GNU_CPU=aarch64` selects the
-`vendor/bin/aarch64/` binaries, then publish the `arm64` deb the same way.
+arm64: `dpkg-buildpackage -us -uc -b -aarm64 -d` builds the arm64 package on an
+amd64 machine (there is no compiled code, so no arm64 toolchain is needed) and
+selects the `vendor/bin/aarch64/` binaries.
 
 ## Notes
 

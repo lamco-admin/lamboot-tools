@@ -1,0 +1,11 @@
+# Static information about the filesystems.
+# See fstab(5) for details.
+
+# <file system> <dir> <type> <options> <dump> <pass>
+# /dev/sda2
+UUID=d38d0b5f-2d6a-4115-b997-9c3f0277d000	/         	ext4      	rw,relatime	0 1
+
+# /dev/sda1
+UUID=9A77-A50B      	/boot     	vfat      	rw,relatime,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,shortname=mixed,utf8,errors=remount-ro	0 2
+
+UUID=18C7-38F1 /boot/efi vfat umask=0077,shortname=winnt 0 1

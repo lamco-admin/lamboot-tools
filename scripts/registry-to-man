@@ -37,12 +37,25 @@ mkdir -p "$OUTPUT_DIR"
 # is language-agnostic — only the extraction differs.
 TOOL_SHEBANG="$(head -1 "$TOOL")"
 
-if [[ "$TOOL_SHEBANG" == *python* ]]; then
-    dump=$("$TOOL" --dump-registry 2>/dev/null)
+# A shell tool with its own registry code (lamboot-pve-ovmf-vars, one script with
+# no library beside it) prints the same dump, so it is read the way a Python
+# tool is. Every other shell tool is sourced and asked for its registry.
+STANDALONE_REGISTRY=0
+grep -q '^registry_load()' "$TOOL" && STANDALONE_REGISTRY=1
+
+if [[ "$TOOL_SHEBANG" == *python* || "$STANDALONE_REGISTRY" == 1 ]]; then
+    # =records is the line format this parser reads, where a bare
+    # --dump-registry prints the JSON form (the toolkit's own Python tools).
+    # A tool that still has only the bare flag, like the mirrored
+    # lamboot-inspect, prints the line format for it.
+    dump=$("$TOOL" --dump-registry=records 2>/dev/null)
+    [[ "$dump" == TOOL_NAME=* ]] || dump=$("$TOOL" --dump-registry 2>/dev/null)
 else
 
 # Extract via source in a subshell where we neuter `main`
 # shellcheck disable=SC1090  # dynamic source path for registry extraction
+stripped_tool=$(mktemp) || { echo "cannot make a temporary file" >&2; exit 1; }
+trap 'rm -f "$stripped_tool"' EXIT
 dump=$(
     export LAMBOOT_LIB_DIR="$REPO_ROOT/lib"
     # Override main() BEFORE sourcing the tool so the tool doesn't execute.
@@ -55,14 +68,10 @@ dump=$(
     # `main "$@"` invocation, then source that into a subshell.
     sed -e 's/^main "\$@"$/# main "$@" stripped for registry dump/' \
         -e 's/^main "$@"$/# main "$@" stripped for registry dump/' \
-        "$TOOL" > /tmp/registry-dump-tool.$$.sh
+        "$TOOL" > "$stripped_tool"
 
-    # shellcheck disable=SC1091
-    source /tmp/registry-dump-tool.$$.sh 2>/dev/null || {
-        rm -f /tmp/registry-dump-tool.$$.sh
-        exit 1
-    }
-    rm -f /tmp/registry-dump-tool.$$.sh
+    # shellcheck disable=SC1090
+    source "$stripped_tool" 2>/dev/null || exit 1
 
     # Now _register_subcommands is defined; call it
     _register_subcommands 2>/dev/null
@@ -75,7 +84,9 @@ dump=$(
     # The dispatcher (lamboot-toolkit) sources only the lib, not the help
     # module, so LAMBOOT_HELP_REGISTRY may be unset. Default to empty —
     # downstream logic treats an empty registry as "no subcommands".
-    printf '%s\n' "${LAMBOOT_HELP_REGISTRY:-}"
+    # A literal pipe inside an argument is stored as 0x1D so it can't split the
+    # argument list; the page shows it as a slash, as --dump-registry=records does.
+    printf '%s\n' "${LAMBOOT_HELP_REGISTRY:-}" | tr '\035' '/'
     printf -- '---REGISTRY-END---\n'
 )
 fi
@@ -101,26 +112,64 @@ groff_escape() {
     printf '%s' "$1" \
         | sed 's/\\/\\\\/g' \
         | sed 's/-/\\-/g' \
-        | sed "s/'/\\\\'/g"
+        | sed "s/'/\\\\(aq/g"
 }
 
 # ── Emit groff header ───────────────────────────────────────────────────
 
-today=$(date +%Y-%m-%d)
+# The page's date comes from the build, not the clock: SOURCE_DATE_EPOCH when
+# the packager sets it, otherwise the date of the last commit that touched the
+# tool, otherwise today. The same tree then gives the same page, and `make man`
+# leaves the committed pages alone until a tool changes.
+epoch="${SOURCE_DATE_EPOCH:-}"
+if [[ -z "$epoch" ]]; then
+    epoch=$(git -C "$REPO_ROOT" log -1 --format=%ct -- "$(cd "$(dirname "$TOOL")" && pwd)/$(basename "$TOOL")" 2>/dev/null || true)
+fi
+if [[ -n "$epoch" ]]; then
+    today=$(date -u -d "@$epoch" +%Y-%m-%d)
+else
+    today=$(date -u +%Y-%m-%d)
+fi
+
+# The three tools that live in the LamBoot sources take a smaller set of
+# flags than the suite's shell tools and say so here, in their own words, so
+# the page never lists a flag the tool rejects.
+SYNOPSIS='[\fIGLOBAL FLAGS\fR] [\fISUBCOMMAND\fR] [\fIARGS\fR]'
+NAME_TEXT="part of the lamboot-tools suite"
+OWN_FLAGS=0
+case "$tool_name" in
+    lamboot-pve-monitor)
+        OWN_FLAGS=1
+        NAME_TEXT="read the LamBoot boot health of every Proxmox VM"
+        SYNOPSIS='[\fIOPTIONS\fR]' ;;
+    lamboot-pve-ovmf-vars)
+        OWN_FLAGS=1
+        NAME_TEXT="build the LamBoot OVMF variable store, and read or replace a VM's"
+        SYNOPSIS='[\fIOPTIONS\fR] [\fICERT\fR]
+.br
+.B '"${tool_name}"'
+\fIVERB\fR \fIVMID\fR [\fIARGS\fR]' ;;
+    lamboot-inspect)
+        OWN_FLAGS=1
+        NAME_TEXT="read and judge what LamBoot wrote at the last boot"
+        SYNOPSIS='[\fIGLOBAL FLAGS\fR] \fISUBCOMMAND\fR [\fIARGS\fR]' ;;
+esac
+
+# lamboot-toolkit is the umbrella: its page carries the toolkit version.
+case "$tool_name" in lamboot-toolkit) page_version="${toolkit_version:-$tool_version}" ;; *) page_version="$tool_version" ;; esac
 
 exec > "$OUTPUT_FILE"
 
 cat <<EOF
-.\" ${tool_name}(1) — auto-generated from help registry
-.\" Source: ${TOOL}
-.\" Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)
-.\" DO NOT EDIT — regenerate via \`make man\` or \`scripts/registry-to-man\`.
-.TH "$(printf '%s' "$tool_name" | tr '[:lower:]' '[:upper:]')" "1" "${today}" "${tool_name} ${tool_version}" "lamboot-tools"
+.\" ${tool_name}(1): auto-generated from help registry
+.\" Source: the help registry of ${TOOL_NAME}
+.\" DO NOT EDIT: regenerate via \`make man\` or \`scripts/registry-to-man\`.
+.TH "$(printf '%s' "$tool_name" | tr '[:lower:]' '[:upper:]')" "1" "${today}" "${tool_name} ${page_version}" "lamboot-tools"
 .SH NAME
-${tool_name} \\- part of the lamboot-tools suite
+${tool_name} \\- ${NAME_TEXT}
 .SH SYNOPSIS
 .B ${tool_name}
-[\\fIGLOBAL FLAGS\\fR] [\\fISUBCOMMAND\\fR] [\\fIARGS\\fR]
+${SYNOPSIS}
 .SH DESCRIPTION
 ${tool_name} is part of
 .BR lamboot-tools (7),
@@ -136,6 +185,8 @@ EOF
 
 # ── Emit each subcommand ────────────────────────────────────────────────
 
+options_seen=()
+
 # Registry records are separated by newlines; fields by 0x1F.
 # Field order per lib/lamboot-toolkit-help.sh:
 #   1=name 2=aliases 3=category 4=summary 5=syntax 6=args
@@ -150,6 +201,9 @@ while IFS= read -r record; do
                        <<< "$record"
 
     [[ -z "$name" ]] && continue
+
+    # What the OPTIONS and EXAMPLES sections below are built from.
+    options_seen+=("$(printf '%s\x1f%s\x1f%s' "$name" "$args" "$examples")")
 
     cat <<EOF
 .SS $(groff_escape "$name")
@@ -253,6 +307,7 @@ EOF
     [[ "$offline" == "true" ]] && local_offline_txt="Yes \\- supports \\fB\\-\\-offline\\fR \\fIDISK\\fR"
     local_root_txt="Runs unprivileged"
     [[ "$root" == "true" ]] && local_root_txt="Requires root (sudo)"
+    [[ "$root" == when:* ]] && local_root_txt="Requires root only when $(groff_escape "${root#when:}")"
 
     cat <<EOF
 .B OFFLINE:
@@ -290,51 +345,173 @@ EOF
 
 done <<< "$registry"
 
+# ── OPTIONS: every flag the subcommands document, once ─────────────────
+
+# A flag several subcommands take is listed once, with the first description,
+# and the subcommands that take it. Positional arguments stay on the
+# subcommand's own entry.
+declare -A opt_desc=() opt_subs=()
+opt_order=()
+for entry in "${options_seen[@]}"; do
+    IFS=$'\x1f' read -r sub_name sub_args _sub_examples <<< "$entry"
+    [[ -n "$sub_args" ]] || continue
+    IFS='|' read -ra sub_arg_arr <<< "$sub_args"
+    for a in "${sub_arg_arr[@]}"; do
+        a_name="${a%%:*}"
+        [[ "$a_name" == -* ]] || continue
+        a_key="${a_name%% *}"
+        if [[ -z "${opt_desc[$a_key]+x}" ]]; then
+            opt_desc[$a_key]="${a#*:}"
+            opt_order+=("$a_key|$a_name")
+            opt_subs[$a_key]="$sub_name"
+        else
+            opt_subs[$a_key]+=", $sub_name"
+        fi
+    done
+done
+
+if [[ ${#opt_order[@]} -gt 0 ]]; then
+    printf '.SH OPTIONS\n'
+    printf "Each option is listed once. A subcommand's own entry above shows the options it takes.\n"
+    for o in "${opt_order[@]}"; do
+        o_key="${o%%|*}"
+        o_name="${o#*|}"
+        printf '.TP\n.B %s\n%s\n' "$(groff_escape "$o_name")" "$(groff_escape "${opt_desc[$o_key]}")"
+        if [[ "${opt_subs[$o_key]}" == *,* ]]; then
+            printf '.br\nTaken by: %s.\n' "$(groff_escape "${opt_subs[$o_key]}")"
+        fi
+    done
+fi
+
+# ── EXAMPLES: every example the registry holds, by subcommand ───────────
+
+have_examples=0
+for entry in "${options_seen[@]}"; do
+    IFS=$'\x1f' read -r _n _a sub_examples <<< "$entry"
+    [[ -n "$sub_examples" ]] && have_examples=1
+done
+if [[ $have_examples -eq 1 ]]; then
+    printf '.SH EXAMPLES\n'
+    for entry in "${options_seen[@]}"; do
+        IFS=$'\x1f' read -r sub_name _a sub_examples <<< "$entry"
+        [[ -n "$sub_examples" ]] || continue
+        printf '.SS %s\n.nf\n' "$(groff_escape "$sub_name")"
+        IFS=$'\x1e' read -ra ex_list <<< "${sub_examples//||/$'\x1e'}"
+        for ex in "${ex_list[@]}"; do
+            [[ -n "$ex" ]] && printf '%s\n' "$(groff_escape "$ex")"
+        done
+        printf '.fi\n'
+    done
+fi
+
+# ── The tools of the LamBoot sources: their own flags and exit codes ────
+
+if [[ "$OWN_FLAGS" == 1 ]]; then
+    case "$tool_name" in
+        lamboot-pve-monitor)
+            own_exit='.TP
+.B 0
+Done; with \fB\-\-exit\-code\fR every VM is healthy
+.TP
+.B 1
+Not a Proxmox node, or the configuration can'"'"'t be read; with \fB\-\-exit\-code\fR a warning or an unknown state
+.TP
+.B 2
+A usage error; with \fB\-\-exit\-code\fR a crash loop or an unreadable volume' ;;
+        lamboot-pve-ovmf-vars)
+            own_exit='.TP
+.B 0
+Done
+.TP
+.B 1
+An error
+.TP
+.B 4
+Refused: the VM is running' ;;
+        *)
+            own_exit='.TP
+.B 0
+Success
+.TP
+.B 1
+Fatal error
+.TP
+.B 2
+Partial: some artifacts could be judged and some could not, or a problem was found
+.TP
+.B 3
+Nothing to judge
+.TP
+.B 4
+Refused: an integrity violation under \fB\-\-strict\fR
+.TP
+.B 7
+Requires root: the ESP can'"'"'t be read by this user' ;;
+    esac
+    printf '.SH EXIT STATUS\n%s\n' "$own_exit"
+    if [[ "$tool_name" == lamboot-inspect ]]; then
+        cat <<'EOF'
+.SH GLOBAL FLAGS
+Every subcommand accepts these.
+.TP
+.BR \-\-help ", " \-h
+Show the subcommand's page
+.TP
+.B \-\-json
+Emit the shared JSON envelope
+.TP
+.BI \-\-esp " PATH"
+ESP mount point (default: auto-detect /boot/efi, /efi, /boot)
+.TP
+.BR \-\-quiet ", " \-q
+Only warnings and errors
+.TP
+.BR \-\-verbose ", " \-v
+Extra informational output
+.TP
+.B \-\-no\-color
+Disable ANSI color
+.PP
+The program also takes \fB\-\-version\fR, \fB\-\-json\-schema\fR and \fB\-\-dump\-registry\fR[=records].
+EOF
+    else
+        printf '.SH ENVIRONMENT\n.TP\n.B LAMBOOT_TOOLKIT_VERSION\nThe lamboot-tools version reported by \\fB\\-\\-version\\fR (read from the installed library when unset).\n'
+    fi
+    cat <<EOF
+.SH SEE ALSO
+.BR lamboot-tools (7),
+.BR lamboot-pve-setup (1),
+.BR lamboot-pve-fleet (1),
+.BR lamboot-pve-migrate (1)
+.SH AUTHORS
+The lamboot-tools suite is developed by
+.B Lamco Development LLC
+(https://lamco.io). Source:
+.UR https://github.com/lamco-admin/lamboot-tools
+.UE
+.SH LICENSE
+MIT OR Apache-2.0
+EOF
+    exit 0
+fi
+
 # ── Emit global flags section ───────────────────────────────────────────
 
 cat <<EOF
 .SH GLOBAL FLAGS
 Every subcommand accepts these universal flags (documented in
 .BR lamboot-tools (7)):
-.TP
-.BR \\-\\-help ", " \\-h
-Show inline help
-.TP
-.B \\-\\-version
-Print tool and toolkit version
-.TP
-.B \\-\\-json
-Emit unified JSON output (schema v1)
-.TP
-.B \\-\\-json-schema
-Print the JSON schema this tool emits
-.TP
-.BR \\-\\-verbose ", " \\-v
-Informational output beyond the default
-.TP
-.BR \\-\\-quiet ", " \\-q
-Only warnings and errors
-.TP
-.B \\-\\-no-color
-Disable ANSI color (auto on non-TTY)
-.TP
-.B \\-\\-dry-run
-Print planned actions without executing
-.TP
-.BR \\-\\-yes ", " \\-y
-Answer yes to interactive prompts
-.TP
-.B \\-\\-force
-Skip safety checks (per-subcommand semantics)
-.TP
-.B \\-\\-auto
-Non-interactive full automation (implies \\fB\\-\\-yes\\fR)
-.TP
-.BI \\-\\-offline " DISK"
-Operate on an unmounted disk or image
-.TP
-.B \\-\\-suggest-next-command
-Print the recommended follow-up command
+EOF
+
+# The list is the one the inline help prints, so the two can't drift.
+while IFS= read -r line; do
+    [[ "$line" == "  -"* ]] || continue
+    flag="${line:2:22}"
+    flag="${flag%"${flag##*[![:space:]]}"}"
+    printf '.TP\n.B %s\n%s\n' "$(groff_escape "$flag")" "$(groff_escape "${line:25}")"
+done < <(bash -c 'source "$1/lamboot-toolkit-lib.sh"; source "$1/lamboot-toolkit-help.sh"; print_global_flags' _ "$REPO_ROOT/lib")
+
+cat <<EOF
 .SH EXIT STATUS
 .TP
 .B 0
@@ -360,6 +537,12 @@ Operation does not apply to this system
 .TP
 .B 7
 Required tool or capability is missing
+.TP
+.B 8
+Another lamboot run holds the lock
+.TP
+.B 127
+The shared library couldn't be loaded
 .SH FILES
 .TP
 .I /usr/lib/lamboot-tools/lamboot-toolkit-lib.sh

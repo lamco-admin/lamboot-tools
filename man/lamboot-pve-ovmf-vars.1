@@ -1,0 +1,524 @@
+.\" lamboot-pve-ovmf-vars(1): auto-generated from help registry
+.\" Source: the help registry of lamboot-pve-ovmf-vars
+.\" DO NOT EDIT: regenerate via `make man` or `scripts/registry-to-man`.
+.TH "LAMBOOT-PVE-OVMF-VARS" "1" "2026-12-27" "lamboot-pve-ovmf-vars 0.17.1" "lamboot-tools"
+.SH NAME
+lamboot-pve-ovmf-vars \- build the LamBoot OVMF variable store, and read or replace a VM's
+.SH SYNOPSIS
+.B lamboot-pve-ovmf-vars
+[\fIOPTIONS\fR] [\fICERT\fR]
+.br
+.B lamboot-pve-ovmf-vars
+\fIVERB\fR \fIVMID\fR [\fIARGS\fR]
+.SH DESCRIPTION
+lamboot-pve-ovmf-vars is part of
+.BR lamboot-tools (7),
+"The Linux UEFI boot toolkit." See that page for suite-level conventions
+and cross-tool composition.
+.PP
+This page documents every subcommand registered in lamboot-pve-ovmf-vars's help
+registry. Every subcommand is also accessible via
+.BI "lamboot-pve-ovmf-vars help " SUBCOMMAND
+at runtime.
+.SH SUBCOMMANDS
+.SS build
+.PP
+.I Build an OVMF VARS file whose db trusts LamBoot\(aqs certificate next to Microsoft\(aqs CAs
+.PP
+.B Category:
+Commands
+.br
+.B Maturity:
+beta
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-pve\-ovmf\-vars [\-\-cert FILE] [\-\-output FILE] [\-\-template FILE] [\-\-dbx FILE]... [\-\-ms\-certs DIR] [\-\-virt\-fw\-vars PATH] [CERT]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-cert FILE
+LamBoot db certificate, PEM or DER (default: keys/db.crt). A bare CERT argument means the same, for older callers
+.TP
+.B \-\-output FILE
+Where to write the result (default: dist/OVMF_VARS_lamboot.fd). The file is replaced only after the build is verified
+.TP
+.B \-\-template FILE
+OVMF VARS template with a PK enrolled; its PK is kept. Default: the first of /usr/share/OVMF/OVMF_VARS_4M.ms.fd, /usr/share/qemu/OVMF_VARS_4M.ms.fd, /usr/share/edk2/ovmf/OVMF_VARS.ms.fd
+.TP
+.B \-\-dbx FILE
+Authenticated dbx update (.efiauth2 or DBXUpdate.bin) from github.com/microsoft/secureboot_objects. Repeatable: the first replaces dbx, later ones are merged into it. Default: the dbx at a pinned commit, downloaded into ${XDG_CACHE_HOME:\-~/.cache}/lamboot/secureboot_objects/ and refused unless its sha256 matches the pinned value. Use this option when building offline
+.TP
+.B \-\-ms\-certs DIR
+Directory holding the seven Microsoft certificates, PEM or DER, under any names (for example a secureboot_objects checkout\(aqs PreSignedObjects). Default: the certificates bundled with virt\-firmware. Each one is matched by its pinned SHA\-256 fingerprint
+.TP
+.B \-\-virt\-fw\-vars PATH
+virt\-fw\-vars to run. Default: $VIRT_FW_VARS, then ~/.local/bin, then PATH. A ~/.local/bin copy is used only if it and its directory belong to root or to you and nobody else can write them. Anything in /tmp or /var/tmp needs this option, because the file runs as whoever runs the build, which on a Proxmox host is root
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-pve\-ovmf\-vars \-\-cert keys/db.der
+lamboot\-pve\-ovmf\-vars \-\-cert keys/db.der \-\-output /var/tmp/OVMF_VARS_lamboot.fd \-\-virt\-fw\-vars /var/tmp/virt\-fw\-venv/bin/virt\-fw\-vars
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Starts from a distribution\(aqs Microsoft\-enrolled OVMF VARS template and keeps its PK. The result holds the Microsoft KEK CA 2011 and KEK 2K CA 2023 next to the template\(aqs own KEK, db with the Windows, UEFI and Option ROM CAs of both generations and LamBoot\(aqs certificate, and Microsoft\(aqs current x64 dbx in place of the template\(aqs. It needs virt\-firmware 26.10 or later, openssl, curl (without \-\-dbx) and a template. It reads no VM and changes no VM.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+apply,list
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-ovmf-vars/
+.UE
+.RE
+.PP
+.SS list
+.PP
+.I Show a VM\(aqs efidisk, its LamBoot variables and whether db holds LamBoot\(aqs certificate
+.PP
+.B Category:
+Commands
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-pve\-ovmf\-vars list VMID [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B VMID
+The VM to read
+.TP
+.B \-\-json
+Print one JSON record
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-pve\-ovmf\-vars list 101
+sudo lamboot\-pve\-ovmf\-vars list 101 \-\-json
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Reads only. Shows the efidisk volume, its format and size, whether the VM runs, the LamBoot variables it holds and whether db has LamBoot\(aqs certificate. It never starts or stops a VM.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+export,apply
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-ovmf-vars/
+.UE
+.RE
+.PP
+.SS export
+.PP
+.I Copy a VM\(aqs efidisk to a file
+.PP
+.B Category:
+Commands
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-pve\-ovmf\-vars export VMID FILE [\-\-force]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B VMID
+The VM to read
+.TP
+.B FILE
+Where to write the copy (mode 0600)
+.TP
+.B \-\-force
+Replace FILE when it exists
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-pve\-ovmf\-vars export 101 /var/tmp/ovmf\-101.fd
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Reads only, so it works on a running VM. The copy is a variable store you can pass to import, or read with virt\-fw\-vars.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+import,list
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-ovmf-vars/
+.UE
+.RE
+.PP
+.SS import
+.PP
+.I Replace a stopped VM\(aqs efidisk content with a variable store file
+.PP
+.B Category:
+Commands
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-pve\-ovmf\-vars import VMID FILE [\-\-backup\-dir DIR] [\-\-dry\-run]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B VMID
+The VM to change
+.TP
+.B FILE
+A variable store of the same size as the efidisk
+.TP
+.B \-\-backup\-dir DIR
+Where the old content is saved first (default /var/backups/lamboot\-ovmf\-vars)
+.TP
+.B \-\-dry\-run
+Say what would be written and change nothing
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-pve\-ovmf\-vars import 101 /var/tmp/ovmf\-101.fd \-\-dry\-run
+sudo lamboot\-pve\-ovmf\-vars import 101 /var/tmp/ovmf\-101.fd
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Saves the old content in the backup directory before it writes. Refuses a running VM with exit 4. It never starts or stops a VM: stop it yourself first.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+export,apply,reset
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-ovmf-vars/
+.UE
+.RE
+.PP
+.SS apply
+.PP
+.I Write LamBoot\(aqs variable store into a stopped VM\(aqs efidisk
+.PP
+.B Category:
+Commands
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-pve\-ovmf\-vars apply VMID [\-\-vars FILE] [\-\-backup\-dir DIR] [\-\-dry\-run]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B VMID
+The VM to change
+.TP
+.B \-\-vars FILE
+The store to write (default: OVMF_VARS_lamboot.fd in /usr/share/lamboot or /usr/lib/lamboot)
+.TP
+.B \-\-backup\-dir DIR
+Where the old content is saved first (default /var/backups/lamboot\-ovmf\-vars)
+.TP
+.B \-\-dry\-run
+Say what would be written and change nothing
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-pve\-ovmf\-vars apply 101 \-\-dry\-run
+sudo lamboot\-pve\-ovmf\-vars apply 101 \-\-vars ./OVMF_VARS_lamboot.fd
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+The same as import, with LamBoot\(aqs store. Refuses a running VM with exit 4 and never starts or stops one.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+import,build,reset
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-ovmf-vars/
+.UE
+.RE
+.PP
+.SS reset
+.PP
+.I Recreate a stopped VM\(aqs efidisk from the firmware template
+.PP
+.B Category:
+Commands
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-pve\-ovmf\-vars reset VMID [\-\-backup\-dir DIR] [\-\-dry\-run]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B VMID
+The VM to change
+.TP
+.B \-\-backup\-dir DIR
+Where the old content is saved first (default /var/backups/lamboot\-ovmf\-vars)
+.TP
+.B \-\-dry\-run
+Say what would be done and change nothing
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-pve\-ovmf\-vars reset 101 \-\-dry\-run
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Recreates efidisk0 on the same storage with the same efitype, pre\-enrolled\-keys setting and format (a qcow2 efidisk stays qcow2), after saving the old content. Proxmox detaches the old volume into the next free unusedN slot; the tool reads the configuration back and names that slot and volume, and suggests no delete command it can\(aqt tie to the old volume. Refuses a running VM and never starts or stops one.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+import,apply
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-ovmf-vars/
+.UE
+.RE
+.PP
+.SH OPTIONS
+Each option is listed once. A subcommand's own entry above shows the options it takes.
+.TP
+.B \-\-cert FILE
+LamBoot db certificate, PEM or DER (default: keys/db.crt). A bare CERT argument means the same, for older callers
+.TP
+.B \-\-output FILE
+Where to write the result (default: dist/OVMF_VARS_lamboot.fd). The file is replaced only after the build is verified
+.TP
+.B \-\-template FILE
+OVMF VARS template with a PK enrolled; its PK is kept. Default: the first of /usr/share/OVMF/OVMF_VARS_4M.ms.fd, /usr/share/qemu/OVMF_VARS_4M.ms.fd, /usr/share/edk2/ovmf/OVMF_VARS.ms.fd
+.TP
+.B \-\-dbx FILE
+Authenticated dbx update (.efiauth2 or DBXUpdate.bin) from github.com/microsoft/secureboot_objects. Repeatable: the first replaces dbx, later ones are merged into it. Default: the dbx at a pinned commit, downloaded into ${XDG_CACHE_HOME:\-~/.cache}/lamboot/secureboot_objects/ and refused unless its sha256 matches the pinned value. Use this option when building offline
+.TP
+.B \-\-ms\-certs DIR
+Directory holding the seven Microsoft certificates, PEM or DER, under any names (for example a secureboot_objects checkout\(aqs PreSignedObjects). Default: the certificates bundled with virt\-firmware. Each one is matched by its pinned SHA\-256 fingerprint
+.TP
+.B \-\-virt\-fw\-vars PATH
+virt\-fw\-vars to run. Default: $VIRT_FW_VARS, then ~/.local/bin, then PATH. A ~/.local/bin copy is used only if it and its directory belong to root or to you and nobody else can write them. Anything in /tmp or /var/tmp needs this option, because the file runs as whoever runs the build, which on a Proxmox host is root
+.TP
+.B \-\-json
+Print one JSON record
+.TP
+.B \-\-force
+Replace FILE when it exists
+.TP
+.B \-\-backup\-dir DIR
+Where the old content is saved first (default /var/backups/lamboot\-ovmf\-vars)
+.br
+Taken by: import, apply, reset.
+.TP
+.B \-\-dry\-run
+Say what would be written and change nothing
+.br
+Taken by: import, apply, reset.
+.TP
+.B \-\-vars FILE
+The store to write (default: OVMF_VARS_lamboot.fd in /usr/share/lamboot or /usr/lib/lamboot)
+.SH EXAMPLES
+.SS build
+.nf
+lamboot\-pve\-ovmf\-vars \-\-cert keys/db.der
+lamboot\-pve\-ovmf\-vars \-\-cert keys/db.der \-\-output /var/tmp/OVMF_VARS_lamboot.fd \-\-virt\-fw\-vars /var/tmp/virt\-fw\-venv/bin/virt\-fw\-vars
+.fi
+.SS list
+.nf
+sudo lamboot\-pve\-ovmf\-vars list 101
+sudo lamboot\-pve\-ovmf\-vars list 101 \-\-json
+.fi
+.SS export
+.nf
+sudo lamboot\-pve\-ovmf\-vars export 101 /var/tmp/ovmf\-101.fd
+.fi
+.SS import
+.nf
+sudo lamboot\-pve\-ovmf\-vars import 101 /var/tmp/ovmf\-101.fd \-\-dry\-run
+sudo lamboot\-pve\-ovmf\-vars import 101 /var/tmp/ovmf\-101.fd
+.fi
+.SS apply
+.nf
+sudo lamboot\-pve\-ovmf\-vars apply 101 \-\-dry\-run
+sudo lamboot\-pve\-ovmf\-vars apply 101 \-\-vars ./OVMF_VARS_lamboot.fd
+.fi
+.SS reset
+.nf
+sudo lamboot\-pve\-ovmf\-vars reset 101 \-\-dry\-run
+.fi
+.SH EXIT STATUS
+.TP
+.B 0
+Done
+.TP
+.B 1
+An error
+.TP
+.B 4
+Refused: the VM is running
+.SH ENVIRONMENT
+.TP
+.B LAMBOOT_TOOLKIT_VERSION
+The lamboot-tools version reported by \fB\-\-version\fR (read from the installed library when unset).
+.SH SEE ALSO
+.BR lamboot-tools (7),
+.BR lamboot-pve-setup (1),
+.BR lamboot-pve-fleet (1),
+.BR lamboot-pve-migrate (1)
+.SH AUTHORS
+The lamboot-tools suite is developed by
+.B Lamco Development LLC
+(https://lamco.io). Source:
+.UR https://github.com/lamco-admin/lamboot-tools
+.UE
+.SH LICENSE
+MIT OR Apache-2.0

@@ -1,0 +1,19 @@
+EFI/debian/shimx64.efi	size1088816
+EFI/debian/grubx64.efi	size2897344
+EFI/debian/mmx64.efi	size919296
+EFI/debian/fbx64.efi	size123552
+EFI/debian/BOOTX64.CSV
+EFI/debian/grub.cfg
+EFI/BOOT/BOOTX64.EFI	size1088816
+EFI/BOOT/grubx64.efi	size2897344
+EFI/BOOT/mmx64.efi	size919296
+EFI/BOOT/fbx64.efi	size123552
+EFI/LamBoot/reports/boot.json
+EFI/LamBoot/.bootorder-backup
+EFI/LamBoot/lambootx64.efi	size1239352
+EFI/LamBoot/shimx64.efi	size1088816
+EFI/LamBoot/grubx64.efi	size1239352
+EFI/LamBoot/db.der
+EFI/LamBoot/policy.toml
+EFI/LamBoot/.install-manifest
+EFI/LamBoot/mmx64.efi	size919296

@@ -8,9 +8,10 @@
 lamboot-tools: shared-library-lacks-prerequisites [usr/bin/lamboot-capcheck]
 lamboot-tools: shared-library-lacks-prerequisites [usr/bin/lamboot-reader]
 
-# The shared shell library is sourced by the tools, not executed, so it is
-# intentionally non-executable (0644). Same stance as lamboot's esp-deploy.sh.
-lamboot-tools: script-not-executable [usr/lib/lamboot-tools/lamboot-toolkit-lib.sh]
-lamboot-tools: script-not-executable [usr/lib/lamboot-tools/lamboot-toolkit-help.sh]
-lamboot-tools: script-not-executable [usr/lib/lamboot-tools/lamboot-capcheck-bridge.sh]
-lamboot-tools: script-not-executable [usr/lib/lamboot-tools/esp-deploy.sh]
+# Static linking is the reason the binaries are bundled (see above).
+lamboot-tools: statically-linked-binary [usr/bin/lamboot-capcheck]
+lamboot-tools: statically-linked-binary [usr/bin/lamboot-reader]
+
+# The shared shell libraries are sourced by the tools, not executed, so they are
+# intentionally non-executable (0644). A pattern, so a new library file needs no line.
+lamboot-tools: script-not-executable [usr/lib/lamboot-tools/*.sh]

@@ -1,0 +1,15 @@
+# Each tool as lamboot-tools 0.9.2 released it (commit d6fa4fc): name, version, and the
+# SHA-256 of its file (lamboot-nvram: of its package's Python files, concatenated in name order).
+lamboot-backup	0.7.2	759138efbd1f018490d7ac4842659a6e9b6979a8d272625bbbd3b3dd6e75a562
+lamboot-diagnose	0.7.3	6a3daded38fa6167ba91dbabfa69b7e83e9adf5793a557fc6f4ae61ee88f4b05
+lamboot-doctor	0.8.0	ef54ee0413c6e698d5a723d2fab5a017cd25b20c16c1411accda4883bd6f027b
+lamboot-esp	0.7.2	88480dff4e4f1a32d69d62c0af54aeec62485be473735b7c6a8f88ec270dfb8b
+lamboot-migrate	0.7.6	d0a62397adcb0872294075a5d251467b1a036640f35de0ef07ba9434a2bd47ba
+lamboot-nvram	0.1.0	a49e4990d6cc75677ba06f1d6b69288f27e012e7390f680a3e2d7b967ac476bd
+lamboot-pve-fleet	0.8.0	99613a4ba01b9652dcc86386454419f14443bab04e6e16c13496f6b8336c7bc6
+lamboot-pve-migrate	0.1.0	613f152abc310a4e20840f10ae51072527da608006584c0b9c7c7bd1c4c0530a
+lamboot-pve-setup	0.7.2	a8c7470f8ad861025ec04f1da48bef186efee48059c9aaad9de18d5de6659631
+lamboot-repair	0.7.2	deeb4dc0c90f2dfe9770bf63818517e7d323c8a623e1b8feaf0d8c69cb4f103f
+lamboot-signing-keys	0.7.2	89f939ae75126f9ee0886df60a5e393e9480e8969d4afef9888d2d282cea30f0
+lamboot-toolkit	0.7.2	3755ebeb4cffa30664d0e2354d66f7320e48e561e40ed2f1b0e1161b131ab3e0
+lamboot-uki-build	0.7.2	56615461dd5e8944b2cd27ee39fff7dc66170b041bb3188e5fe7b51495598ce3

@@ -1,0 +1,891 @@
+.\" lamboot-inspect(1): auto-generated from help registry
+.\" Source: the help registry of lamboot-inspect
+.\" DO NOT EDIT: regenerate via `make man` or `scripts/registry-to-man`.
+.TH "LAMBOOT-INSPECT" "1" "2026-12-25" "lamboot-inspect 0.17.1" "lamboot-tools"
+.SH NAME
+lamboot-inspect \- read and judge what LamBoot wrote at the last boot
+.SH SYNOPSIS
+.B lamboot-inspect
+[\fIGLOBAL FLAGS\fR] \fISUBCOMMAND\fR [\fIARGS\fR]
+.SH DESCRIPTION
+lamboot-inspect is part of
+.BR lamboot-tools (7),
+"The Linux UEFI boot toolkit." See that page for suite-level conventions
+and cross-tool composition.
+.PP
+This page documents every subcommand registered in lamboot-inspect's help
+registry. Every subcommand is also accessible via
+.BI "lamboot-inspect help " SUBCOMMAND
+at runtime.
+.SH SUBCOMMANDS
+.SS trust\-log
+.PP
+.I Parse and render the LamBoot trust log
+.PP
+.B Category:
+Diagnostics
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-inspect trust\-log [\-\-path FILE] [\-\-format text|json|timeline|stats] [\-\-event NAME] [\-\-errors\-only] [\-\-no\-sha] [\-\-strict] [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-path FILE
+Trust log path (default: auto\-detect on the ESP)
+.TP
+.B \-\-format FMT
+Render mode — text (default), json, timeline, stats
+.TP
+.B \-\-event NAME
+Show only events of this name
+.TP
+.B \-\-errors\-only
+Show only failures and warnings
+.TP
+.B \-\-no\-sha
+Omit sha256 digest columns
+.TP
+.B \-\-strict
+Exit UNSAFE (4) if the log has schema/integrity violations
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-inspect trust\-log
+lamboot\-inspect trust\-log \-\-format timeline
+lamboot\-inspect trust\-log \-\-errors\-only \-\-json
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Read\-only. Parses /loader/boot\-trust.log, or /EFI/LamBoot/reports/trust.log on firmware where LamBoot moves it. \-\-json emits the shared toolkit envelope; \-\-format json emits the detailed event view.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root only when the ESP is mounted so that only root can read it
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+summary,diagnose,boot\-log
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-inspect/
+.UE
+.RE
+.PP
+.SS boot\-log
+.PP
+.I Parse and render the human\-readable boot log
+.PP
+.B Category:
+Diagnostics
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-inspect boot\-log [\-\-path FILE] [\-\-level DEBUG|INFO|WARN|ERROR] [\-\-errors\-only] [\-\-format text|json] [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-path FILE
+boot.log path (default: auto\-detect on the ESP)
+.TP
+.B \-\-level LEVEL
+Show only entries at this level
+.TP
+.B \-\-errors\-only
+Show only warnings and errors
+.TP
+.B \-\-format FMT
+Render mode — text (default) or json
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-inspect boot\-log
+lamboot\-inspect boot\-log \-\-errors\-only
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Read\-only. Parses /EFI/LamBoot/reports/boot.log with optional phase timing.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root only when the ESP is mounted so that only root can read it
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+trust\-log,summary
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-inspect/
+.UE
+.RE
+.PP
+.SS summary
+.PP
+.I One\-screen overview of the last boot (all artefacts)
+.PP
+.B Category:
+Diagnostics
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-inspect summary [\-\-trust\-path FILE] [\-\-boot\-path FILE] [\-\-report\-path FILE] [\-\-audit\-path FILE] [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-trust\-path FILE
+Override the trust log path
+.TP
+.B \-\-boot\-path FILE
+Override the boot.log path
+.TP
+.B \-\-report\-path FILE
+Override the boot.json path
+.TP
+.B \-\-audit\-path FILE
+Override the audit.log path
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-inspect summary
+lamboot\-inspect summary \-\-json
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Read\-only. Reads the trust log, boot log, boot.json, and audit.log when present. An artefact that exists and can\(aqt be read is reported as \(aqrequires root\(aq (exit 7 when nothing could be read), one that can\(aqt be parsed is an error finding (exit 2), and a boot.json from LamBoot before 0.11.1, which carried unescaped backslashes, is recovered with a warning. Exit 3 when the host has no LamBoot artefacts.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root only when the ESP is mounted so that only root can read it
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+diagnose,trust\-log
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-inspect/
+.UE
+.RE
+.PP
+.SS verify
+.PP
+.I Verify LamBoot\(aqs public claims are backed by code
+.PP
+.B Category:
+Diagnostics
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-inspect verify [\-\-repo DIR] [\-\-verbose] [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-repo DIR
+Path to a LamBoot source checkout (default: current directory)
+.TP
+.B \-\-verbose
+Include the specification references
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-inspect verify \-\-repo /path/to/lamboot
+lamboot\-inspect verify \-\-json
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Read\-only. Checks each website claim against the code path that substantiates it.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+summary
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-inspect/
+.UE
+.RE
+.PP
+.SS dump
+.PP
+.I Produce a diagnostic bundle (tar.gz) for bug reports
+.PP
+.B Category:
+Diagnostics
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-inspect dump [\-\-output FILE] [\-\-esp PATH] [\-\-no\-redact] [\-\-print\-manifest]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-output FILE
+Output bundle path (default: lamboot\-inspect\-dump\-<ts>.tar.gz)
+.TP
+.B \-\-esp PATH
+ESP mount point (override auto\-detection)
+.TP
+.B \-\-no\-redact
+Keep hostname, machine\-id, UUIDs, root=/resume= values and MOK details (redacted by default)
+.TP
+.B \-\-print\-manifest
+Print the sha256 manifest of collected files
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-inspect dump
+sudo lamboot\-inspect dump \-o /tmp/bundle.tar.gz
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Read\-only with respect to system state. Collects the ESP diagnostic artefacts into one archive, written mode 0600 as a new file and redacted by default; redaction.json in the bundle lists the rules applied. Exit 2 when the ESP couldn\(aqt be read (run it with sudo).
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root only when the ESP is mounted so that only root can read it
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+summary
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-inspect/
+.UE
+.RE
+.PP
+.SS show
+.PP
+.I Show one trust\-log event in detail
+.PP
+.B Category:
+Diagnostics
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-inspect show EVENT_ID [\-\-path FILE] [\-\-boot N]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B EVENT_ID
+Sequence number, event name, or image path
+.TP
+.B \-\-path FILE
+Override the trust log path
+.TP
+.B \-\-boot N
+Which boot in the log to read, 1 for the oldest (default: the last)
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-inspect show image_loaded_native
+lamboot\-inspect show 21
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Read\-only. Prints every field of the matching event in the last boot, or in boot N with \-\-boot.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root only when the ESP is mounted so that only root can read it
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+trust\-log
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-inspect/
+.UE
+.RE
+.PP
+.SS diagnose
+.PP
+.I Analyse the last boot and report problems + recommendations
+.PP
+.B Category:
+Diagnostics
+.br
+.B Maturity:
+beta
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-inspect diagnose [\-\-path FILE] [\-\-boot\-path FILE] [\-\-esp PATH] [\-\-severity info|warn|error] [\-\-format text|json] [\-\-explain] [\-\-strict] [\-\-quiet] [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-path FILE
+Trust log path (default: auto\-detect on the ESP)
+.TP
+.B \-\-boot\-path FILE
+The boot report (boot.json) to read beside the trust log
+.TP
+.B \-\-format FORMAT
+text (the default) or json; \-\-json is the shared envelope
+.TP
+.B \-\-severity LEVEL
+Minimum severity to report (default: info)
+.TP
+.B \-\-explain
+Include the event evidence each finding derives from
+.TP
+.B \-\-strict
+Treat trust\-log integrity violations as UNSAFE (exit 4)
+.TP
+.B \-\-quiet
+Print the one\-line verdict, then the findings at warning and above, one per line
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-inspect diagnose
+lamboot\-inspect diagnose \-\-severity warn \-\-json
+sudo lamboot\-inspect diagnose \-\-explain
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Read\-only. Maps trust\-log events to findings + recommendations. Exit: 0 clean or warnings only, 2 problems found (or an artefact that couldn\(aqt be parsed), 3 no trust log to judge (a host that never booted LamBoot), 4 an integrity violation under \-\-strict, 7 the ESP can\(aqt be read (requires root). \-\-quiet prints \(aqlamboot\-inspect: verdict=<ok|warn|fail> events=<n> verified_via=<token> kernel_sha256=<12 hex> boot=<12 hex>\(aq first; lamboot\-inspect.service runs it.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root only when the ESP is mounted so that only root can read it
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+trust\-log,summary,history
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-inspect/
+.UE
+.RE
+.PP
+.SS history
+.PP
+.I List retained past boots with a per\-boot trust verdict
+.PP
+.B Category:
+Diagnostics
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-inspect history [\-\-path DIR] [\-\-limit N] [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-path DIR
+History directory (default: ESP /loader/lamboot/history)
+.TP
+.B \-\-limit N
+Show at most N past boots
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-inspect history
+lamboot\-inspect history \-\-limit 5 \-\-json
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Read\-only. Each retained boot gets a clean/warnings/problems verdict via the diagnose rules.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root only when the ESP is mounted so that only root can read it
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+diff,diagnose
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-inspect/
+.UE
+.RE
+.PP
+.SS diff
+.PP
+.I Compare two boots and flag regressions (trust, kernel, preflight)
+.PP
+.B Category:
+Diagnostics
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-inspect diff [\-\-from BOOT] [\-\-to BOOT] [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-from BOOT
+Baseline boot log (default: previous retained boot)
+.TP
+.B \-\-to BOOT
+Comparison boot log (default: current boot\-trust.log)
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-inspect diff
+lamboot\-inspect diff \-\-json
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Flags: verified_via downgrade (e.g. shim_mok \-> degraded_trust_sb_off), changed kernel sha256, new preflight issues. Read\-only.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root only when the ESP is mounted so that only root can read it
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+history,diagnose
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-inspect/
+.UE
+.RE
+.PP
+.SS attest
+.PP
+.I Surface measured\-boot state and export a boot attestation
+.PP
+.B Category:
+Diagnostics
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-inspect attest [\-\-path FILE] [\-\-out FILE] [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-out FILE
+Write the attestation document (boot identity + sha + PCRs) to FILE
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-inspect attest
+lamboot\-inspect attest \-\-out /tmp/boot.attest.json
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Reads kernel_measured/cmdline_measured PCR events; reports measured boot unavailable on TPM\-less systems. Read\-only.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root only when the ESP is mounted so that only root can read it
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+diagnose,verify
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-inspect/
+.UE
+.RE
+.PP
+.SH OPTIONS
+Each option is listed once. A subcommand's own entry above shows the options it takes.
+.TP
+.B \-\-path FILE
+Trust log path (default: auto\-detect on the ESP)
+.br
+Taken by: trust\-log, boot\-log, show, diagnose, history.
+.TP
+.B \-\-format FMT
+Render mode — text (default), json, timeline, stats
+.br
+Taken by: trust\-log, boot\-log, diagnose.
+.TP
+.B \-\-event NAME
+Show only events of this name
+.TP
+.B \-\-errors\-only
+Show only failures and warnings
+.br
+Taken by: trust\-log, boot\-log.
+.TP
+.B \-\-no\-sha
+Omit sha256 digest columns
+.TP
+.B \-\-strict
+Exit UNSAFE (4) if the log has schema/integrity violations
+.br
+Taken by: trust\-log, diagnose.
+.TP
+.B \-\-level LEVEL
+Show only entries at this level
+.TP
+.B \-\-trust\-path FILE
+Override the trust log path
+.TP
+.B \-\-boot\-path FILE
+Override the boot.log path
+.br
+Taken by: summary, diagnose.
+.TP
+.B \-\-report\-path FILE
+Override the boot.json path
+.TP
+.B \-\-audit\-path FILE
+Override the audit.log path
+.TP
+.B \-\-repo DIR
+Path to a LamBoot source checkout (default: current directory)
+.TP
+.B \-\-verbose
+Include the specification references
+.TP
+.B \-\-output FILE
+Output bundle path (default: lamboot\-inspect\-dump\-<ts>.tar.gz)
+.TP
+.B \-\-esp PATH
+ESP mount point (override auto\-detection)
+.TP
+.B \-\-no\-redact
+Keep hostname, machine\-id, UUIDs, root=/resume= values and MOK details (redacted by default)
+.TP
+.B \-\-print\-manifest
+Print the sha256 manifest of collected files
+.TP
+.B \-\-boot N
+Which boot in the log to read, 1 for the oldest (default: the last)
+.TP
+.B \-\-severity LEVEL
+Minimum severity to report (default: info)
+.TP
+.B \-\-explain
+Include the event evidence each finding derives from
+.TP
+.B \-\-quiet
+Print the one\-line verdict, then the findings at warning and above, one per line
+.TP
+.B \-\-limit N
+Show at most N past boots
+.TP
+.B \-\-from BOOT
+Baseline boot log (default: previous retained boot)
+.TP
+.B \-\-to BOOT
+Comparison boot log (default: current boot\-trust.log)
+.TP
+.B \-\-out FILE
+Write the attestation document (boot identity + sha + PCRs) to FILE
+.SH EXAMPLES
+.SS trust\-log
+.nf
+lamboot\-inspect trust\-log
+lamboot\-inspect trust\-log \-\-format timeline
+lamboot\-inspect trust\-log \-\-errors\-only \-\-json
+.fi
+.SS boot\-log
+.nf
+lamboot\-inspect boot\-log
+lamboot\-inspect boot\-log \-\-errors\-only
+.fi
+.SS summary
+.nf
+lamboot\-inspect summary
+lamboot\-inspect summary \-\-json
+.fi
+.SS verify
+.nf
+lamboot\-inspect verify \-\-repo /path/to/lamboot
+lamboot\-inspect verify \-\-json
+.fi
+.SS dump
+.nf
+sudo lamboot\-inspect dump
+sudo lamboot\-inspect dump \-o /tmp/bundle.tar.gz
+.fi
+.SS show
+.nf
+lamboot\-inspect show image_loaded_native
+lamboot\-inspect show 21
+.fi
+.SS diagnose
+.nf
+lamboot\-inspect diagnose
+lamboot\-inspect diagnose \-\-severity warn \-\-json
+sudo lamboot\-inspect diagnose \-\-explain
+.fi
+.SS history
+.nf
+lamboot\-inspect history
+lamboot\-inspect history \-\-limit 5 \-\-json
+.fi
+.SS diff
+.nf
+lamboot\-inspect diff
+lamboot\-inspect diff \-\-json
+.fi
+.SS attest
+.nf
+lamboot\-inspect attest
+lamboot\-inspect attest \-\-out /tmp/boot.attest.json
+.fi
+.SH EXIT STATUS
+.TP
+.B 0
+Success
+.TP
+.B 1
+Fatal error
+.TP
+.B 2
+Partial: some artifacts could be judged and some could not, or a problem was found
+.TP
+.B 3
+Nothing to judge
+.TP
+.B 4
+Refused: an integrity violation under \fB\-\-strict\fR
+.TP
+.B 7
+Requires root: the ESP can't be read by this user
+.SH GLOBAL FLAGS
+Every subcommand accepts these.
+.TP
+.BR \-\-help ", " \-h
+Show the subcommand's page
+.TP
+.B \-\-json
+Emit the shared JSON envelope
+.TP
+.BI \-\-esp " PATH"
+ESP mount point (default: auto-detect /boot/efi, /efi, /boot)
+.TP
+.BR \-\-quiet ", " \-q
+Only warnings and errors
+.TP
+.BR \-\-verbose ", " \-v
+Extra informational output
+.TP
+.B \-\-no\-color
+Disable ANSI color
+.PP
+The program also takes \fB\-\-version\fR, \fB\-\-json\-schema\fR and \fB\-\-dump\-registry\fR[=records].
+.SH SEE ALSO
+.BR lamboot-tools (7),
+.BR lamboot-pve-setup (1),
+.BR lamboot-pve-fleet (1),
+.BR lamboot-pve-migrate (1)
+.SH AUTHORS
+The lamboot-tools suite is developed by
+.B Lamco Development LLC
+(https://lamco.io). Source:
+.UR https://github.com/lamco-admin/lamboot-tools
+.UE
+.SH LICENSE
+MIT OR Apache-2.0

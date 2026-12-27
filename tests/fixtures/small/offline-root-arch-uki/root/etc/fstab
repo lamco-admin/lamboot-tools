@@ -1,0 +1,2 @@
+UUID=7777-8888 /boot vfat rw 0 2
+UUID=bfada2e1-70b7-4ca9-a89b-061ccff27982 / ext4 rw 0 1

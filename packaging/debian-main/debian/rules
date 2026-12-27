@@ -1,0 +1,55 @@
+#!/usr/bin/make -f
+# lamboot-tools for Debian: the shell and Python suite, installed by the
+# upstream Makefile. The two prebuilt component binaries and the copy of
+# lamboot-inspect are not in this source (see debian/copyright).
+
+# SOURCE_DATE_EPOCH, from the changelog when the build doesn't set it.
+include /usr/share/dpkg/pkg-info.mk
+
+P := debian/lamboot-tools
+
+%:
+	dh $@ --with python3
+
+override_dh_auto_build:
+	$(MAKE) build-sourced PREFIX=/usr
+
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	python3 -m pytest -q tools/tests
+	bats tests/*.bats
+endif
+
+override_dh_auto_install:
+	# If we ran the tests, we adjusted the mtimes of these dirs, so always
+	# force them to a fixed time for reproducibility.
+	touch -d@$(SOURCE_DATE_EPOCH) \
+		$(CURDIR)/tools/lamboot_nvram \
+		$(CURDIR)/tools/lamboot_toolkit
+	$(MAKE) install DESTDIR=$(CURDIR)/$(P) PREFIX=/usr INSTALL_FIRMWARE=0
+	# Pages for programs this package doesn't install: the two component
+	# binaries. (The Proxmox VE companion is a separate install and isn't in
+	# Debian main.)
+	rm -f $(P)/usr/share/man/man1/lamboot-capcheck.1 \
+	      $(P)/usr/share/man/man1/lamboot-reader.1
+	# So that "lamboot-toolkit verify" doesn't take what debian/copyright
+	# leaves out for a broken install.
+	printf '%s\n' lamboot-inspect lamboot-capcheck lamboot-reader > $(CURDIR)/$(P)/usr/lib/lamboot-tools/tools-left-out
+	# debian/copyright and dh_installchangelogs cover these.
+	rm -f $(P)/usr/share/doc/lamboot-tools/LICENSE-MIT \
+	      $(P)/usr/share/doc/lamboot-tools/LICENSE-APACHE \
+	      $(P)/usr/share/doc/lamboot-tools/CHANGELOG.md
+
+# The post-boot verdict unit is enabled. The package leaves lamboot-inspect out
+# (its source is LamBoot's), and the unit's ConditionPathExists skips it, not
+# fails it, where that binary is absent.
+override_dh_installsystemd:
+	dh_installsystemd --no-start --name=lamboot-inspect lamboot-inspect.service
+
+override_dh_installchangelogs:
+	dh_installchangelogs CHANGELOG.md
+
+# make clean also removes the .pytest_cache the test run leaves, which would
+# otherwise make dpkg-source refuse the tree.
+override_dh_auto_clean:
+	$(MAKE) clean || true

@@ -12,21 +12,35 @@ Vcs-Git: https://github.com/lamco-admin/lamboot-tools.git
 Package: lamboot-tools
 Architecture: amd64 arm64
 Depends: ${misc:Depends},
-         bash (>= 4.0),
+         bash (>= 4.3),
          python3,
-         gawk,
          efibootmgr,
          dosfstools
 Breaks: lamboot (<< 0.17.0)
-Recommends: gdisk,
+Provides: lamboot-capcheck,
+          lamboot-reader
+Conflicts: lamboot-capcheck,
+           lamboot-reader
+Replaces: lamboot-capcheck,
+          lamboot-reader
+Recommends: lamboot-migrate (= ${source:Version}),
+            gdisk,
+            parted,
             jq,
             rsync,
             file,
+            openssl,
+            binutils,
+            python3-virt-firmware,
             mokutil,
-            sbsigntool
-Suggests: qemu-utils,
+            sbsigntool,
+            bubblewrap
+Suggests: lamboot (>= 0.16.0),
+          qemu-utils,
           tpm2-tools,
-          systemd-ukify
+          systemd-ukify,
+          cryptsetup,
+          dracut
 Description: Linux UEFI boot toolkit: diagnose, repair, migrate
  lamboot-tools is a CLI suite for diagnosing, repairing, migrating, and
  maintaining UEFI boot configurations on Linux. It treats GRUB, systemd-boot,
@@ -35,14 +49,61 @@ Description: Linux UEFI boot toolkit: diagnose, repair, migrate
  .
  Tools: lamboot-diagnose (boot-chain scanner), lamboot-esp (ESP health and
  cleanup), lamboot-backup (boot-config snapshot/restore), lamboot-repair
- (online and offline repair), lamboot-migrate (BIOS to UEFI conversion),
- lamboot-doctor (guided diagnose-repair-verify), lamboot-uki-build (Unified
- Kernel Image builder), lamboot-signing-keys (Secure Boot key lifecycle),
+ (online and offline repair), lamboot-doctor (guided diagnose-repair-verify),
+ lamboot-uki-build (Unified Kernel Image builder), lamboot-signing-keys (Secure
+ Boot key lifecycle), lamboot-nvram (boot entry inventory and cleanup),
  lamboot-toolkit (suite dispatcher), and lamboot-inspect (LamBoot deep
  introspection, Python). Every tool emits structured JSON on a stable schema.
+ A boot-verdict service, lamboot-inspect.service, is installed and enabled; it
+ does nothing on a host that never booted LamBoot.
  .
  This package bundles the prebuilt, statically linked component binaries
  lamboot-capcheck (firmware and platform capability auditor) and lamboot-reader
  (GRUB configuration reader). Because of those bundled binaries this package is
  distributed from the Lamco apt repository only; it is not eligible for Debian
  main, which requires building all binaries from source.
+
+Package: lamboot-migrate
+Architecture: all
+Depends: ${misc:Depends},
+         bash (>= 4.3),
+         gdisk,
+         dosfstools,
+         efibootmgr,
+         rsync
+Breaks: lamboot-tools (<< 0.10.0)
+Replaces: lamboot-tools (<< 0.10.0)
+Description: Automated Linux BIOS to UEFI migration tool
+ lamboot-migrate converts a BIOS-booted Linux system to UEFI: it converts the
+ partition table from MBR to GPT, creates an EFI System Partition, installs a
+ UEFI-capable bootloader, rewrites fstab, creates the boot entries and verifies
+ the result. Preflight guards refuse unsafe migrations such as a hybrid MBR, a
+ Windows dual boot or an encrypted root.
+ .
+ This package carries the single-file form of the tool, which needs no other
+ lamboot-tools file. It installs alone or beside lamboot-tools, which
+ recommends it.
+
+Package: lamboot-toolkit-pve
+Architecture: all
+Depends: ${misc:Depends},
+         lamboot-tools (= ${source:Version}),
+         bash (>= 4.3),
+         perl,
+         python3 (>= 3.11)
+Recommends: jq,
+            python3-virt-firmware,
+            bubblewrap
+Breaks: lamboot (<< 0.17.0)
+Description: Proxmox VE host-side companion to lamboot-tools
+ Five tools for fleet-wide LamBoot integration on a Proxmox VE host:
+ lamboot-pve-setup (per-VM integration), lamboot-pve-fleet (fleet inventory,
+ setup and status), lamboot-pve-monitor (host-side NVRAM health reader),
+ lamboot-pve-ovmf-vars (OVMF variable store builder with certificate
+ pre-enrollment) and lamboot-pve-migrate (host side of a VM's BIOS to UEFI
+ migration).
+ .
+ Also installed: the VM hookscript (in /usr/share/lamboot-toolkit-pve, to be
+ copied to a snippets storage), the monitor's service and timer (installed,
+ not enabled), a sample fleet.toml and a logrotate snippet. Intended for
+ Proxmox VE hosts only.

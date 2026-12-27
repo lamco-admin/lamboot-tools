@@ -1,0 +1,26 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    configure)
+        # A failed registration is reported and doesn't abort the install: the
+        # tools work without the /usr/bin/lamboot-inspect link.
+        /usr/lib/lamboot-tools/lamboot-inspect-alternative register /usr/lib/lamboot-tools \
+            || echo "warning: lamboot-inspect-alternative register failed" >&2
+        cat <<'EOF'
+
+lamboot-tools installed. Start with:
+    lamboot-diagnose         scan this system's UEFI boot chain
+    lamboot-doctor           guided diagnose -> repair -> verify
+    lamboot-toolkit help     list every tool
+
+Man pages: man lamboot-tools, man lamboot-diagnose, ...
+EOF
+        ;;
+    abort-upgrade|abort-remove|abort-deconfigure)
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

@@ -10,8 +10,8 @@
 #
 #   * End-to-end (Tier 1 fleet): full to-uefi → to-lamboot → rollback
 #     cycle against real VMs with SeaBIOS firmware. Scripted by
-#     scripts/fleet-test.sh; awaits lamco-admin self-hosted runner
-#     infrastructure. See docs/FLEET-TEST-PLAN.md.
+#     scripts/fleet-test.sh, which nothing runs: the nightly lab checks are
+#     read-only. See docs/archive/FLEET-TEST-PLAN.md.
 
 bats_require_minimum_version 1.5.0  # for `run --separate-stderr`
 
@@ -33,9 +33,9 @@ teardown() {
 
 require_root_and_losetup() {
     [ "$EUID" -eq 0 ] || skip "guard integration tests need root (losetup)"
-    command -v losetup >/dev/null 2>&1 || skip "losetup not installed"
-    command -v sgdisk >/dev/null 2>&1 || skip "sgdisk not installed"
-    command -v lsblk >/dev/null 2>&1 || skip "lsblk not installed"
+    lbt_need losetup
+    lbt_need sgdisk
+    lbt_need lsblk
 }
 
 fixture() {

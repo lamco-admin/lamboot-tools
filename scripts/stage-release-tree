@@ -1,0 +1,77 @@
+#!/bin/bash
+# stage-release-tree DIR: lay out in DIR the tree the release tarball is made of,
+# from this checkout, with no release checks and nothing from outside it. The
+# package tests build from it, and a packager can make the same tarball:
+#
+#   scripts/stage-release-tree /var/tmp/x/lamboot-tools-X.Y.Z
+#   tar -C /var/tmp/x -czf lamboot-tools-X.Y.Z.tar.gz lamboot-tools-X.Y.Z
+
+set -euo pipefail
+
+[[ $# -eq 1 && -n "$1" ]] || { echo "usage: ${0##*/} DIR" >&2; exit 2; }
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+STAGE="$1"
+mkdir -p "$STAGE"
+
+# Copy what ships. The pve/ subtree must be included so the RPM spec's
+# %package -n lamboot-toolkit-pve subpackage has its files to install.
+INCLUDES=(
+    tools
+    lib
+    man
+    scripts
+    tests
+    pve
+    vendor
+    systemd
+    contrib
+    Makefile
+    policy-default.toml
+    MIRROR-CHECKSUMS.txt
+    README.md
+    CHANGELOG.md
+    LICENSE-MIT
+    LICENSE-APACHE
+    .shellcheckrc
+    .editorconfig
+)
+
+for item in "${INCLUDES[@]}"; do
+    if [[ -e "$REPO_ROOT/$item" ]]; then
+        cp -a "$REPO_ROOT/$item" "$STAGE/"
+    fi
+done
+
+# The Makefile installs the library files the ship list names, so the list
+# travels with it; the rest of packaging/ is built from the repository.
+mkdir -p "$STAGE/packaging"
+cp -a "$REPO_ROOT/packaging/lib-files.txt" "$STAGE/packaging/"
+
+# The findings pages are program data, the one part of docs/ that ships. The
+# catalog and alias list beside them are what the tests check them against.
+mkdir -p "$STAGE/docs/findings"
+cp -a "$REPO_ROOT"/docs/findings/*.md "$REPO_ROOT"/docs/findings/{catalog,aliases}.json "$STAGE/docs/findings/"
+
+# The SPEC-* design contracts are dev-internal and are NOT shipped in the
+# release tarball (they carry roadmap, marketing-discipline, cross-repo-
+# coordination, and open-decision content). The user-facing doc surface is
+# README + man pages + the website. So no docs/ subtree ships, and the pve/
+# subtree's design specs are dropped from its copy below.
+rm -rf "$STAGE/pve/docs"
+
+# Strip things that shouldn't ship to release users:
+rm -rf "$STAGE/tests/results"           # test run results
+rm -rf "$STAGE/tests/fixtures"/*.raw    # fixture disk images (too large)
+rm -rf "$STAGE/tests/fixtures"/*.qcow2
+
+# Python bytecode caches — appear in lamboot_inspect/ (mirrored from
+# LamBoot) and pve/tools/ (if lamboot-pve-monitor was imported).
+# Downstream packagers byte-compile on the target host.
+find "$STAGE" -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
+find "$STAGE" -type f -name '*.pyc' -delete 2>/dev/null || true
+find "$STAGE" -type f -name '*.pyo' -delete 2>/dev/null || true
+
+# Make sure scripts are executable
+chmod +x "$STAGE"/scripts/* "$STAGE"/tools/lamboot-* 2>/dev/null || true
+chmod +x "$STAGE"/tests/fixtures/download-fixtures.sh 2>/dev/null || true
+chmod +x "$STAGE"/tests/fixtures/regen/*.sh 2>/dev/null || true

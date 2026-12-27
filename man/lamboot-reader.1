@@ -1,4 +1,4 @@
-.TH LAMBOOT\-READER 1 "2026-06-03" "lamboot-tools" "lamboot-tools Manual"
+.TH LAMBOOT\-READER 1 "2026-12-25" "lamboot-reader 0.2.1" "User Commands"
 .SH NAME
 lamboot\-reader \- read and resolve GRUB boot configuration
 .SH SYNOPSIS
@@ -6,95 +6,231 @@ lamboot\-reader \- read and resolve GRUB boot configuration
 [\fIOPTIONS\fR] \fICOMMAND\fR
 .SH DESCRIPTION
 .B lamboot\-reader
-parses and reasons about GRUB configuration on a Linux host:
+parses GRUB's configuration on a Linux host:
 .IR grub.cfg ,
-.IR /etc/default/grub ,
+.I /etc/default/grub
 and
 .IR grubenv .
-It answers the question "which entry would GRUB boot, with what kernel command
-line?" and detects drift between the generated boot menu and the operator
-configuration. It is Proxmox\-focused today and best\-effort elsewhere.
+It answers "which entry would GRUB boot, and with what kernel command line?",
+and finds drift between the generated boot menu and the settings in
+.IR /etc/default/grub .
+It reads files only and changes nothing. It refuses an input that isn't a
+regular file (a FIFO, a device or a directory) or is larger than 64 MiB.
 .PP
-This binary is a prebuilt, statically linked component of the lamboot\-tools
-suite, shipped as a standalone CLI. It is also consumed by LamBoot's host\-side
-install path and kernel postinst hook to detect command\-line drift and select
-the correct kernel for a Boot Loader Specification entry.
+It's written with Proxmox VE hosts in mind. It was checked against the
+.BR grub\-mkconfig (8)
+output of Debian, Ubuntu, Arch Linux, openSUSE and Fedora (classic style) and a
+hand-written Proxmox-shaped file, not against a real Proxmox VE file or Fedora
+and openSUSE entries that use BLS. See LIMITS for what it doesn't evaluate.
+.PP
+.BR lamboot\-diagnose (1)
+and
+.BR lamboot\-migrate (1)
+run it to read GRUB's configuration. It's also a standalone tool and a library,
+for reading a host's GRUB configuration by hand or from a script.
 .SH COMMANDS
 .TP
 .B list\-kernels
-List every menuentry in
-.IR grub.cfg .
+List every menu entry in
+.IR grub.cfg ,
+one line each. With
+.BR \-\-json ,
+the output includes the titles.
 .TP
 .B default
-Print the menuentry GRUB would boot right now.
+Print the menu entry GRUB would boot, resolved from
+.I grubenv
+and
+.IR /etc/default/grub .
+A selector that matches nothing, such as a removed kernel's saved id, a number
+past the last item or an id that exists only inside a submenu, boots the first
+item of the menu level it was searching, as GRUB does. The answer is printed
+with a warning on standard error, an
+.B unmatched:
+line and, with
+.BR \-\-json ,
+an
+.B unmatched
+field. A selector that names a submenu is an error, because GRUB opens the
+submenu instead of booting an entry.
 .TP
-.B cmdline
-Print the effective kernel command line (the resolved default, or a named
-kernel version).
+.B cmdline \fR[\fB\-\-kernel \fIVERSION\fR]
+Print the kernel command line of the default entry, or of the entry whose
+kernel is
+.IR VERSION ,
+for example
+.BR 6.17.13\-11\-pve .
 .TP
 .B compare\-cmdline
-Compare the resolved entry's command line against
-.IR /etc/default/grub .
-Exits 0 on match, 2 on drift.
+Compare the default entry's kernel command line with the one
+.I /etc/default/grub
+builds. Exits 0 when they match and 2 when they differ.
 .TP
 .B parse\-default\-grub
-Print
-.I /etc/default/grub
-key/value pairs.
+Print the settings in
+.IR /etc/default/grub .
 .TP
 .B grubenv
-Print
-.I grubenv
-as JSON.
+Print the saved entry, the one-shot entry, and every other key in
+.IR grubenv .
+.TP
+.B help \fR[\fICOMMAND\fR]
+Print a summary of the commands, or of one command's options.
 .SH OPTIONS
+These can be given before or after the command.
 .TP
-.BR \-\-grub\-cfg " " \fIPATH\fR
-Path to
-.IR grub.cfg
-(default:
-.IR /boot/grub/grub.cfg ).
+.B \-\-grub\-cfg \fIPATH\fR
+Read
+.I PATH
+as
+.IR grub.cfg .
+Without it,
+.I /boot/grub/grub.cfg
+is read, or
+.I /boot/grub2/grub.cfg
+(Fedora, RHEL, openSUSE) when the first isn't there.
 .TP
-.BR \-\-default\-grub " " \fIPATH\fR
-Path to
-.I /etc/default/grub
-(default:
-.IR /etc/default/grub ).
+.B \-\-default\-grub \fIPATH\fR
+Read
+.I PATH
+as
+.IR /etc/default/grub ,
+the default.
 .TP
-.BR \-\-grubenv " " \fIPATH\fR
-Path to
-.IR grubenv
-(default:
-.IR /boot/grub/grubenv ).
+.B \-\-grubenv \fIPATH\fR
+Read
+.I PATH
+as
+.IR grubenv .
+Without it, the
+.I grubenv
+beside the
+.I grub.cfg
+that was found is read. With
+.BR \-\-grub\-cfg ,
+or when no
+.I grub.cfg
+is found, it's
+.IR /boot/grub/grubenv ,
+then
+.IR /boot/grub2/grubenv .
+A missing file counts as empty, so a numeric or id default still resolves.
+It's an error for the
+.B grubenv
+command and when
+.B GRUB_DEFAULT=saved
+needs the saved entry.
 .TP
 .B \-\-json
-Machine\-readable JSON output.
+Print JSON for other programs. Every command takes it.
+.TP
+.BR \-h ", " \-\-help
+Print a summary of the options.
 .TP
 .BR \-V ", " \-\-version
-Print version.
+Print the version.
+.SH LIMITS
+GRUB builds its menu by running
+.IR grub.cfg .
+.B lamboot\-reader
+reads the file and picks out the menu entries, so a hand-written file that
+relies on GRUB's script language can be misread. Where it can tell, it prints
+"unsupported construct" and the line number on standard error.
+.TP
+.BR if ", " elif ", " else
+Not evaluated. Every entry is counted. It warns when entries sit in more than
+one branch of one
+.BR if .
+.TP
+.B function
+The body is skipped. It warns when the body defines entries.
+.TP
+.BR source " (and " . )
+The file isn't followed, and it warns, except for the
+.I custom.cfg
+hook that
+.BR grub\-mkconfig (8)
+writes into every file.
+.TP
+.B blscfg
+Fedora and openSUSE build entries from
+.IR /boot/loader/entries .
+They aren't read.
+When no entry written in
+.I grub.cfg
+boots Linux,
+.BR list\-kernels ", " default ", " cmdline " and " compare\-cmdline
+exit 1 with a message starting
+.BR [blscfg\-unread] .
+When there are Linux entries too,
+.BR default ", " cmdline " and " compare\-cmdline
+answer only if the chosen entry stands above the
+.B blscfg
+line and the selector matched it, and
+.B cmdline \-\-kernel
+answers only for a version it can see. A script can match exit status 1 with a
+line on standard error starting
+.BR "lamboot\-reader: [blscfg\-unread]" .
+.TP
+.B set default=
+In
+.IR grub.cfg ,
+it isn't resolved. GRUB follows the file's own default. The answer here follows
+.B GRUB_DEFAULT
+in
+.I /etc/default/grub
+and
+.IR grubenv ,
+which is what the next
+.B update\-grub
+writes, and a warning says when the file's literal default disagrees.
 .SH EXIT STATUS
 .TP
 .B 0
-Success (for
+Success. For
 .BR compare\-cmdline ,
-the command line matches).
+the command lines match.
+.TP
+.B 1
+An error, such as a file that can't be read or parsed, or a command-line usage
+error.
 .TP
 .B 2
 For
 .BR compare\-cmdline ,
-configuration drift was detected.
-.SH SOURCE
-The source for this component lives in its own repository,
-.UR https://github.com/lamco-admin/lamboot-reader
-.UE .
-The binary shipped here is built static against musl for cross\-distribution
-portability and vendored into the lamboot\-tools release.
+the command lines differ. Nothing else exits 2.
+.SH FILES
+.TP
+.IR /boot/grub/grub.cfg ", " /boot/grub2/grub.cfg
+The generated GRUB menu. The first that exists is read.
+.TP
+.I /etc/default/grub
+GRUB's settings.
+.TP
+.IR /boot/grub/grubenv ", " /boot/grub2/grubenv
+GRUB's saved environment, including the saved default entry.
+.SH EXAMPLES
+.TP
+.B lamboot\-reader default
+Show the entry GRUB would boot.
+.TP
+.B lamboot\-reader \-\-json cmdline \-\-kernel 6.17.13\-11\-pve
+The command line of one kernel's entry, as JSON.
+.TP
+.B lamboot\-reader compare\-cmdline
+Check whether
+.I grub.cfg
+is out of date with
+.IR /etc/default/grub .
 .SH SEE ALSO
-.BR lamboot\-migrate (1),
-.BR lamboot\-diagnose (1),
-.BR lamboot\-tools (7)
-.SH AUTHORS
-.B Lamco Development LLC
-.UR https://lamco.io
+.BR lamboot\-capcheck (1),
+.BR grub\-mkconfig (8),
+.BR grub\-editenv (1)
+.PP
+.UR https://github.com/lamco\-admin/lamboot\-reader
 .UE
-.SH LICENSE
-MIT OR Apache\-2.0
+.SH AUTHORS
+Greg Lamberson, for Lamco Development LLC.
+.SH COPYRIGHT
+Copyright 2025\-2026 Lamco Development LLC. Licensed under the MIT license or
+the Apache License 2.0, at your option.

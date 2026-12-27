@@ -1,8 +1,7 @@
-.\" lamboot-uki-build(1) — auto-generated from help registry
-.\" Source: tools/lamboot-uki-build
-.\" Generated: 2026-12-02T15:07:56Z
-.\" DO NOT EDIT — regenerate via `make man` or `scripts/registry-to-man`.
-.TH "LAMBOOT-UKI-BUILD" "1" "2026-12-02" "lamboot-uki-build 0.7.2" "lamboot-tools"
+.\" lamboot-uki-build(1): auto-generated from help registry
+.\" Source: the help registry of lamboot-uki-build
+.\" DO NOT EDIT: regenerate via `make man` or `scripts/registry-to-man`.
+.TH "LAMBOOT-UKI-BUILD" "1" "2026-12-27" "lamboot-uki-build 0.8.0" "lamboot-tools"
 .SH NAME
 lamboot-uki-build \- part of the lamboot-tools suite
 .SH SYNOPSIS
@@ -33,7 +32,7 @@ beta
 .PP
 .RS 4
 .nf
-lamboot\-uki\-build build OUTPUT.efi \-\-kernel PATH [\-\-initrd PATH]... [\-\-cmdline STR] [\-\-osrel PATH] [\-\-splash PATH] [\-\-backend ukify|objcopy]
+lamboot\-uki\-build build [OUTPUT.efi] [\-\-kernel VERSION|PATH] [\-\-initrd PATH]... [\-\-no\-initrd] [\-\-cmdline STR] [\-\-osrel PATH] [\-\-uname STR] [\-\-splash PATH] [\-\-dtb PATH] [\-\-stub PATH] [\-\-backend ukify|objcopy|auto] [\-\-arch x64|aarch64] [\-\-sbat LINE] [\-\-profile ID=TITLE] [\-\-measure] [\-\-root DIR]
 .fi
 .RE
 .PP
@@ -42,22 +41,37 @@ lamboot\-uki\-build build OUTPUT.efi \-\-kernel PATH [\-\-initrd PATH]... [\-\-c
 .RS 4
 .TP
 .B OUTPUT.efi
-Output UKI path
+Output UKI path (default: MACHINE\-ID\-VERSION.efi in the staging directory, /var/lib/lamboot\-tools/uki as root, outside the ESP until install). Built under a temporary name and renamed when the self\-check passes
 .TP
-.B \-\-kernel PATH
-Source kernel vmlinuz (required)
+.B \-\-kernel VERSION
+A kernel version (the image and its initramfs are found under /boot, /usr/lib/modules and the ESP) or the path of a kernel image. Default: the running kernel
 .TP
 .B \-\-initrd PATH
-Source initrd (repeatable for multi\-initrd concat)
+Source initrd (repeatable for multi\-initrd concat). Found by itself for a version; refused when none exists
+.TP
+.B \-\-no\-initrd
+Build with no initramfs: for a kernel that really needs none. Without it a missing initramfs is refused (exit 4) for a version, a warning for an explicit path
+.TP
+.B \-\-root DIR
+Look for the kernel, initramfs, os\-release, machine id and stub under DIR instead of /
+.TP
+.B \-\-arch NAME
+Target architecture, x64 or aarch64 (default: x64). aarch64 finds linuxaa64.efi.stub and fails clearly when it is absent; it is NOT lab\-verified on aarch64
+.TP
+.B \-\-sbat LINE
+SBAT line(s) added to the stub\(aqs own .sbat section (objcopy backend) or passed to ukify
+.TP
+.B \-\-measure
+Print the predicted PCR 11 of the finished image (systemd\-measure when installed, else this tool\(aqs own computation) and store it beside the image as OUTPUT.pcr11; a stub it can\(aqt predict for gets a warning and no file
 .TP
 .B \-\-cmdline STR
-Kernel cmdline to embed (default: empty)
+Kernel cmdline to embed (default: /etc/kernel/cmdline, else the running kernel\(aqs with BOOT_IMAGE= and initrd= removed, with a note, when the kernel is named by version or left out; empty for an explicit path)
 .TP
 .B \-\-osrel PATH
 os\-release file (default: /etc/os\-release)
 .TP
 .B \-\-uname STR
-Kernel version for .uname
+Kernel version for .uname (default: read from the kernel with file(1) when it says)
 .TP
 .B \-\-splash PATH
 BMP splash image (optional)
@@ -68,26 +82,32 @@ Device tree blob (optional)
 .B \-\-stub PATH
 EFI stub binary (default: auto\-detect systemd\-stub)
 .TP
-.B \-\-backend ukify
-\-\-backend ukify
+.B \-\-profile ID=TITLE
+Multi\-profile UKI (repeatable; ukify backend only: the objcopy backend refuses with exit 4)
 .TP
-.B objcopy
-Build backend (default: auto — ukify if available)
+.B \-\-backend NAME
+ukify, objcopy or auto (default: ukify when it is installed, else objcopy)
+.TP
+.B \-\-output PATH
+The same as the OUTPUT.efi argument
+.TP
+.B \-\-force
+Rebuild when the inputs are unchanged (otherwise exit 3, nothing rebuilt)
 .RE
 .PP
 .B EXAMPLES
 .PP
 .RS 4
 .nf
-sudo lamboot\-uki\-build build /boot/efi/EFI/Linux/custom.efi \-\-kernel /boot/vmlinuz\-6.12 \-\-initrd /boot/initramfs\-6.12.img \-\-cmdline \'root=UUID=abc ro quiet\'
-lamboot\-uki\-build build /tmp/test.efi \-\-kernel /boot/vmlinuz\-$(uname \-r) \-\-initrd /boot/initrd.img\-$(uname \-r)
+sudo lamboot\-uki\-build build /boot/efi/EFI/Linux/custom.efi \-\-kernel /boot/vmlinuz\-6.12 \-\-initrd /boot/initramfs\-6.12.img \-\-cmdline \(aqroot=UUID=abc ro quiet\(aq
+lamboot\-uki\-build build /tmp/test.efi \-\-kernel /boot/vmlinuz\-$(uname \-r) \-\-initrd /boot/initrd.img\-$(uname \-r) \-\-dry\-run
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Wraps ukify (preferred) or objcopy (fallback). Produces UKIs per UAPI.5 spec that work with any UKI\-aware bootloader.
+With nothing but a version, or nothing at all, the tool finds the kernel and its initramfs (Debian initrd.img\-VERSION, Fedora initramfs\-VERSION.img, openSUSE initrd\-VERSION, dracut\(aqs usr/lib/modules/VERSION/initrd, Arch\(aqs pkgbase file, kernel\-install\(aqs MACHINE\-ID/VERSION/initrd on the ESP) and refuses to build when it finds none: an image for a kernel without its initramfs panics at boot. An initramfs under 64 KiB found by name is refused as truncated. Unchanged inputs (hashed into OUTPUT.inputs.sha256) exit 3 without rebuilding; \-\-force rebuilds. Wraps ukify (preferred) or objcopy, the only route where ukify isn\(aqt packaged (Debian 12, Proxmox 8). The objcopy backend places each section after the stub\(aqs own, from the stub\(aqs image base and section alignment, in ascending aligned order with no overlap, then re\-reads its output and fails when a section is missing, the wrong size, overlapping or out of order. Refuses a UKI whose memory image would pass 4 GiB. A signed stub loses its signature first (sbattach), so sign the result afterward with \(aqsign\(aq. A named \-\-stub, \-\-splash or \-\-dtb that doesn\(aqt exist is an error. An existing OUTPUT is backed up first (give \-\-backup\-dir DIR when /var/backups isn\(aqt writable). \-\-offline isn\(aqt supported for build.
 .RE
 .PP
 .B OFFLINE:
@@ -105,7 +125,7 @@ inspect, sign, verify, lamboot\-signing\-keys
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-uki-build/
 .UE
 .RE
 .PP
@@ -123,7 +143,7 @@ beta
 .PP
 .RS 4
 .nf
-lamboot\-uki\-build inspect UKI.efi [\-\-json]
+lamboot\-uki\-build inspect UKI.efi [\-\-offline DISK] [\-\-json]
 .fi
 .RE
 .PP
@@ -132,7 +152,10 @@ lamboot\-uki\-build inspect UKI.efi [\-\-json]
 .RS 4
 .TP
 .B UKI.efi
-Input UKI file
+Input UKI file (with \-\-offline, a path inside the disk\(aqs ESP such as /EFI/Linux/linux.efi)
+.TP
+.B \-\-offline DISK
+Read the UKI from the ESP of an unmounted disk or image (read\-only, needs root)
 .RE
 .PP
 .B EXAMPLES
@@ -142,17 +165,18 @@ Input UKI file
 lamboot\-uki\-build inspect /boot/efi/EFI/Linux/linux.efi
 lamboot\-uki\-build inspect uki.efi \-\-json 
  jq .findings
+sudo lamboot\-uki\-build inspect /EFI/Linux/linux.efi \-\-offline /dev/zvol/rpool/vm\-100\-disk\-1
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Read\-only. Parses PE headers without external dependency. Extracts text content of .osrel, .cmdline, .uname sections.
+Read\-only. Reads the PE headers with od, no external parser; one read covers the whole section table, and a table longer than the file is refused. Reports a layout problem (overlapping or out\-of\-order sections, a SizeOfImage that doesn\(aqt cover the last section) as a warning. Extracts text content of .osrel, .cmdline, .uname sections.
 .RE
 .PP
 .B OFFLINE:
-No \- requires online system
+Yes \- supports \fB\-\-offline\fR \fIDISK\fR
 .br
 .B PRIVILEGE:
 Runs unprivileged
@@ -166,7 +190,7 @@ build, sign, verify
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-uki-build/
 .UE
 .RE
 .PP
@@ -184,7 +208,7 @@ beta
 .PP
 .RS 4
 .nf
-lamboot\-uki\-build sign UKI.efi \-\-key KEY \-\-cert CERT [\-\-output OUT]
+lamboot\-uki\-build sign UKI.efi \-\-key KEY \-\-cert CERT [\-\-output OUT] [\-\-passphrase SOURCE] [\-\-engine NAME \-\-key\-uri URI] [\-\-offline DISK]
 .fi
 .RE
 .PP
@@ -193,7 +217,7 @@ lamboot\-uki\-build sign UKI.efi \-\-key KEY \-\-cert CERT [\-\-output OUT]
 .RS 4
 .TP
 .B UKI.efi
-UKI file to sign
+UKI file to sign (with \-\-offline, a path inside the disk\(aqs ESP)
 .TP
 .B \-\-key PATH
 Private key
@@ -201,8 +225,20 @@ Private key
 .B \-\-cert PATH
 Signing certificate
 .TP
+.B \-\-passphrase SOURCE
+Unlock an encrypted key without a terminal: prompt (default; needs a terminal on standard input, and \-\-yes or \-\-auto refuse it), file:PATH, fd:N or env:VAR. The key is decrypted only into a private directory that is shredded on exit
+.TP
+.B \-\-passphrase\-file PATH
+The same as \-\-passphrase file:PATH
+.TP
+.B \-\-engine NAME
+Hand sbsign an OpenSSL engine (a token); with \-\-key\-uri URI instead of \-\-key. Passed through as sbsign \-\-engine NAME \-\-key URI; not lab\-verified
+.TP
 .B \-\-output PATH
-Output file (default: overwrite input)
+Output file (default: replace the input; with \-\-offline, a host path)
+.TP
+.B \-\-offline DISK
+Sign a UKI that lives on the ESP of an unmounted disk or image (in place, the image is attached writable; with \-\-output it is only read; needs root)
 .RE
 .PP
 .B EXAMPLES
@@ -210,17 +246,18 @@ Output file (default: overwrite input)
 .RS 4
 .nf
 sudo lamboot\-uki\-build sign linux.efi \-\-key /etc/keys/db.key \-\-cert /etc/keys/db.crt
+sudo lamboot\-uki\-build sign /EFI/Linux/linux.efi \-\-key db.key \-\-cert db.crt \-\-offline disk.img
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Wraps sbsign. Signed UKIs verify against the cert via sbverify or any Secure Boot chain that trusts the cert.
+Wraps sbsign. Signs into a temporary file next to the target and renames it, so an interrupted run leaves the original. The file it replaces is backed up first (give \-\-backup\-dir DIR when /var/backups isn\(aqt writable). Signed UKIs verify against the cert via sbverify or any Secure Boot chain that trusts the cert.
 .RE
 .PP
 .B OFFLINE:
-No \- requires online system
+Yes \- supports \fB\-\-offline\fR \fIDISK\fR
 .br
 .B PRIVILEGE:
 Runs unprivileged
@@ -234,13 +271,13 @@ build, verify, lamboot\-signing\-keys
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-uki-build/
 .UE
 .RE
 .PP
 .SS verify
 .PP
-.I Verify a UKI\'s signature against a cert
+.I Verify a UKI\(aqs signature against a cert
 .PP
 .B Category:
 UKI
@@ -252,7 +289,7 @@ beta
 .PP
 .RS 4
 .nf
-lamboot\-uki\-build verify UKI.efi \-\-cert CERT
+lamboot\-uki\-build verify UKI.efi \-\-cert CERT [\-\-offline DISK]
 .fi
 .RE
 .PP
@@ -261,10 +298,13 @@ lamboot\-uki\-build verify UKI.efi \-\-cert CERT
 .RS 4
 .TP
 .B UKI.efi
-UKI file to verify
+UKI file to verify (with \-\-offline, a path inside the disk\(aqs ESP)
 .TP
 .B \-\-cert PATH
 Certificate to verify against
+.TP
+.B \-\-offline DISK
+Verify a UKI on the ESP of an unmounted disk or image (read\-only, needs root)
 .RE
 .PP
 .B EXAMPLES
@@ -278,11 +318,11 @@ lamboot\-uki\-build verify linux.efi \-\-cert /etc/keys/db.crt
 .B NOTES
 .PP
 .RS 4
-Wraps sbverify. Exit 0 on valid signature, non\-zero on failure.
+Wraps sbverify. Exit 0 on a valid signature, 2 when the signature doesn\(aqt verify (an issue found), 7 when sbverify is missing.
 .RE
 .PP
 .B OFFLINE:
-No \- requires online system
+Yes \- supports \fB\-\-offline\fR \fIDISK\fR
 .br
 .B PRIVILEGE:
 Runs unprivileged
@@ -296,52 +336,510 @@ build, sign
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-uki-build/
 .UE
 .RE
 .PP
+.SS measure
+.PP
+.I Predict PCR 11 for a built UKI
+.PP
+.B Category:
+UKI
+.br
+.B Maturity:
+beta
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-uki\-build measure UKI.efi [\-\-offline DISK] [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B UKI.efi
+The image (with \-\-offline, a path inside the disk\(aqs ESP)
+.TP
+.B \-\-offline DISK
+Read the image from the ESP of an unmounted disk or image (read\-only, needs root)
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-uki\-build measure /boot/efi/EFI/Linux/linux.efi
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Prints the value the stub extends into PCR 11 (SHA\-256 bank) after it has measured the image\(aqs sections, then the values after the boot phases, so it can be compared with a TPM\(aqs reading. Which phases a boot extends depends on the initrd: a systemd initrd (dracut, mkinitcpio\(aqs systemd hook) gives enter\-initrd, leave\-initrd, sysinit, ready, and an initrd without systemd (Debian\(aqs initramfs\-tools) or none gives sysinit, ready. The phases are only extended when the booted system can load the TPM libraries (on Debian 12 the libtss2 packages, which aren\(aqt always installed); without them PCR 11 stays at the value after the stub. Both chains are printed and the JSON carries both; the output says which one this image\(aqs initrd selects, or that it is unknown and both are shown. Uses systemd\-measure when installed and knows every section the stub measures, and the tool\(aqs own computation otherwise (a disagreement is a warning). Which sections count is read from the stub inside the image and checked against its version. When it can\(aqt be told (a stub older than systemd 252, not systemd\(aqs, newer than 263, or one whose list doesn\(aqt fit its version, or an image with hardware\-selected sections), no value is given and measure exits 2. A multi\-profile image is predicted for its first profile.
+.RE
+.PP
+.B OFFLINE:
+Yes \- supports \fB\-\-offline\fR \fIDISK\fR
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+build, inspect
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-uki-build/
+.UE
+.RE
+.PP
+.SS install
+.PP
+.I Build, sign and place a UKI for a kernel on the ESP
+.PP
+.B Category:
+UKI
+.br
+.B Maturity:
+beta
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-uki\-build install [UKI.efi] [\-\-kernel VERSION] [\-\-esp PATH] [\-\-name NAME] [\-\-keep N] [\-\-key KEY \-\-cert CERT | \-\-engine NAME \-\-key\-uri URI] [\-\-passphrase SOURCE] [\-\-no\-initrd] [\-\-config FILE]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B UKI.efi
+An image already built; without it the image is built for \-\-kernel (default: the running kernel)
+.TP
+.B \-\-kernel VERSION
+The kernel to build for (the form the kernel\-update hooks use)
+.TP
+.B \-\-esp PATH
+The ESP (default: found from /boot/efi, /efi, /boot)
+.TP
+.B \-\-name NAME
+File name without .efi (default: MACHINE\-ID\-VERSION)
+.TP
+.B \-\-keep N
+Keep the newest N images of this machine, never removing the running kernel\(aqs or the loader\(aqs default (default 3)
+.TP
+.B \-\-key KEY
+Sign with this private key (an encrypted key needs \-\-passphrase file:PATH, fd:N or env:VAR when nobody can type)
+.TP
+.B \-\-cert CERT
+The certificate that goes with \-\-key
+.TP
+.B \-\-engine NAME
+Pass an OpenSSL engine to sbsign instead of a key file, with \-\-key\-uri URI (a token; vendor\-neutral, not lab\-verified)
+.TP
+.B \-\-key\-uri URI
+The engine\(aqs name for the key, used with \-\-engine
+.TP
+.B \-\-passphrase SOURCE
+prompt (default; needs a terminal on standard input, and \-\-yes or \-\-auto refuse it), file:PATH, fd:N or env:VAR
+.TP
+.B \-\-passphrase\-file PATH
+The same as \-\-passphrase file:PATH
+.TP
+.B \-\-stage\-dir DIR
+Where the image is built and signed before it reaches the ESP (default: /var/lib/lamboot\-tools/uki as root, else under XDG_STATE_HOME/lamboot\-tools/uki)
+.TP
+.B \-\-force
+Build and sign again even when the inputs are unchanged since the last build
+.TP
+.B \-\-config FILE
+Key, cert, passphrase, keep, esp, engine and key\-uri as key = value lines (default /etc/lamboot/uki\-build.conf, only if its owner alone can write it)
+.TP
+.B \-\-no\-initrd
+The kernel needs no initramfs
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-uki\-build install \-\-kernel 6.8.12\-amd64
+sudo lamboot\-uki\-build install /var/lib/lamboot\-tools/uki/ID\-6.8.12\-amd64.efi \-\-keep 2
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Everything is checked before the ESP is touched: the kernel and initramfs exist, the image has .linux, .osrel and (unless \-\-no\-initrd) .initrd, the signature verifies, and there is room. The image is built and signed in the staging directory, copied to a temporary name on the ESP, compared and renamed, so a failure leaves the ESP as it was. With Secure Boot enforcing an unsigned image is refused (exit 4). An image already on the ESP and every older image removed by \-\-keep are saved first (give \-\-backup\-dir DIR when /var/backups isn\(aqt writable). Identical inputs and an identical file on the ESP exit 3.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+build, remove, install\-hook, lamboot\-signing\-keys
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-uki-build/
+.UE
+.RE
+.PP
+.SS remove
+.PP
+.I Remove the UKI of a kernel that is being uninstalled
+.PP
+.B Category:
+UKI
+.br
+.B Maturity:
+beta
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-uki\-build remove \-\-kernel VERSION [\-\-esp PATH] [\-\-name NAME]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-kernel VERSION
+The kernel whose image goes
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-uki\-build remove \-\-kernel 6.8.10\-amd64
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+The postrm hooks call it. Refuses the running kernel\(aqs image (exit 4). The image is saved first.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+install
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-uki-build/
+.UE
+.RE
+.PP
+.SS install\-hook
+.PP
+.I Write the kernel\-update hook of this distro family
+.PP
+.B Category:
+UKI
+.br
+.B Maturity:
+beta
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-uki\-build install\-hook [\-\-family debian|kernel\-install|pacman] [\-\-hook\-dir DIR] [\-\-root DIR]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-family NAME
+debian (postinst.d and postrm.d), kernel\-install (Fedora and others) or pacman (default: detected)
+.TP
+.B \-\-hook\-dir DIR
+Where the package keeps the hook scripts (default: the installed kernel\-hooks directory, /usr/share/lamboot\-tools/kernel\-hooks for a distro package and under the prefix for another)
+.TP
+.B \-\-root DIR
+Write the hook under DIR instead of /
+.TP
+.B \-\-force
+Replace a different hook that is already there, after a backup
+.TP
+.B \-\-yes
+Answer the question that asks before the hook is written
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-uki\-build install\-hook
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+The package never installs a hook by itself: after every kernel update the hook builds, signs and places a UKI, so a person asks for it. An existing different hook is replaced only with \-\-force, after a backup. The hooks always exit 0, so they can\(aqt break a kernel package operation; what went wrong is logged to /var/log/lamboot\-uki\-hook.log.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+install, remove
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-uki-build/
+.UE
+.RE
+.PP
+.SH OPTIONS
+Each option is listed once. A subcommand's own entry above shows the options it takes.
+.TP
+.B \-\-kernel VERSION
+A kernel version (the image and its initramfs are found under /boot, /usr/lib/modules and the ESP) or the path of a kernel image. Default: the running kernel
+.br
+Taken by: build, install, remove.
+.TP
+.B \-\-initrd PATH
+Source initrd (repeatable for multi\-initrd concat). Found by itself for a version; refused when none exists
+.TP
+.B \-\-no\-initrd
+Build with no initramfs: for a kernel that really needs none. Without it a missing initramfs is refused (exit 4) for a version, a warning for an explicit path
+.br
+Taken by: build, install.
+.TP
+.B \-\-root DIR
+Look for the kernel, initramfs, os\-release, machine id and stub under DIR instead of /
+.br
+Taken by: build, install\-hook.
+.TP
+.B \-\-arch NAME
+Target architecture, x64 or aarch64 (default: x64). aarch64 finds linuxaa64.efi.stub and fails clearly when it is absent; it is NOT lab\-verified on aarch64
+.TP
+.B \-\-sbat LINE
+SBAT line(s) added to the stub\(aqs own .sbat section (objcopy backend) or passed to ukify
+.TP
+.B \-\-measure
+Print the predicted PCR 11 of the finished image (systemd\-measure when installed, else this tool\(aqs own computation) and store it beside the image as OUTPUT.pcr11; a stub it can\(aqt predict for gets a warning and no file
+.TP
+.B \-\-cmdline STR
+Kernel cmdline to embed (default: /etc/kernel/cmdline, else the running kernel\(aqs with BOOT_IMAGE= and initrd= removed, with a note, when the kernel is named by version or left out; empty for an explicit path)
+.TP
+.B \-\-osrel PATH
+os\-release file (default: /etc/os\-release)
+.TP
+.B \-\-uname STR
+Kernel version for .uname (default: read from the kernel with file(1) when it says)
+.TP
+.B \-\-splash PATH
+BMP splash image (optional)
+.TP
+.B \-\-dtb PATH
+Device tree blob (optional)
+.TP
+.B \-\-stub PATH
+EFI stub binary (default: auto\-detect systemd\-stub)
+.TP
+.B \-\-profile ID=TITLE
+Multi\-profile UKI (repeatable; ukify backend only: the objcopy backend refuses with exit 4)
+.TP
+.B \-\-backend NAME
+ukify, objcopy or auto (default: ukify when it is installed, else objcopy)
+.TP
+.B \-\-output PATH
+The same as the OUTPUT.efi argument
+.br
+Taken by: build, sign.
+.TP
+.B \-\-force
+Rebuild when the inputs are unchanged (otherwise exit 3, nothing rebuilt)
+.br
+Taken by: build, install, install\-hook.
+.TP
+.B \-\-offline DISK
+Read the UKI from the ESP of an unmounted disk or image (read\-only, needs root)
+.br
+Taken by: inspect, sign, verify, measure.
+.TP
+.B \-\-key PATH
+Private key
+.br
+Taken by: sign, install.
+.TP
+.B \-\-cert PATH
+Signing certificate
+.br
+Taken by: sign, verify, install.
+.TP
+.B \-\-passphrase SOURCE
+Unlock an encrypted key without a terminal: prompt (default; needs a terminal on standard input, and \-\-yes or \-\-auto refuse it), file:PATH, fd:N or env:VAR. The key is decrypted only into a private directory that is shredded on exit
+.br
+Taken by: sign, install.
+.TP
+.B \-\-passphrase\-file PATH
+The same as \-\-passphrase file:PATH
+.br
+Taken by: sign, install.
+.TP
+.B \-\-engine NAME
+Hand sbsign an OpenSSL engine (a token); with \-\-key\-uri URI instead of \-\-key. Passed through as sbsign \-\-engine NAME \-\-key URI; not lab\-verified
+.br
+Taken by: sign, install.
+.TP
+.B \-\-esp PATH
+The ESP (default: found from /boot/efi, /efi, /boot)
+.TP
+.B \-\-name NAME
+File name without .efi (default: MACHINE\-ID\-VERSION)
+.TP
+.B \-\-keep N
+Keep the newest N images of this machine, never removing the running kernel\(aqs or the loader\(aqs default (default 3)
+.TP
+.B \-\-key\-uri URI
+The engine\(aqs name for the key, used with \-\-engine
+.TP
+.B \-\-stage\-dir DIR
+Where the image is built and signed before it reaches the ESP (default: /var/lib/lamboot\-tools/uki as root, else under XDG_STATE_HOME/lamboot\-tools/uki)
+.TP
+.B \-\-config FILE
+Key, cert, passphrase, keep, esp, engine and key\-uri as key = value lines (default /etc/lamboot/uki\-build.conf, only if its owner alone can write it)
+.TP
+.B \-\-family NAME
+debian (postinst.d and postrm.d), kernel\-install (Fedora and others) or pacman (default: detected)
+.TP
+.B \-\-hook\-dir DIR
+Where the package keeps the hook scripts (default: the installed kernel\-hooks directory, /usr/share/lamboot\-tools/kernel\-hooks for a distro package and under the prefix for another)
+.TP
+.B \-\-yes
+Answer the question that asks before the hook is written
+.SH EXAMPLES
+.SS build
+.nf
+sudo lamboot\-uki\-build build /boot/efi/EFI/Linux/custom.efi \-\-kernel /boot/vmlinuz\-6.12 \-\-initrd /boot/initramfs\-6.12.img \-\-cmdline \(aqroot=UUID=abc ro quiet\(aq
+lamboot\-uki\-build build /tmp/test.efi \-\-kernel /boot/vmlinuz\-$(uname \-r) \-\-initrd /boot/initrd.img\-$(uname \-r) \-\-dry\-run
+.fi
+.SS inspect
+.nf
+lamboot\-uki\-build inspect /boot/efi/EFI/Linux/linux.efi
+lamboot\-uki\-build inspect uki.efi \-\-json | jq .findings
+sudo lamboot\-uki\-build inspect /EFI/Linux/linux.efi \-\-offline /dev/zvol/rpool/vm\-100\-disk\-1
+.fi
+.SS sign
+.nf
+sudo lamboot\-uki\-build sign linux.efi \-\-key /etc/keys/db.key \-\-cert /etc/keys/db.crt
+sudo lamboot\-uki\-build sign /EFI/Linux/linux.efi \-\-key db.key \-\-cert db.crt \-\-offline disk.img
+.fi
+.SS verify
+.nf
+lamboot\-uki\-build verify linux.efi \-\-cert /etc/keys/db.crt
+.fi
+.SS measure
+.nf
+lamboot\-uki\-build measure /boot/efi/EFI/Linux/linux.efi
+.fi
+.SS install
+.nf
+sudo lamboot\-uki\-build install \-\-kernel 6.8.12\-amd64
+sudo lamboot\-uki\-build install /var/lib/lamboot\-tools/uki/ID\-6.8.12\-amd64.efi \-\-keep 2
+.fi
+.SS remove
+.nf
+sudo lamboot\-uki\-build remove \-\-kernel 6.8.10\-amd64
+.fi
+.SS install\-hook
+.nf
+sudo lamboot\-uki\-build install\-hook
+.fi
 .SH GLOBAL FLAGS
 Every subcommand accepts these universal flags (documented in
 .BR lamboot-tools (7)):
 .TP
-.BR \-\-help ", " \-h
-Show inline help
+.B \-\-help, \-h
+Show this help
 .TP
 .B \-\-version
-Print tool and toolkit version
+Print tool + toolkit version
 .TP
 .B \-\-json
-Emit unified JSON output (schema v1)
+Emit unified JSON output
 .TP
-.B \-\-json-schema
+.B \-\-json\-schema
 Print the JSON schema this tool emits
 .TP
-.BR \-\-verbose ", " \-v
-Informational output beyond the default
+.B \-\-verbose, \-v
+Informational output beyond default
 .TP
-.BR \-\-quiet ", " \-q
+.B \-\-quiet, \-q
 Only warnings and errors
 .TP
-.B \-\-no-color
-Disable ANSI color (auto on non-TTY)
+.B \-\-no\-color
+Disable ANSI color (auto on non\-TTY)
 .TP
-.B \-\-dry-run
+.B \-\-dry\-run
 Print planned actions without executing
 .TP
-.BR \-\-yes ", " \-y
-Answer yes to interactive prompts
-.TP
-.B \-\-force
-Skip safety checks (per-subcommand semantics)
+.B \-\-yes, \-y
+Answer the confirmation of the operation you named
 .TP
 .B \-\-auto
-Non-interactive full automation (implies \fB\-\-yes\fR)
+Run routine steps unattended; it doesn\(aqt answer that confirmation unless the command says so
 .TP
-.BI \-\-offline " DISK"
-Operate on an unmounted disk or image
+.B \-\-force
+Answer routine questions (see each command for what else it does)
 .TP
-.B \-\-suggest-next-command
-Print the recommended follow-up command
+.B \-\-offline DISK
+Operate on an unmounted disk or image, where a command has an offline form. A VM\(aqs disk needs the VM off, on every node of a cluster
+.TP
+.B \-\-backup\-dir DIR
+Where backups go, for commands that make one
+.TP
+.B \-\-with\-remediation
+Show the full remediation of each finding
+.TP
+.B \-\-suggest\-next\-command
+Print the recommended follow\-up command (changes nothing)
 .SH EXIT STATUS
 .TP
 .B 0
@@ -367,6 +865,12 @@ Operation does not apply to this system
 .TP
 .B 7
 Required tool or capability is missing
+.TP
+.B 8
+Another lamboot run holds the lock
+.TP
+.B 127
+The shared library couldn't be loaded
 .SH FILES
 .TP
 .I /usr/lib/lamboot-tools/lamboot-toolkit-lib.sh

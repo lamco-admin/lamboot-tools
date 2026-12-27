@@ -7,31 +7,85 @@
 #
 # Part of the lamboot-tools suite (SPEC-LAMBOOT-TOOLKIT-V1.md §3.1).
 
+# The library runs as root, so it is loaded only from a directory no other user
+# can write to (a hostile LAMBOOT_LIB_DIR under sudo -E would be code execution
+# as root). The function below is the same text as lamboot_path_trusted in
+# lib/lamboot-toolkit-lib.sh; tests/lib-trust.bats fails when the two differ.
+lamboot_path_trusted() {
+    local p="${1:-}" mode="${2:-}" real cur st owner perms
+    [[ -n "$p" ]] || return 1
+    if [[ -z "$mode" ]]; then
+        if [[ $EUID -eq 0 ]]; then mode=strict; else mode=lenient; fi
+    fi
+    real=$(realpath -e -- "$p" 2>/dev/null) || return 1
+    cur="$real"
+    while :; do
+        st=$(stat -c '%u %a' -- "$cur" 2>/dev/null) || return 1
+        owner=${st% *}
+        perms=$(( 8#${st#* } ))
+        if [[ "$mode" == strict ]]; then
+            [[ "$owner" == 0 ]] || return 1
+        else
+            [[ "$owner" == 0 || "$owner" == "$EUID" ]] || return 1
+        fi
+        if (( perms & 2 )) || { [[ "$mode" == strict ]] && (( perms & 16 )); }; then
+            if [[ "$cur" == "$real" ]] || (( ! (perms & 512) )); then
+                return 1
+            fi
+        fi
+        [[ "$cur" == / ]] && break
+        cur=$(dirname -- "$cur")
+    done
+    return 0
+}
+
+lamboot_require_trusted_lib_dir() {
+    if ! lamboot_path_trusted "$1"; then
+        printf '%s: refusing to load the library from %s: the directory or a file in it is missing or writable by other users\n' "${0##*/}" "$1" >&2
+        return 1
+    fi
+}
+
+_lamboot_lib_dir="${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}"
+if [[ ! -r "$_lamboot_lib_dir/lamboot-toolkit-lib.sh" ]]; then
+    echo "${0##*/}: can't load lamboot-toolkit-lib.sh from $_lamboot_lib_dir; the installation is incomplete" >&2
+    exit 127
+fi
+lamboot_require_trusted_lib_dir "$_lamboot_lib_dir" || exit 7
 # shellcheck source=../lib/lamboot-toolkit-lib.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-lib.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-lib.sh"
 # shellcheck source=../lib/lamboot-toolkit-help.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-help.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-help.sh"
+# The package names for a missing program.
+# shellcheck source=../lib/lamboot-esp-snapshot.sh
+source_lib_file lamboot-esp-snapshot.sh || exit 7
+# Without the library the functions below don't exist, and argument parsing
+# would spin forever on "command not found".
+declare -F die >/dev/null || { echo "${0##*/}: can't load lamboot-toolkit-lib.sh from ${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}; the installation is incomplete" >&2; exit 127; }
 # shellcheck source=../lib/esp-deploy.sh
-# Mirrored from lamboot-dev at release-build time. Encodes the canonical
-# ESP file-layout + -signed.efi → bare rename rule used by `deploy`.
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/esp-deploy.sh"
+# Mirrored from LamBoot at release-build time. Encodes the canonical
+# ESP file-layout + -signed.efi to bare rename rule used by `deploy`.
+source_lib_file esp-deploy.sh || exit 7
 
 LAMBOOT_TOOL_NAME="lamboot-esp"
-LAMBOOT_TOOL_VERSION="0.7.2"
+LAMBOOT_TOOL_VERSION="0.8.0"
 
 readonly ESP_PARTTYPE_GUID="c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
-readonly DOC_BASE="https://github.com/lamco-admin/lamboot-tools"
 
 OPT_SUBCOMMAND=""
 OPT_ESP_OVERRIDE=""
 OPT_APPLY=0
-OPT_KEEP_BACKUPS=0
+OPT_INCLUDE_BAK=0
 OPT_DEPLOY_SRC=""
 OPT_DEPLOY_SIGNED=0
 OPT_DEPLOY_NO_MODULES=0
 OPT_DEPLOY_DRIVER_LIST=""    # newline-sep driver basenames for esp_deploy_drivers
 OPT_DEPLOY_VERSION=""
 OPT_DEPLOY_DISTRO=""
+OPT_FILES=0                  # list/inventory --files
+OPT_CATEGORIES=""            # clean --category LIST (comma separated)
+OPT_EXCLUDE=""               # clean --exclude LIST
+ESP_DEFAULT_MOUNT="/boot/efi"   # where mount puts an ESP that has no fstab line
 
 ESP_MOUNT=""
 ESP_DEV=""
@@ -41,8 +95,9 @@ ESP_DEV=""
 _register_subcommands() {
     register_subcommand \
         --name "check" \
+        --alias "status" \
         --category "Diagnostics" \
-        --summary "Run ESP health checks" \
+        --summary "Run ESP health checks (also called status)" \
         --syntax "lamboot-esp check [--esp PATH] [--offline DISK] [--json]" \
         --example "sudo lamboot-esp check" \
         --example "lamboot-esp check --json | jq .summary" \
@@ -51,38 +106,43 @@ _register_subcommands() {
         --offline-capable "true" \
         --requires-root "false" \
         --see-also "inventory, clean, lamboot-diagnose" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "stable"
 
     register_subcommand \
         --name "inventory" \
+        --alias "list" \
         --category "Diagnostics" \
-        --summary "Show structured ESP contents inventory" \
-        --syntax "lamboot-esp inventory [--esp PATH] [--offline DISK] [--json]" \
+        --summary "Show structured ESP contents inventory (also called list); --files lists every file" \
+        --syntax "lamboot-esp inventory [--files] [--esp PATH] [--offline DISK] [--json]" \
+        --arg "--files:Print every file on the ESP, one per line with its size in bytes, sorted by path" \
         --example "lamboot-esp inventory" \
         --example "lamboot-esp inventory --json | jq .findings" \
+        --example "lamboot-esp list --files" \
         --notes "Enumerates bootloaders, UKIs, BLS entries, and directory sizes. Read-only." \
         --offline-capable "true" \
         --requires-root "false" \
         --see-also "check, clean" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "stable"
 
     register_subcommand \
         --name "clean" \
         --category "Maintenance" \
         --summary "Remove stale/orphaned files from the ESP (dry-run by default)" \
-        --syntax "lamboot-esp clean [--apply] [--keep-backups] [--esp PATH] [--offline DISK] [--json]" \
+        --syntax "lamboot-esp clean [--apply] [--include-bak] [--keep-backups] [--category LIST] [--exclude LIST] [--esp PATH] [--offline DISK] [--json]" \
         --arg "--apply:Actually remove files (default: preview only)" \
-        --arg "--keep-backups:Don't remove .bak files even if stale" \
+        --arg "--category LIST:Comma-separated categories to clean: install-temp, lamboot-backups, macos-remnants, bak-files, orphan-vendor-dirs, dead-bls, duplicate-loaders, empty-dirs, or all. Default: the first three. The last four need --category named, so a plain clean never removes them" \
+        --arg "--exclude LIST:Comma-separated categories to leave out of the selection" \
+        --arg "--include-bak:Also list and remove *.bak files (kept by default)" \
+        --arg "--keep-backups:Keep *.bak files, which is the default; accepted for scripts written for 0.9.2" \
         --example "sudo lamboot-esp clean" \
         --example "sudo lamboot-esp clean --apply" \
-        --example "sudo lamboot-esp clean --keep-backups --apply" \
-        --notes "Targets: macOS remnants (mach_kernel, System/), LamBoot backup files (*.lamboot-backup), interrupted-install temp files (*.lamboot-tmp.*). NEVER removes bootloader binaries, BLS entries, or UKIs." \
+        --example "sudo lamboot-esp clean --include-bak --apply" \
+        --example "sudo lamboot-esp clean --category dead-bls,empty-dirs" \
+        --example "sudo lamboot-esp clean --category all --exclude orphan-vendor-dirs" \
+        --notes "With --apply, --yes, --auto or --force removes temporary files, LamBoot backups, macOS remnants and .bak files; the other categories need --yes or the word remove. Categories: install-temp, lamboot-backups and macos-remnants are the default. orphan-vendor-dirs (EFI/VENDOR directories no firmware boot entry names, never the running or default loader's, BOOT, LamBoot, Linux or Microsoft) and duplicate-loaders (a bootloader binary that is byte-identical to a copy a boot entry or EFI/BOOT keeps) need the firmware's boot entries, so they are listed only on the running system. dead-bls (a loader entry whose kernel or initrd isn't on the ESP or the root, never the running kernel's) and empty-dirs (empty directories under EFI, never EFI itself, BOOT or Linux) are listed whenever they are asked for. Targets: interrupted-install temp files (*.lamboot-tmp.*, *.lamboot-esp-deploy.*), LamBoot backup files (*.lamboot-backup), macOS remnants (mach_kernel, System/), and *.bak files only with --include-bak. Names are compared without regard to case, as the filesystem does. Never removes anything under EFI/BOOT, a bootloader binary, a BLS entry or a UKI, and never follows a symlink. Its own temporary files need a yes (--yes, --auto or --force answer it); every other file needs --yes or the word 'remove' typed (--auto and --force alone don't answer it). A backup of what it removes is taken first." \
         --offline-capable "true" \
         --requires-root "true" \
-        --see-also "check, inventory" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
+        --see-also "check, inventory, lamboot-nvram" \
         --maturity "stable"
 
     register_subcommand \
@@ -94,34 +154,54 @@ _register_subcommands() {
         --arg "--signed:Use the -signed.efi binaries from dist/ (rename rule applied)" \
         --arg "--no-modules:Skip diagnostic modules (LamBoot still boots without them)" \
         --arg "--driver NAME:Deploy a UEFI FS driver (e.g. ext4_x64.efi). Repeatable. Default: none." \
-        --arg "--manifest-version VER:Override the manifest's Version field (default: dist/EFI/LamBoot/lamboot-version or 'unknown')" \
+        --arg "--manifest-version VER:Override the manifest's Version field (default: dist/EFI/LamBoot/.version, then lamboot-version, or 'unknown')" \
         --arg "--manifest-distro ID:Override the manifest's Distro field (default: 'offline-deploy')" \
-        --example "sudo lamboot-esp deploy --offline /dev/vg/vm-201-disk-1 --src ~/lamboot-dev/dist --signed" \
+        --example "sudo lamboot-esp deploy --offline /dev/vg/vm-201-disk-1 --src dist --signed" \
         --example "sudo lamboot-esp deploy --esp /boot/efi --src dist --signed --driver ext4_x64.efi" \
-        --notes "Uses the esp-deploy.sh canonical lib (mirrored from lamboot-dev) so file layout matches lamboot-install exactly. Source files named *-signed.efi are renamed to canonical names on the ESP — that rule lives in the lib so online/offline deploys can never drift. Does NOT touch NVRAM Boot#### entries; pair with lamboot-repair --nvram or virt-fw-vars --append-boot-filepath. Does NOT regenerate BLS entries; pair with lamboot-repair --offline --apply." \
+        --notes "Uses the esp-deploy.sh canonical lib (mirrored from LamBoot) so file layout matches lamboot-install exactly. Source files named *-signed.efi are renamed to canonical names on the ESP; that rule lives in the lib so online/offline deploys can never drift. Does NOT touch NVRAM Boot#### entries; pair with lamboot-repair --offline DISK --nvram VARS --auto. Does NOT regenerate BLS entries; use lamboot-repair --offline DISK --regen auto for that." \
         --offline-capable "true" \
         --requires-root "true" \
         --see-also "check, inventory, clean, lamboot-repair" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "stable"
-}
 
-# ── Remediation helper ───────────────────────────────────────────────────
+    register_subcommand \
+        --name "mount" \
+        --category "Maintenance" \
+        --summary "Mount the ESP when it isn't mounted" \
+        --syntax "lamboot-esp mount [--esp MOUNTPOINT] [--force] [--dry-run] [--json]" \
+        --arg "--esp MOUNTPOINT:Where to mount it (default: the mount point of its fstab line, else /boot/efi)" \
+        --arg "--force:Mount even when fsck.fat -n reports problems on the partition" \
+        --example "sudo lamboot-esp mount" \
+        --example "sudo lamboot-esp mount --esp /efi --dry-run" \
+        --notes "Finds the partition by the ESP type GUID and mounts it with the options of its fstab line, or umask=0077 when it has none. Already mounted is exit 3 and changes nothing. A partition that fails fsck.fat -n is refused with exit 4 unless --force; lamboot-esp repair is the way to fix it. More than one ESP is refused unless fstab names one for the mount point." \
+        --offline-capable "false" \
+        --requires-root "true" \
+        --see-also "check, repair, lamboot-repair" \
+        --maturity "stable"
 
-_remediation_json() {
-    local id="$1" summary="$2" cmd="${3:-}"
-    local doc="${DOC_BASE}/${id//.//}"
-    local cmd_field="\"\""
-    [[ -n "$cmd" ]] && cmd_field="\"$(json_escape "$cmd")\""
-    printf '{"summary":"%s","command":%s,"doc_url":"%s"}' \
-        "$(json_escape "$summary")" "$cmd_field" "$doc"
+    register_subcommand \
+        --name "repair" \
+        --category "Maintenance" \
+        --summary "Fix the ESP's mount and filesystem problems (runs lamboot-repair --category esp)" \
+        --syntax "lamboot-esp repair [lamboot-repair options]" \
+        --example "sudo lamboot-esp repair --dry-run" \
+        --example "sudo lamboot-esp repair --auto --yes" \
+        --notes "Runs lamboot-repair --category esp with the options you add, so there is one repair engine, one backup, one confirmation model and one set of exit codes. It does not repair a damaged filesystem by itself and doesn't recreate or resize the ESP. With --offline it doesn't restore a missing fallback loader or an fstab line, or check the filesystem; run it on the system itself for these." \
+        --offline-capable "true" \
+        --requires-root "true" \
+        --see-also "check, mount, lamboot-repair" \
+        --maturity "stable"
 }
 
 # ── ESP detection ────────────────────────────────────────────────────────
 
 detect_esp_for_tool() {
     if [[ -n "$OPT_ESP_OVERRIDE" ]]; then
-        ESP_MOUNT="$OPT_ESP_OVERRIDE"
+        # Absolute and resolved: the backup stores absolute paths, and a
+        # symlinked --esp must not be followed again later.
+        ESP_MOUNT=$(realpath -e -- "$OPT_ESP_OVERRIDE" 2>/dev/null || true)
+        [[ -n "$ESP_MOUNT" && -d "$ESP_MOUNT" ]] \
+            || die_usage "--esp $(terminal_safe "$OPT_ESP_OVERRIDE") is not a directory"
     else
         ESP_MOUNT=$(detect_esp 2>/dev/null || true)
     fi
@@ -134,11 +214,11 @@ detect_esp_for_tool() {
             "$(_remediation_json "esp.not_found" \
                 "Create or mount an ESP" \
                 "sudo lamboot-migrate to-uefi")"
-        emit_json "$EXIT_PREREQUISITE"
-        exit "$EXIT_PREREQUISITE"
+        lamboot_finish_report "$EXIT_PREREQUISITE"
     fi
 
     ESP_DEV=$(findmnt -n -o SOURCE "$ESP_MOUNT" 2>/dev/null || true)
+    ESP_DEV="${ESP_DEV%%\[*}"
     verbose "ESP mount: $ESP_MOUNT, device: $ESP_DEV"
 }
 
@@ -200,30 +280,52 @@ check_filesystem_type() {
             "Found '$fstype'; UEFI requires FAT32." \
             "{\"fstype\":\"$(json_escape "$fstype")\"}" \
             "$(_remediation_json "esp.filesystem.type" \
-                "Reformat ESP as FAT32 (destructive — data loss)" \
+                "Reformat ESP as FAT32 (destructive: Data loss)" \
                 "sudo lamboot-migrate to-uefi")"
     fi
 }
 
 check_filesystem_integrity() {
+    [[ -z "$ESP_DEV" ]] && return 0
     command -v fsck.fat >/dev/null 2>&1 || {
-        verbose "fsck.fat not installed; skipping integrity check"
+        emit_finding "esp.filesystem.integrity" "esp_filesystem" "info" "skip" \
+            "Filesystem integrity not checked: fsck.fat isn't installed" \
+            "$(esp_snapshot_missing_text fsck.fat)" "{}" '{}'
         return 0
     }
-    [[ -z "$ESP_DEV" ]] && return 0
 
-    if fsck.fat -n "$ESP_DEV" >/dev/null 2>&1; then
+    # fsck.fat -n on a filesystem the kernel has mounted read-write reports the
+    # dirty bit and a boot-sector difference as damage (the lab's false
+    # warning on a healthy guest). It is exact on a read-only mount or an
+    # offline one, and it needs read access to the device.
+    local opts
+    opts=$(findmnt -n -o OPTIONS --target "$ESP_MOUNT" 2>/dev/null || true)
+    if [[ $LAMBOOT_OFFLINE_ACTIVE -eq 0 && ",${opts}," != *,ro,* ]]; then
+        emit_finding "esp.filesystem.integrity" "esp_filesystem" "info" "skip" \
+            "Filesystem integrity not checked while mounted read-write" \
+            "fsck.fat can't tell a live filesystem's dirty bit from damage. If the kernel finds an error it remounts the ESP read-only, and the next check runs." \
+            "{}" '{}'
+        return 0
+    fi
+    if [[ ! -r "$ESP_DEV" ]]; then
+        emit_finding "esp.filesystem.integrity" "esp_filesystem" "info" "skip" \
+            "Filesystem integrity not checked: reading $ESP_DEV requires root" \
+            "Run lamboot-esp check as root to check the filesystem." "{}" '{}'
+        return 0
+    fi
+
+    if fsck.fat -n -- "$ESP_DEV" >/dev/null 2>&1; then
         emit_finding "esp.filesystem.integrity" "esp_filesystem" "info" "pass" \
             "Filesystem integrity is clean" \
             "fsck.fat -n reported no issues." "{}" '{}'
     else
         emit_finding "esp.filesystem.integrity" "esp_filesystem" "warning" "warn" \
             "Filesystem has issues" \
-            "fsck.fat -n found problems; unmount and run fsck.fat -a $ESP_DEV." \
+            "fsck.fat -n found problems on the read-only ESP. lamboot-repair unmounts it (with --auto or --yes, or when you type the word), checks it and mounts it again with the same options." \
             "{\"device\":\"$(json_escape "$ESP_DEV")\"}" \
             "$(_remediation_json "esp.filesystem.integrity" \
-                "Repair filesystem (unmount first)" \
-                "sudo umount $ESP_MOUNT && sudo fsck.fat -a $ESP_DEV")"
+                "Check and repair the filesystem" \
+                "sudo lamboot-esp repair")"
     fi
 }
 
@@ -410,88 +512,423 @@ check_fstab_esp() {
     fi
 }
 
+# ── Stale files ──────────────────────────────────────────────────────────
+#
+# One scan serves `check` (which counts) and `clean` (which lists and removes),
+# so they can't disagree. A file is stale when it is one of the toolkit's own
+# temporary files (kind tmp), a LamBoot backup (lamboot-backup), a macOS
+# remnant (macos), or, only with --include-bak, a *.bak (bak). Anything under
+# the boot-critical paths is left out before the list is built. Names are
+# compared the way vfat does, without regard to case, so EFI/boot and EFI/BOOT
+# are the same directory.
+
+STALE_PATHS=()
+STALE_KINDS=()
+STALE_PROTECTED=0
+
+# _esp_path_protected RELATIVE-PATH: 0 for a path clean must never remove.
+_esp_path_protected() {
+    local rel="${1,,}"
+    case "$rel" in
+        efi/boot/*|efi/lamboot/lambootx64.efi|efi/lamboot/lambootaa64.efi \
+        |efi/linux/*.efi|loader/entries/*.conf)
+            return 0 ;;
+    esac
+    return 1
+}
+
+_stale_add() {
+    local path="$1" kind="$2" rel
+    rel="${path#"${ESP_MOUNT}"/}"
+    # A loader entry is protected from every other category; dead-bls is the one
+    # that may remove one, and its scanner has already kept the running kernel's
+    # and the default entry out.
+    if [[ "$kind" != dead-bls ]] && _esp_path_protected "$rel"; then
+        STALE_PROTECTED=$((STALE_PROTECTED + 1))
+        return 0
+    fi
+    STALE_PATHS+=("$path")
+    STALE_KINDS+=("$kind")
+}
+
+# ── Clean categories ─────────────────────────────────────────────────────
+#
+# install-temp, lamboot-backups and macos-remnants are what clean has always
+# removed, bak-files is the opt-in --include-bak, and the other four are the
+# bootloader-agnostic hygiene of SPEC-LAMBOOT-BOOT-AUDIT-AND-HYGIENE section 6.
+# A plain `clean` (and `check`, and the doctor's `clean --apply --yes`) never
+# touches the four new ones: they are listed only when --category names them.
+
+ESP_CLEAN_DEFAULT="install-temp lamboot-backups macos-remnants"
+ESP_CLEAN_ALL="install-temp lamboot-backups macos-remnants bak-files orphan-vendor-dirs dead-bls duplicate-loaders empty-dirs"
+CLEAN_SELECTED=""
+CLEAN_NOTES=()
+
+# _clean_select: set CLEAN_SELECTED from --category, --exclude and --include-bak.
+_clean_select() {
+    local c list="" item
+    local -a words
+    if [[ -z "$OPT_CATEGORIES" ]]; then
+        list="$ESP_CLEAN_DEFAULT"
+    else
+        IFS=',' read -ra words <<< "$OPT_CATEGORIES"
+        for c in "${words[@]}"; do
+            if [[ "$c" == all ]]; then list+=" $ESP_CLEAN_ALL"; continue; fi
+            case " $ESP_CLEAN_ALL " in
+                *" $c "*) list+=" $c" ;;
+                *) die_usage "unknown clean category: ${c:-(empty)} (use: ${ESP_CLEAN_ALL// /, }, or all)" ;;
+            esac
+        done
+    fi
+    [[ $OPT_INCLUDE_BAK -eq 1 ]] && list+=" bak-files"
+    CLEAN_SELECTED=" "
+    for item in $list; do [[ "$CLEAN_SELECTED" == *" $item "* ]] || CLEAN_SELECTED+="$item "; done
+    if [[ -n "$OPT_EXCLUDE" ]]; then
+        IFS=',' read -ra words <<< "$OPT_EXCLUDE"
+        for c in "${words[@]}"; do
+            case " $ESP_CLEAN_ALL " in
+                *" $c "*) CLEAN_SELECTED="${CLEAN_SELECTED/ $c / }" ;;
+                *) die_usage "unknown clean category in --exclude: ${c:-(empty)} (use: ${ESP_CLEAN_ALL// /, })" ;;
+            esac
+        done
+    fi
+}
+
+_clean_has() { [[ "$CLEAN_SELECTED" == *" $1 "* ]]; }
+
+_firmware_is_uefi() { [[ -d /sys/firmware/efi ]]; }
+
+# _nvram_paths: the loader paths the firmware's boot entries name, lowercased
+# with forward slashes, one per line in NV_PATHS. Exit 1 (and a note) when they
+# can't be read: offline, no UEFI or no efibootmgr.
+NV_PATHS=""
+_nvram_paths() {
+    local listing
+    NV_PATHS=""
+    if (( LAMBOOT_OFFLINE_ACTIVE )) || ! _firmware_is_uefi || ! command -v efibootmgr >/dev/null 2>&1; then
+        return 1
+    fi
+    listing=$(efibootmgr -v 2>/dev/null) || return 1
+    NV_PATHS=$(awk '{ while (match($0, /File\([^)]*\)/)) { p = substr($0, RSTART + 5, RLENGTH - 6); gsub(/\\/, "/", p); print tolower(p); $0 = substr($0, RSTART + RLENGTH) } }' <<< "$listing")
+    return 0
+}
+
+_clean_note() { CLEAN_NOTES+=("$1"); }
+
+# _no_nvram_why: why the boot entries can't be read, naming the package when
+# the reason is a missing efibootmgr.
+_no_nvram_why() {
+    if (( ! LAMBOOT_OFFLINE_ACTIVE )) && _firmware_is_uefi && ! command -v efibootmgr >/dev/null 2>&1; then
+        esp_snapshot_missing_text efibootmgr
+    else
+        printf 'offline, no UEFI or no efibootmgr'
+    fi
+}
+
+# _scan_orphan_vendor_dirs: a directory under EFI that no firmware boot entry
+# names, that isn't BOOT, LamBoot, Linux or Microsoft, and that holds no copy of
+# the fallback loader. Needs the boot entries, so it lists nothing offline.
+_scan_orphan_vendor_dirs() {
+    if ! _nvram_paths; then
+        _clean_note "orphan-vendor-dirs needs the firmware's boot entries, which can't be read here ($(_no_nvram_why)); nothing was listed for it"
+        return 0
+    fi
+    local d name low fb f
+    fb=$(_ci_first_file "$ESP_MOUNT/EFI/BOOT" bootx64.efi)
+    while IFS= read -r -d '' d; do
+        name="${d##*/}"; low="${name,,}"
+        case "$low" in boot|lamboot|linux|microsoft) continue ;; esac
+        [[ "$name" == *[[:cntrl:]]* ]] && continue
+        grep -q "^/efi/${low//[^a-z0-9._-]/?}/" <<< "$NV_PATHS" && continue
+        if [[ -n "$fb" ]]; then
+            while IFS= read -r -d '' f; do cmp -s -- "$fb" "$f" && continue 2; done < <(find -P "$d" -type f -print0 2>/dev/null)
+        fi
+        _stale_add "$d" orphan-vendor-dir
+    done < <(find -P "$ESP_MOUNT/EFI" -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null | LC_ALL=C sort -z)
+}
+
+# _ci_first_file DIR NAME: the file of DIR called NAME whatever its case, or nothing.
+_ci_first_file() {
+    [[ -d "$1" ]] || return 0
+    find -P "$1" -maxdepth 1 -type f -iname "$2" -print -quit 2>/dev/null
+}
+
+# _scan_duplicate_loaders: a bootloader binary in a directory no boot entry
+# names, byte-identical to a copy that EFI/BOOT, EFI/LamBoot or a boot entry
+# keeps. The kept copy is never listed, and neither is anything in a directory
+# a boot entry names (a loader's own files belong together).
+_scan_duplicate_loaders() {
+    if ! _nvram_paths; then
+        _clean_note "duplicate-loaders needs the firmware's boot entries, which can't be read here ($(_no_nvram_why)); nothing was listed for it"
+        return 0
+    fi
+    local f rel dir sum keeper
+    local -A sums=() kept=()
+    local -a files=()
+    while IFS= read -r -d '' f; do
+        rel="${f#"$ESP_MOUNT"/}"
+        [[ "$rel" == *[[:cntrl:]]* ]] && continue
+        dir="${rel#*/}"; dir="${dir%%/*}"
+        sum=$(sha256sum -- "$f" 2>/dev/null) || continue
+        sum="${sum%% *}"
+        files+=("$f")
+        sums["$f"]="$sum"
+        keeper=0
+        case "${dir,,}" in boot|lamboot) keeper=1 ;; esac
+        grep -qxF "/${rel,,}" <<< "$NV_PATHS" && keeper=1
+        (( keeper )) && kept["$sum"]=1
+    done < <(find -P "$ESP_MOUNT/EFI" -mindepth 2 -maxdepth 2 -type f \( -iname 'shimx64.efi' -o -iname 'grubx64.efi' -o -iname 'systemd-bootx64.efi' -o -iname 'refind_x64.efi' -o -iname 'bootmgfw.efi' -o -iname 'lambootx64.efi' -o -iname 'mmx64.efi' -o -iname 'fbx64.efi' -o -iname 'shimaa64.efi' -o -iname 'grubaa64.efi' -o -iname 'systemd-bootaa64.efi' -o -iname 'lambootaa64.efi' \) -size +0 -print0 2>/dev/null | LC_ALL=C sort -z)
+    for f in "${files[@]+"${files[@]}"}"; do
+        [[ -n "${kept[${sums[$f]}]:-}" ]] || continue
+        rel="${f#"$ESP_MOUNT"/}"
+        dir="${rel#*/}"; dir="${dir%%/*}"
+        case "${dir,,}" in boot|lamboot|linux) continue ;; esac
+        grep -q "^/efi/${dir,,}/" <<< "$NV_PATHS" && continue
+        _stale_add "$f" duplicate-loader
+    done
+}
+
+# _bls_targets FILE: the path values of a BLS entry's linux, initrd, uki, efi
+# and devicetree lines, one per line.
+_bls_targets() {
+    awk '$1 == "linux" || $1 == "initrd" || $1 == "uki" || $1 == "efi" || $1 == "devicetree" { sub(/^[^ \t]+[ \t]+/, ""); sub(/[ \t]+$/, ""); if ($0 != "") print }' "$1"
+}
+
+# _bls_target_exists PATH: the entry's path (relative to the boot partition)
+# resolves on the ESP, or on the root this run can see.
+_bls_target_exists() {
+    local p="$1"
+    [[ "$p" == /* ]] || p="/$p"
+    [[ -e "${ESP_MOUNT}${p}" ]] && return 0
+    if (( LAMBOOT_OFFLINE_ACTIVE )); then
+        [[ -n "$LAMBOOT_OFFLINE_ROOT" && -e "${LAMBOOT_OFFLINE_ROOT}${p}" ]] && return 0
+    else
+        [[ -e "$p" ]] && return 0
+    fi
+    return 1
+}
+
+# _bls_entry_dead FILE: 0 when a kernel, initrd or UKI the entry names isn't on
+# the ESP or the root. 1 when everything resolves, and also when this run can't
+# see a root to look in (offline, no rootfs), because then nothing is known.
+_bls_entry_dead() {
+    local t
+    if (( LAMBOOT_OFFLINE_ACTIVE )) && [[ -z "$LAMBOOT_OFFLINE_ROOT" ]]; then return 1; fi
+    while IFS= read -r t; do
+        [[ -n "$t" ]] || continue
+        [[ "$t" == *'$'* ]] && return 1
+        _bls_target_exists "$t" || return 0
+    done < <(_bls_targets "$1")
+    return 1
+}
+
+# _bls_entry_in_use FILE: 0 for an entry of the running kernel or the default.
+_bls_entry_in_use() {
+    local f="$1" base name running def
+    base="${f##*/}"; name="${base%.conf}"
+    if (( ! LAMBOOT_OFFLINE_ACTIVE )); then
+        running=$(uname -r 2>/dev/null || true)
+        [[ -n "$running" && ( "$base" == *"$running"* || -n "$(awk -v r="$running" '$1 == "version" && index($0, r) { print "y"; exit }' "$f")" || -n "$(_bls_targets "$f" | grep -F -- "$running" || true)" ) ]] && return 0
+    fi
+    if [[ -r "$ESP_MOUNT/loader/loader.conf" ]]; then
+        def=$(awk '$1 == "default" { print $2; exit }' "$ESP_MOUNT/loader/loader.conf")
+        # shellcheck disable=SC2254  # the default may be a glob; matching it is the point
+        case "$name" in $def|${def%.conf}) [[ -n "$def" ]] && return 0 ;; esac
+    fi
+    return 1
+}
+
+# _scan_dead_bls: an entry whose kernel or initrd is nowhere, never the running
+# kernel's entry and never the default.
+_scan_dead_bls() {
+    local d conf
+    for d in "$ESP_MOUNT/loader/entries" "$ESP_MOUNT/EFI/loader/entries"; do
+        [[ -d "$d" ]] || continue
+        while IFS= read -r -d '' conf; do
+            _bls_entry_in_use "$conf" && continue
+            _bls_entry_dead "$conf" && _stale_add "$conf" dead-bls
+        done < <(find -P "$d" -maxdepth 1 -type f -name '*.conf' -print0 2>/dev/null | LC_ALL=C sort -z)
+    done
+}
+
+# _scan_empty_dirs: a directory under EFI with nothing in it (or only such
+# directories), except EFI itself, BOOT and Linux, which loaders expect to exist.
+_scan_empty_dirs() {
+    local d low entry has
+    local -A gone=()
+    [[ -d "$ESP_MOUNT/EFI" ]] || return 0
+    while IFS= read -r -d '' d; do
+        low="${d#"$ESP_MOUNT"/}"; low="${low,,}"
+        case "$low" in efi|efi/boot|efi/linux) continue ;; esac
+        [[ "$d" == *[[:cntrl:]]* ]] && continue
+        has=0
+        while IFS= read -r -d '' entry; do
+            [[ -d "$entry" && ! -L "$entry" && -n "${gone[$entry]:-}" ]] && continue
+            has=1; break
+        done < <(find -P "$d" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+        (( has )) && continue
+        gone["$d"]=1
+        _stale_add "$d" empty-dir
+    done < <(find -P "$ESP_MOUNT/EFI" -mindepth 1 -depth -type d -print0 2>/dev/null)
+}
+
 scan_stale_files() {
-    local -a stale_items=()
-
-    [[ -f "${ESP_MOUNT}/mach_kernel" ]] && stale_items+=("${ESP_MOUNT}/mach_kernel")
-    [[ -d "${ESP_MOUNT}/System" ]] && stale_items+=("${ESP_MOUNT}/System")
-
-    while IFS= read -r -d '' f; do
-        stale_items+=("$f")
-    done < <(find "$ESP_MOUNT" -name "*.lamboot-backup" -print0 2>/dev/null)
-
-    while IFS= read -r -d '' f; do
-        stale_items+=("$f")
-    done < <(find "$ESP_MOUNT" -name "*.lamboot-tmp.*" -print0 2>/dev/null)
-
-    if [[ $OPT_KEEP_BACKUPS -eq 0 ]]; then
+    STALE_PATHS=()
+    STALE_KINDS=()
+    STALE_PROTECTED=0
+    CLEAN_NOTES=()
+    _clean_select
+    local f kind
+    local -a expr=()
+    _clean_has install-temp && expr+=( -iname '*.lamboot-tmp.*' -o -iname '*.lamboot-esp-deploy.*' )
+    _clean_has lamboot-backups && expr+=( ${expr[@]+-o} -iname '*.lamboot-backup' )
+    _clean_has bak-files && expr+=( ${expr[@]+-o} -iname '*.bak' )
+    # -P and -xdev: a symlink is a name, never a way out of the ESP, and a
+    # filesystem mounted inside it isn't ours.
+    if (( ${#expr[@]} )); then
         while IFS= read -r -d '' f; do
-            stale_items+=("$f")
-        done < <(find "$ESP_MOUNT" -name "*.bak" -print0 2>/dev/null)
+            case "${f,,}" in
+                *.lamboot-tmp.*|*.lamboot-esp-deploy.*) kind=tmp ;;
+                *.lamboot-backup)                       kind=lamboot-backup ;;
+                *)                                      kind=bak ;;
+            esac
+            _stale_add "$f" "$kind"
+        done < <(find -P "$ESP_MOUNT" -xdev \( -type f -o -type l \) \( "${expr[@]}" \) -print0 2>/dev/null | LC_ALL=C sort -z)
     fi
 
-    printf '%s\n' "${stale_items[@]+${stale_items[@]}}"
+    if _clean_has macos-remnants; then
+        while IFS= read -r -d '' f; do
+            _stale_add "$f" macos
+        done < <(find -P "$ESP_MOUNT" -xdev -maxdepth 1 \( -iname mach_kernel -o -iname System \) \( -type f -o -type d \) -print0 2>/dev/null)
+    fi
+    _clean_has orphan-vendor-dirs && _scan_orphan_vendor_dirs
+    _clean_has duplicate-loaders && _scan_duplicate_loaders
+    _clean_has dead-bls && _scan_dead_bls
+    _clean_has empty-dirs && _scan_empty_dirs
+    return 0
+}
+
+_stale_count_kind() {
+    local want="$1" n=0 k
+    for k in "${STALE_KINDS[@]+"${STALE_KINDS[@]}"}"; do
+        [[ "$k" == "$want" ]] && n=$((n + 1))
+    done
+    printf '%s' "$n"
 }
 
 check_stale_files() {
-    local count=0
-    local categories=()
+    scan_stale_files
+    local count=0 macos bak tmp baks
+    macos=$(_stale_count_kind macos)
+    bak=$(_stale_count_kind lamboot-backup)
+    tmp=$(_stale_count_kind tmp)
+    baks=$(_stale_count_kind bak)
 
-    [[ -f "${ESP_MOUNT}/mach_kernel" ]] && {
-        count=$((count + 1))
-        categories+=("mach_kernel")
+    if (( macos > 0 )); then
+        count=$((count + macos))
         emit_finding "esp.stale.macos_remnants" "esp_stale" "warning" "warn" \
-            "macOS mach_kernel remnant on ESP" \
-            "Safe to remove; installed by macOS recovery media or dual-boot history." \
-            "{\"path\":\"${ESP_MOUNT}/mach_kernel\"}" \
+            "$macos macOS remnant(s) on the ESP (mach_kernel, System/)" \
+            "Left by macOS recovery media or dual-boot history." \
+            "{\"count\":${macos}}" \
             "$(_remediation_json "esp.stale.macos_remnants" \
                 "Preview removal" \
                 "sudo lamboot-esp clean")"
-    }
-
-    [[ -d "${ESP_MOUNT}/System" ]] && {
-        count=$((count + 1))
-        categories+=("System_dir")
-        emit_finding "esp.stale.macos_remnants" "esp_stale" "warning" "warn" \
-            "macOS System/ directory remnant on ESP" \
-            "Safe to remove; installed by macOS recovery media." \
-            "{\"path\":\"${ESP_MOUNT}/System\"}" \
-            "$(_remediation_json "esp.stale.macos_remnants" \
-                "Preview removal" \
-                "sudo lamboot-esp clean")"
-    }
-
-    local bak_count
-    bak_count=$(find "$ESP_MOUNT" -name "*.lamboot-backup" 2>/dev/null | wc -l | tr -d ' ')
-    [[ -z "$bak_count" ]] && bak_count=0
-    if [[ "$bak_count" -gt 0 ]]; then
-        count=$((count + bak_count))
+    fi
+    if (( bak > 0 )); then
+        count=$((count + bak))
         emit_finding "esp.stale.backup_files" "esp_stale" "warning" "warn" \
-            "$bak_count LamBoot backup file(s) on ESP" \
+            "$bak LamBoot backup file(s) on ESP" \
             "Consume space without boot relevance." \
-            "{\"count\":${bak_count}}" \
+            "{\"count\":${bak}}" \
             "$(_remediation_json "esp.stale.backup_files" \
                 "Preview removal" \
                 "sudo lamboot-esp clean")"
     fi
-
-    local tmp_count
-    tmp_count=$(find "$ESP_MOUNT" -name "*.lamboot-tmp.*" 2>/dev/null | wc -l | tr -d ' ')
-    [[ -z "$tmp_count" ]] && tmp_count=0
-    if [[ "$tmp_count" -gt 0 ]]; then
-        count=$((count + tmp_count))
+    if (( tmp > 0 )); then
+        count=$((count + tmp))
         emit_finding "esp.stale.interrupted_tmp" "esp_stale" "warning" "warn" \
-            "$tmp_count interrupted-install temp file(s)" \
+            "$tmp interrupted-install temp file(s)" \
             "Remnants of atomic writes that failed mid-operation." \
-            "{\"count\":${tmp_count}}" \
+            "{\"count\":${tmp}}" \
             "$(_remediation_json "esp.stale.interrupted_tmp" \
                 "Preview removal" \
                 "sudo lamboot-esp clean")"
     fi
+    if (( baks > 0 )); then
+        count=$((count + baks))
+        emit_finding "esp.stale.bak_files" "esp_stale" "warning" "warn" \
+            "$baks .bak file(s) on the ESP" \
+            "Counted because --include-bak was given." \
+            "{\"count\":${baks}}" \
+            "$(_remediation_json "esp.stale.bak_files" \
+                "Preview removal" \
+                "sudo lamboot-esp clean --include-bak")"
+    fi
 
-    if [[ "$count" -eq 0 ]]; then
+    if (( count == 0 )); then
         emit_finding "esp.stale.none" "esp_stale" "info" "pass" \
             "No stale files detected" "" "{}" '{}'
+    fi
+}
+
+# check_kernel_identity: the kernel the last boot loaded (the sha256 in the trust
+# log's last image_loaded_native event) against the same file on disk. A boot
+# log that isn't there, an event that isn't in it, or a kernel this check can't
+# find (a layout that keeps it on a disk it can't see) is a skip.
+check_kernel_identity() {
+    local log="${ESP_MOUNT}/loader/boot-trust.log" line path want rel root cand="" have
+    [[ -r "$log" ]] || {
+        emit_finding "verify.kernel_identity" "verify" "info" "skip" \
+            "Kernel identity not checked: no trust log on the ESP" \
+            "${ESP_MOUNT}/loader/boot-trust.log isn't there, so there is no record of what the last boot loaded." "{}" '{}'
+        return 0
+    }
+    line=$(grep '"event":"image_loaded_native"' "$log" 2>/dev/null | tail -n 1 || true)
+    [[ -n "$line" ]] || {
+        emit_finding "verify.kernel_identity" "verify" "info" "skip" \
+            "Kernel identity not checked: the last boot loaded no native image" \
+            "The trust log has no image_loaded_native event." "{}" '{}'
+        return 0
+    }
+    path=$(awk 'match($0, /"path":"[^"]*"/) { v = substr($0, RSTART + 8, RLENGTH - 9); gsub(/\\\\/, "/", v); print v; exit }' <<< "$line")
+    want=$(awk 'match($0, /"sha256":"[0-9a-f]*"/) { print substr($0, RSTART + 10, RLENGTH - 11); exit }' <<< "$line")
+    if [[ ! "$want" =~ ^[0-9a-f]{64}$ || -z "$path" || "$path" == *'..'* ]]; then
+        emit_finding "verify.kernel_identity" "verify" "info" "skip" \
+            "Kernel identity not checked: the trust log's record is incomplete" \
+            "The last native image event has no usable path or sha256." "{}" '{}'
+        return 0
+    fi
+    [[ "$path" == /* ]] || path="/$path"
+    root=""
+    (( LAMBOOT_OFFLINE_ACTIVE )) && root="$LAMBOOT_OFFLINE_ROOT"
+    for rel in "${ESP_MOUNT}${path}" "${root}${path}"; do
+        [[ -f "$rel" ]] && { cand="$rel"; break; }
+    done
+    if [[ -z "$cand" ]]; then
+        emit_finding "verify.kernel_identity" "verify" "info" "skip" \
+            "Kernel identity not checked: $path isn't on a filesystem this check can read" \
+            "The last boot loaded $path. It isn't on the ESP${root:+ or the offline root}, which is the case when a layout keeps the kernel on another disk." \
+            "{\"path\":\"$(json_escape "$path")\"}" '{}'
+        return 0
+    fi
+    have=$(sha256sum -- "$cand" 2>/dev/null | awk '{ print $1 }')
+    if [[ "$have" == "$want" ]]; then
+        emit_finding "verify.kernel_identity" "verify" "info" "pass" \
+            "The kernel on disk is the one the last boot loaded" \
+            "$path has the sha256 the trust log recorded." \
+            "{\"path\":\"$(json_escape "$path")\",\"sha256\":\"${want}\"}" '{}'
+    elif [[ "$cand" -nt "$log" ]]; then
+        emit_finding "verify.kernel_identity" "verify" "warning" "fail" \
+            "The kernel on disk differs from the one the last boot loaded" \
+            "$path changed after the boot log was written, so this may be a kernel update since that boot. The log recorded ${want:0:12}, the file is ${have:0:12}." \
+            "{\"path\":\"$(json_escape "$path")\",\"logged\":\"${want}\",\"on_disk\":\"${have}\"}" \
+            "$(_remediation_json "verify.kernel_identity" "Read the boot record" "lamboot-inspect trust-log")"
+    else
+        emit_finding "verify.kernel_identity" "verify" "error" "fail" \
+            "The kernel on disk differs from the one the last boot loaded" \
+            "$path is older than the boot log and still has a different sha256: the log recorded ${want:0:12}, the file is ${have:0:12}. That is corruption or a substitution." \
+            "{\"path\":\"$(json_escape "$path")\",\"logged\":\"${want}\",\"on_disk\":\"${have}\"}" \
+            "$(_remediation_json "verify.kernel_identity" "Read the boot record" "lamboot-inspect trust-log")"
     fi
 }
 
@@ -509,6 +946,7 @@ do_check() {
     check_fallback
     check_fstab_esp
     check_stale_files
+    check_kernel_identity
 
     # Inventory summary findings
     _inventory_bootloaders_summary
@@ -534,7 +972,7 @@ _inventory_bootloaders_summary() {
         case "$name" in
             BOOT|boot|LamBoot|Linux|loader|tools) continue ;;
         esac
-        if [[ -f "${d}/grubx64.efi" ]] || [[ -f "${d}/shimx64.efi" ]]; then
+        if [[ -f "${d}/grubx64.efi" || -f "${d}/shimx64.efi" || -f "${d}/shim.efi" || -f "${d}/grub.efi" ]]; then
             bl_count=$((bl_count + 1))
         fi
     done
@@ -544,6 +982,9 @@ _inventory_bootloaders_summary() {
 
     # rEFInd
     [[ -f "${ESP_MOUNT}/EFI/refind/refind_x64.efi" ]] && bl_count=$((bl_count + 1))
+
+    # Limine
+    esp_find_limine "$ESP_MOUNT" >/dev/null && bl_count=$((bl_count + 1))
 
     # UKIs
     if [[ -d "${ESP_MOUNT}/EFI/Linux" ]]; then
@@ -590,10 +1031,14 @@ _inventory_bootloaders_detailed() {
         esac
         _emit_bl_if_present "grub" "${d}/grubx64.efi"
         _emit_bl_if_present "shim" "${d}/shimx64.efi"
+        # openSUSE's names.
+        _emit_bl_if_present "grub" "${d}/grub.efi"
+        _emit_bl_if_present "shim" "${d}/shim.efi"
     done
 
     _emit_bl_if_present "systemd-boot" "${ESP_MOUNT}/EFI/systemd/systemd-bootx64.efi"
     _emit_bl_if_present "refind" "${ESP_MOUNT}/EFI/refind/refind_x64.efi"
+    _emit_bl_if_present "limine" "$(esp_find_limine "$ESP_MOUNT" || true)"
     _emit_bl_if_present "windows" "${ESP_MOUNT}/EFI/Microsoft/Boot/bootmgfw.efi"
 }
 
@@ -612,8 +1057,31 @@ _emit_bl_if_present() {
         '{}'
 }
 
+# _inventory_files: every regular file on the ESP, sorted by path, one per line
+# with its size; the same list is a finding for --json.
+_inventory_files() {
+    local rec size path n=0 bytes=0 json=""
+    while IFS= read -r -d '' rec; do
+        size="${rec%%$'\t'*}"
+        path="${rec#*$'\t'}"
+        n=$((n + 1)); bytes=$((bytes + size))
+        json+="${json:+,}{\"path\":\"$(json_escape "$path")\",\"size\":${size}}"
+        [[ $LAMBOOT_JSON -eq 1 ]] || printf '%10d  %s\n' "$size" "$(terminal_safe "$path")"
+    done < <(find -P "$ESP_MOUNT" -type f -printf '%s\t%P\0' 2>/dev/null | LC_ALL=C sort -z -t $'\t' -k2)
+    # A flat list is for a pipe: no findings block after it. --json carries it as a finding.
+    [[ $LAMBOOT_JSON -eq 1 ]] || exit 0
+    emit_finding "esp.inventory.files" "esp_inventory" "info" "pass" \
+        "$n file(s), $bytes bytes" "" \
+        "{\"count\":${n},\"bytes\":${bytes},\"files\":[${json}]}" '{}'
+}
+
 do_inventory() {
     detect_esp_for_tool
+
+    if [[ $OPT_FILES -eq 1 ]]; then
+        _inventory_files
+        return
+    fi
 
     info "Inventory of $ESP_MOUNT"
 
@@ -670,99 +1138,272 @@ do_inventory() {
 
 # ── Subcommand: clean ────────────────────────────────────────────────────
 
+# _clean_inside_esp PATH: 0 when PATH's directory, with symlinks resolved, is
+# the ESP or under it. Checked again right before each removal.
+_clean_inside_esp() {
+    local real_esp real_dir
+    real_esp=$(realpath -e -- "$ESP_MOUNT" 2>/dev/null) || return 1
+    real_dir=$(realpath -e -- "$(dirname -- "$1")" 2>/dev/null) || return 1
+    [[ "$real_dir" == "$real_esp" || "$real_dir" == "$real_esp"/* ]]
+}
+
 do_clean() {
     [[ $OPT_APPLY -eq 1 ]] && require_root
 
     detect_esp_for_tool
+    scan_stale_files
 
-    local stale_list
-    stale_list=$(scan_stale_files)
+    local note
+    for note in "${CLEAN_NOTES[@]+"${CLEAN_NOTES[@]}"}"; do
+        info "$note"
+        emit_finding "esp.clean.category_skipped" "esp_clean" "info" "skip" \
+            "A clean category couldn't run" "$note" "{}" '{}'
+    done
 
-    if [[ -z "$stale_list" ]]; then
+    local count=${#STALE_PATHS[@]}
+    if (( count == 0 )); then
         emit_finding "esp.clean.no_stale" "esp_clean" "info" "pass" \
-            "No stale files to remove" "" "{}" '{}'
+            "No stale files to remove" "" \
+            "{\"protected\":${STALE_PROTECTED}}" '{}'
         info "No stale files on ESP."
-        emit_json "$EXIT_NOOP"
-        exit "$EXIT_NOOP"
+        lamboot_finish_report "$EXIT_NOOP"
     fi
 
-    local count
-    count=$(printf '%s\n' "$stale_list" | grep -c . 2>/dev/null || true)
-    [[ "$count" =~ ^[0-9]+$ ]] || count=0
+    local i files_json="" needs_typed=0 beyond_released=0
+    for i in "${!STALE_PATHS[@]}"; do
+        files_json+="${files_json:+,}\"$(json_escape "${STALE_PATHS[$i]}")\""
+        [[ "${STALE_KINDS[$i]}" == tmp ]] || needs_typed=1
+        case "${STALE_KINDS[$i]}" in tmp|lamboot-backup|macos|bak) ;; *) beyond_released=1 ;; esac
+    done
 
     if [[ $OPT_APPLY -eq 0 ]]; then
-        # Dry run
         emit_finding "esp.clean.preview" "esp_clean" "info" "pass" \
             "$count stale file(s) would be removed" \
-            "Pass --apply to actually remove. Files listed in context.files." \
-            "{\"count\":${count},\"files\":[$(printf '%s' "$stale_list" | awk 'NR>1{printf ","} {printf "\"%s\"", $0}' | tr -d '\n')]}" \
+            "Pass --apply to remove them. They are listed in context.files; ${STALE_PROTECTED} boot-critical match(es) were left out." \
+            "{\"count\":${count},\"protected\":${STALE_PROTECTED},\"files\":[${files_json}]}" \
             "$(_remediation_json "esp.clean.preview" \
                 "Apply the cleanup" \
                 "sudo lamboot-esp clean --apply")"
-        info "$count stale file(s) identified — run with --apply to remove"
-        emit_json "$EXIT_OK"
-        exit "$EXIT_OK"
+        for i in "${!STALE_PATHS[@]}"; do
+            printf '    %s (%s)\n' "$(terminal_safe "${STALE_PATHS[$i]}")" "${STALE_KINDS[$i]}" >&2
+        done
+        info "$count stale file(s) identified; run with --apply to remove"
+        lamboot_finish_report "$EXIT_OK"
     fi
 
-    # Apply path
-    info "About to remove $count stale file(s) from $ESP_MOUNT:"
-    while IFS= read -r f; do
-        [[ -z "$f" ]] && continue
-        printf '    %s\n' "$f" >&2
-    done <<< "$stale_list"
+    info "About to remove $count stale file(s) from $(terminal_safe "$ESP_MOUNT"):"
+    for i in "${!STALE_PATHS[@]}"; do
+        printf '    %s (%s)\n' "$(terminal_safe "${STALE_PATHS[$i]}")" "${STALE_KINDS[$i]}" >&2
+    done
 
-    if ! confirm "REMOVE STALE FILES" "yes"; then
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        for i in "${!STALE_PATHS[@]}"; do
+            printf 'DRY-RUN: would remove %s\n' "$(terminal_safe "${STALE_PATHS[$i]}")" >&2
+            record_action "esp.clean.remove" "${STALE_PATHS[$i]}" "ok" "true" "{\"kind\":\"${STALE_KINDS[$i]}\"}" "null"
+        done
+        printf 'DRY-RUN: nothing was changed\n' >&2
+        emit_finding "esp.clean.dry_run" "esp_clean" "info" "pass" \
+            "Dry run: $count file(s) would be removed" "Nothing was removed." \
+            "{\"count\":${count}}" '{}'
+        lamboot_finish_report "$EXIT_OK"
+    fi
+
+    # What the released tool removed, --auto and --force still answer, as they
+    # did there. The categories added since go beyond it and need --yes or the
+    # word typed. What may be removed is only what the preview above listed.
+    local rc=0 ask="REMOVE $count FILE(S) FROM THE ESP"
+    if (( needs_typed && ! beyond_released )) && [[ $LAMBOOT_FORCE -eq 1 ]]; then
+        confirm_routine "$ask" "remove" || rc=$?
+    elif (( needs_typed && ! beyond_released )); then
+        confirm_explicit_or_auto "$ask" "remove" || rc=$?
+    elif (( needs_typed )); then
+        confirm_explicit "$ask" "remove" || rc=$?
+    else
+        confirm_routine "REMOVE $count TEMPORARY FILE(S)" "yes" || rc=$?
+    fi
+    if (( rc != 0 )); then
         record_action "esp.clean.aborted" "$ESP_MOUNT" "abort" "false" "{}" "null"
-        emit_json "$EXIT_ABORT"
-        exit "$EXIT_ABORT"
+        lamboot_finish_report "$EXIT_ABORT"
     fi
 
-    local removed=0
-    local failures=0
-    while IFS= read -r f; do
-        [[ -z "$f" ]] && continue
+    acquire_run_lock "lamboot-esp clean"
+    backup_before_mutation esp "${STALE_PATHS[@]}"
+    if ! esp_make_writable "$ESP_MOUNT"; then
+        emit_finding "esp.clean.remount_failed" "esp_clean" "critical" "fail" \
+            "Could not remount ESP read-write" "Nothing was removed." \
+            "{\"esp\":\"$(json_escape "$ESP_MOUNT")\"}" '{}'
+        lamboot_finish_report 2
+    fi
 
-        # Safety: never remove a file that's inside an active bootloader directory
-        case "$f" in
-            "${ESP_MOUNT}/EFI/LamBoot/lambootx64.efi" \
-            | "${ESP_MOUNT}/EFI/LamBoot/lambootaa64.efi" \
-            | "${ESP_MOUNT}/EFI/Linux/"*.efi \
-            | "${ESP_MOUNT}/loader/entries/"*.conf \
-            | "${ESP_MOUNT}/EFI/BOOT/"*)
-                warn "refusing to remove boot-critical file: $f"
-                continue
-                ;;
-        esac
-
-        if [[ -d "$f" ]]; then
-            if lamboot_run rm -rf "$f"; then
-                record_action "esp.clean.remove_dir" "$f" "ok" "false" '{}' "null"
-                removed=$((removed + 1))
-            else
-                record_action "esp.clean.remove_dir" "$f" "fail" "false" '{}' "null"
-                failures=$((failures + 1))
-            fi
-        else
-            if lamboot_run rm -f "$f"; then
-                record_action "esp.clean.remove_file" "$f" "ok" "false" '{}' "null"
-                removed=$((removed + 1))
-            else
-                record_action "esp.clean.remove_file" "$f" "fail" "false" '{}' "null"
-                failures=$((failures + 1))
-            fi
+    local removed=0 failures=0 f kind
+    for i in "${!STALE_PATHS[@]}"; do
+        f="${STALE_PATHS[$i]}"
+        kind="${STALE_KINDS[$i]}"
+        if ! _clean_inside_esp "$f" || { [[ "$kind" != dead-bls ]] && _esp_path_protected "${f#"${ESP_MOUNT}"/}"; } \
+           || { [[ "$kind" == dead-bls ]] && { _bls_entry_in_use "$f" || ! _bls_entry_dead "$f"; }; }; then
+            warn "not removing $(terminal_safe "$f"): it resolves outside the ESP or into a boot-critical path"
+            failures=$((failures + 1))
+            continue
         fi
-    done <<< "$stale_list"
+        # A symlink or a file is removed by name; only the macOS System/
+        # directory is removed as a tree, and never across a mount.
+        if [[ "$kind" == empty-dir ]]; then
+            lamboot_run rmdir -- "$f" || { failures=$((failures + 1)); record_action "esp.clean.remove_dir" "$f" "fail" "false" '{}' "$LAMBOOT_BACKUP_REF"; continue; }
+            record_action "esp.clean.remove_dir" "$f" "ok" "true" "{\"kind\":\"${kind}\"}" "$LAMBOOT_BACKUP_REF"
+        elif [[ -d "$f" && ! -L "$f" ]]; then
+            lamboot_run rm -rf --one-file-system -- "$f" || { failures=$((failures + 1)); record_action "esp.clean.remove_dir" "$f" "fail" "false" '{}' "$LAMBOOT_BACKUP_REF"; continue; }
+            record_action "esp.clean.remove_dir" "$f" "ok" "true" "{\"kind\":\"${kind}\"}" "$LAMBOOT_BACKUP_REF"
+        else
+            lamboot_run rm -f -- "$f" || { failures=$((failures + 1)); record_action "esp.clean.remove_file" "$f" "fail" "false" '{}' "$LAMBOOT_BACKUP_REF"; continue; }
+            record_action "esp.clean.remove_file" "$f" "ok" "true" "{\"kind\":\"${kind}\"}" "$LAMBOOT_BACKUP_REF"
+        fi
+        removed=$((removed + 1))
+    done
 
     local exit_code=0
-    [[ $failures -gt 0 ]] && exit_code=2
+    (( failures > 0 )) && exit_code=2
 
     emit_finding "esp.clean.applied" "esp_clean" "info" "pass" \
         "$removed file(s) removed, $failures failure(s)" "" \
         "{\"removed\":${removed},\"failures\":${failures}}" '{}'
 
     success "Removed $removed stale file(s)"
-    emit_json "$exit_code"
-    exit "$exit_code"
+    lamboot_finish_report "$exit_code"
+}
+
+# ── Subcommand: mount ────────────────────────────────────────────────────
+
+# _fstab_line_for MOUNTPOINT: the fstab field 1 (the device spec) of the line
+# that mounts MOUNTPOINT, or nothing.
+_fstab_spec_for() {
+    local fstab
+    fstab=$(lamboot_etc_path /etc/fstab)
+    [[ -r "$fstab" ]] || return 0
+    awk -v mp="$1" '$1 !~ /^#/ && NF >= 2 && $2 == mp { print $1; exit }' "$fstab"
+}
+
+do_mount() {
+    require_root
+
+    local mp="${OPT_ESP_OVERRIDE:-}" cand dev="" n uuid spec
+    local -a cands=()
+    if [[ -n "$mp" ]]; then
+        [[ "$mp" == /* ]] || die_usage "--esp $(terminal_safe "$mp") must be an absolute mount point"
+    fi
+    if [[ -z "$mp" ]]; then
+        mp=$(detect_esp 2>/dev/null || true)
+        if [[ -n "$mp" ]]; then
+            info "The ESP is already mounted at $mp."
+            emit_finding "esp.mount.already" "esp_mount" "info" "skip" \
+                "The ESP is already mounted" "It is mounted at $mp; nothing was changed." \
+                "{\"mountpoint\":\"$(json_escape "$mp")\"}" '{}'
+            lamboot_finish_report "$EXIT_NOOP"
+        fi
+    elif [[ "$(findmnt -n -o TARGET --target "$mp" 2>/dev/null || true)" == "$mp" ]]; then
+        info "Something is already mounted at $mp."
+        emit_finding "esp.mount.already" "esp_mount" "info" "skip" \
+            "The ESP is already mounted" "$mp is a mount point already; nothing was changed." \
+            "{\"mountpoint\":\"$(json_escape "$mp")\"}" '{}'
+        lamboot_finish_report "$EXIT_NOOP"
+    fi
+
+    while IFS=' ' read -r cand n; do
+        [[ -n "$cand" ]] && printf '%s' "$n" | grep -qi "$ESP_PARTTYPE_GUID" && cands+=("$cand")
+    done < <(lsblk -nrpo NAME,PARTTYPE 2>/dev/null || true)
+    if (( ${#cands[@]} == 0 )); then
+        emit_finding "esp.mount.not_found" "esp_mount" "error" "fail" "No ESP partition found" \
+            "No partition on any disk has the ESP type GUID, so there is nothing to mount." "{}" '{}'
+        lamboot_finish_report "$EXIT_ERROR"
+    fi
+    mp="${mp:-$ESP_DEFAULT_MOUNT}"
+    if (( ${#cands[@]} > 1 )); then
+        # fstab decides which one when it names a device for this mount point.
+        spec=$(_fstab_spec_for "$mp")
+        for cand in "${cands[@]}"; do
+            uuid=$(blkid -s UUID -o value "$cand" 2>/dev/null || true)
+            if [[ -n "$spec" && ( "$spec" == "$cand" || ( -n "$uuid" && "$spec" == "UUID=$uuid" ) ) ]]; then dev="$cand"; fi
+        done
+        if [[ -z "$dev" ]]; then
+            emit_finding "esp.mount.ambiguous" "esp_mount" "error" "fail" "More than one ESP partition" \
+                "${#cands[@]} partitions have the ESP type GUID (${cands[*]}) and fstab doesn't name one for $mp. Mount the one you want by hand." "{}" '{}'
+            lamboot_finish_report "$EXIT_UNSAFE"
+        fi
+    else
+        dev="${cands[0]}"
+    fi
+
+    command -v fsck.fat >/dev/null 2>&1 \
+        || warn "the filesystem is mounted unchecked: $(esp_snapshot_missing_text fsck.fat)"
+    if command -v fsck.fat >/dev/null 2>&1 && ! fsck.fat -n -- "$dev" >/dev/null 2>&1; then
+        if [[ $LAMBOOT_FORCE -ne 1 ]]; then
+            emit_finding "esp.mount.fs_issues" "esp_mount" "error" "fail" "The ESP's filesystem has problems" \
+                "fsck.fat -n reported problems on $dev, so it wasn't mounted. Run lamboot-esp repair to check it, or pass --force to mount it anyway." "{}" \
+                "$(_remediation_json "esp.mount.fs_issues" "Check and repair the filesystem" "sudo lamboot-esp repair")"
+            lamboot_finish_report "$EXIT_UNSAFE"
+        fi
+        warn "mounting $dev although fsck.fat -n reported problems (--force)"
+    fi
+
+    local how
+    if [[ -n "$(_fstab_spec_for "$mp")" ]]; then
+        how="mount -- $mp (the options of its fstab line)"
+    else
+        how="mount -t vfat -o umask=0077,shortname=winnt -- $dev $mp"
+    fi
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        printf 'DRY-RUN: would run: %s\n' "$(terminal_safe "$how")" >&2
+        printf 'DRY-RUN: nothing was changed\n' >&2
+        emit_finding "esp.mount.dry_run" "esp_mount" "info" "pass" \
+            "Dry run: would mount $dev at $mp" "Nothing was mounted." \
+            "{\"device\":\"$(json_escape "$dev")\",\"mountpoint\":\"$(json_escape "$mp")\"}" '{}'
+        lamboot_finish_report "$EXIT_OK"
+    fi
+
+    acquire_run_lock "lamboot-esp mount"
+    local rc=0
+    mkdir -p -- "$mp" || rc=1
+    if (( rc != 0 )); then
+        :
+    elif [[ -n "$(_fstab_spec_for "$mp")" ]]; then
+        mount -- "$mp" || rc=$?
+    else
+        mount -t vfat -o umask=0077,shortname=winnt -- "$dev" "$mp" || rc=$?
+    fi
+    if (( rc != 0 )); then
+        emit_finding "esp.mount.failed" "esp_mount" "error" "fail" "Couldn't mount the ESP" \
+            "mounting $dev at $mp failed (exit $rc)." "{}" '{}'
+        lamboot_finish_report "$EXIT_ERROR"
+    fi
+    record_action "esp.mount" "$dev" "ok" "true" "{\"mountpoint\":\"$(json_escape "$mp")\"}" "null"
+    emit_finding "esp.mount.done" "esp_mount" "info" "pass" \
+        "Mounted $dev at $mp" "" \
+        "{\"device\":\"$(json_escape "$dev")\",\"mountpoint\":\"$(json_escape "$mp")\"}" '{}'
+    success "Mounted $dev at $mp"
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# ── Subcommand: repair (delegates to lamboot-repair) ─────────────────────
+
+# _repair_tool: the lamboot-repair to run. The one beside this tool, or the
+# first on PATH, and only from a directory nobody else can write to; a test
+# (not root) may name one in LAMBOOT_REPAIR_BIN.
+_repair_tool() {
+    local bin here
+    if [[ $EUID -ne 0 && -n "${LAMBOOT_REPAIR_BIN:-}" ]]; then
+        printf '%s' "$LAMBOOT_REPAIR_BIN"
+        return 0
+    fi
+    here="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+    for bin in "$here/lamboot-repair" "$(command -v lamboot-repair 2>/dev/null || true)"; do
+        [[ -n "$bin" && -x "$bin" ]] && lamboot_path_trusted "$bin" && { printf '%s' "$bin"; return 0; }
+    done
+    return 1
+}
+
+do_repair_delegate() {
+    local bin
+    bin=$(_repair_tool) || die_prerequisite "lamboot-repair isn't installed beside this tool, so lamboot-esp repair can't run"
+    exec "$bin" --category esp "$@"
 }
 
 # ── Subcommand: deploy ───────────────────────────────────────────────────
@@ -781,18 +1422,92 @@ _deploy_detect_arch() {
     esac
 }
 
-_deploy_remount_esp_rw() {
-    # Try to remount the mount point read-write. Returns 0 if (a) the
-    # remount succeeded, or (b) it was already writable (we just probe a
-    # temp file). Returns 1 only when we genuinely cannot write.
-    local mp="$1"
-    mount -o remount,rw "$mp" 2>/dev/null
-    local probe="${mp}/.lamboot-esp-deploy-probe.$$"
-    if : > "$probe" 2>/dev/null; then
-        rm -f "$probe"
-        return 0
+# ESP mount state. The ESP may be mounted read-only on purpose (or by the
+# kernel after an error). A writer remounts it read-write with esp_make_writable
+# for the change, and the library puts it back to what it found, only when this
+# run did the remount and on every exit, die and signal.
+
+# ── Deploy plan (read-only) ──────────────────────────────────────────────
+#
+# What deploy would do, worked out from the source tree and the ESP without
+# writing anything. --dry-run prints it and stops; a real run backs up the
+# files it names and then lets the library do the copying. The library
+# (esp-deploy.sh, mirrored from LamBoot) has no dry-run knob, so this
+# mirrors its decisions with its own read-only helpers (esp_needs_update,
+# esp_module_source_for). Swap this for the library's own dry run once it has
+# one. Rows are VERB<TAB>RELATIVE-PATH<TAB>SOURCE; VERB is add, replace,
+# write-new (policy.toml.new beside an edited policy) or unchanged.
+
+DEPLOY_PLAN=()
+
+_deploy_plan_row() {
+    local rel="$1" srcf="$2" dst verb
+    dst="${ESP_MOUNT}/${rel}"
+    if [[ ! -e "$dst" ]]; then
+        verb=add
+    elif [[ "$srcf" == "-" ]] || esp_needs_update "$srcf" "$dst"; then
+        verb=replace
+    else
+        verb=unchanged
     fi
-    return 1
+    DEPLOY_PLAN+=("${verb}"$'\t'"${rel}"$'\t'"${srcf}")
+}
+
+_deploy_plan_build() {
+    local arch="$1" signed="$2" nomod="$3" drivers="$4"
+    local src="$OPT_DEPLOY_SRC" name srcf mod drv
+    DEPLOY_PLAN=()
+
+    name=$(esp_efi_source_filename "$arch" "$signed") || return 1
+    _deploy_plan_row "${LAMBOOT_ESP_LIB_DIR}/$(esp_efi_binary_name "$arch")" "${src}/EFI/LamBoot/${name}"
+
+    if (( ! nomod )) && [[ -d "${src}/EFI/LamBoot/modules" ]]; then
+        [[ -f "${src}/EFI/LamBoot/modules/manifest.toml" ]] \
+            && _deploy_plan_row "${LAMBOOT_ESP_LIB_DIR}/modules/manifest.toml" "${src}/EFI/LamBoot/modules/manifest.toml"
+        for mod in "${src}/EFI/LamBoot/modules/"*.efi; do
+            [[ -f "$mod" ]] || continue
+            name="${mod##*/}"
+            case "$name" in *-signed.efi) continue ;; esac
+            srcf=$(esp_module_source_for "$src" "$name" "$signed" 2>/dev/null) || continue
+            _deploy_plan_row "${LAMBOOT_ESP_LIB_DIR}/modules/${name}" "$srcf"
+        done
+    fi
+
+    while IFS= read -r drv; do
+        [[ -n "$drv" ]] || continue
+        srcf=$(esp_driver_source_for "$src" "$drv" "$signed" 2>/dev/null) || continue
+        _deploy_plan_row "${LAMBOOT_ESP_LIB_DIR}/drivers/${drv}" "$srcf"
+    done <<< "$drivers"
+
+    if [[ -f "${src}/EFI/LamBoot/policy.toml" ]]; then
+        local pol_rel="${LAMBOOT_ESP_LIB_DIR}/policy.toml"
+        if [[ -f "${ESP_MOUNT}/${pol_rel}" ]]; then
+            # An edited policy is kept; the new one goes beside it.
+            if esp_needs_update "${src}/EFI/LamBoot/policy.toml" "${ESP_MOUNT}/${pol_rel}"; then
+                _deploy_plan_row "${pol_rel}.new" "${src}/EFI/LamBoot/policy.toml"
+                DEPLOY_PLAN[-1]="write-new"$'\t'"${pol_rel}.new"$'\t'"${src}/EFI/LamBoot/policy.toml"
+            else
+                DEPLOY_PLAN+=("unchanged"$'\t'"${pol_rel}"$'\t'"${src}/EFI/LamBoot/policy.toml")
+            fi
+        else
+            _deploy_plan_row "$pol_rel" "${src}/EFI/LamBoot/policy.toml"
+        fi
+    fi
+
+    _deploy_plan_row "$LAMBOOT_ESP_MANIFEST_REL" "-"
+}
+
+# _deploy_plan_print: the plan on stderr, one line per file.
+_deploy_plan_print() {
+    local row verb rel srcf
+    for row in "${DEPLOY_PLAN[@]}"; do
+        IFS=$'\t' read -r verb rel srcf <<< "$row"
+        if [[ "$verb" == unchanged ]]; then
+            printf 'DRY-RUN: unchanged %s\n' "$(terminal_safe "$rel")" >&2
+        else
+            printf 'DRY-RUN: would %s %s\n' "$verb" "$(terminal_safe "$rel")" >&2
+        fi
+    done
 }
 
 do_deploy() {
@@ -805,17 +1520,15 @@ do_deploy() {
             '{}' \
             "$(_remediation_json "esp.deploy.missing_src" \
                 "Provide --src pointing at a dist/ tree" \
-                "lamboot-esp deploy --src ~/lamboot-dev/dist --signed")"
-        emit_json 5
-        exit 5
+                "lamboot-esp deploy --src dist --signed")"
+        lamboot_finish_report "$EXIT_ERROR"
     fi
 
     if [[ ! -d "$OPT_DEPLOY_SRC" ]]; then
         emit_finding "esp.deploy.bad_src" "esp_deploy" "critical" "fail" \
             "--src DIR not found: $OPT_DEPLOY_SRC" "" \
             "{\"src\":\"$(json_escape "$OPT_DEPLOY_SRC")\"}" '{}'
-        emit_json 5
-        exit 5
+        lamboot_finish_report "$EXIT_ERROR"
     fi
 
     local arch
@@ -827,23 +1540,68 @@ do_deploy() {
             "Source binary not found in dist tree" \
             "Expected ${OPT_DEPLOY_SRC}/EFI/LamBoot/${src_bin_name}. Build with --signed first if --signed was requested." \
             "{\"expected\":\"$(json_escape "${OPT_DEPLOY_SRC}/EFI/LamBoot/${src_bin_name}")\"}" '{}'
-        emit_json 5
-        exit 5
+        lamboot_finish_report "$EXIT_ERROR"
     fi
 
     detect_esp_for_tool
 
-    if ! _deploy_remount_esp_rw "$ESP_MOUNT"; then
+    local version="${OPT_DEPLOY_VERSION:-unknown}"
+    local distro="${OPT_DEPLOY_DISTRO:-offline-deploy}"
+    # lamboot-install reads EFI/LamBoot/.version; lamboot-version was this
+    # tool's own name for it and is still read when .version isn't there.
+    if [[ -z "$OPT_DEPLOY_VERSION" ]]; then
+        local vf
+        for vf in .version lamboot-version; do
+            if [[ -f "${OPT_DEPLOY_SRC}/EFI/LamBoot/${vf}" ]]; then
+                version=$(head -1 "${OPT_DEPLOY_SRC}/EFI/LamBoot/${vf}" | tr -d '\n')
+                break
+            fi
+        done
+    fi
+
+    _deploy_plan_build "$arch" "$OPT_DEPLOY_SIGNED" "$OPT_DEPLOY_NO_MODULES" "$OPT_DEPLOY_DRIVER_LIST" \
+        || die "deploy: can't work out the file list for arch $arch"
+
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        local row verb rel srcf would=0 current=0
+        _deploy_plan_print
+        for row in "${DEPLOY_PLAN[@]}"; do
+            IFS=$'\t' read -r verb rel srcf <<< "$row"
+            if [[ "$verb" == unchanged ]]; then
+                current=$((current + 1))
+                record_action "esp.deploy.file" "$rel" "skipped" "false" '{"verb":"unchanged"}' "null"
+            else
+                would=$((would + 1))
+                record_action "esp.deploy.file" "$rel" "ok" "true" "{\"verb\":\"${verb}\"}" "null"
+            fi
+        done
+        printf 'DRY-RUN: nothing was changed\n' >&2
+        emit_finding "esp.deploy.dry_run" "esp_deploy" "info" "pass" \
+            "Dry run: ${would} file(s) would change, ${current} already current" \
+            "Nothing was written, mounted or removed." \
+            "{\"would_change\":${would},\"unchanged\":${current},\"esp\":\"$(json_escape "$ESP_MOUNT")\"}" '{}'
+        lamboot_finish_report 0
+    fi
+
+    acquire_run_lock "lamboot-esp deploy"
+
+    # The files the library may overwrite, backed up before the first byte
+    # is written; a backup that can't be made ends the run here (exit 4).
+    local backup_paths=() row verb rel srcf
+    for row in "${DEPLOY_PLAN[@]}"; do
+        IFS=$'\t' read -r verb rel srcf <<< "$row"
+        [[ "$verb" == unchanged ]] && continue
+        backup_paths+=("${ESP_MOUNT}/${rel}")
+    done
+    backup_before_mutation esp "${backup_paths[@]}"
+
+    if ! esp_make_writable "$ESP_MOUNT"; then
         emit_finding "esp.deploy.remount_failed" "esp_deploy" "critical" "fail" \
             "Could not remount ESP read-write" \
             "Underlying mount failed remount; ensure the ESP is not held by another process." \
             "{\"esp\":\"$(json_escape "$ESP_MOUNT")\"}" '{}'
-        emit_json 2
-        exit 2
+        lamboot_finish_report 2
     fi
-    # Restore RO on exit so we don't leave a writable offline ESP behind.
-    # shellcheck disable=SC2064  # ESP_MOUNT captured intentionally at trap-set time
-    trap "mount -o remount,ro '$ESP_MOUNT' 2>/dev/null || true" RETURN
 
     verbose "deploy: arch=${arch} signed=${OPT_DEPLOY_SIGNED} src=${OPT_DEPLOY_SRC} esp=${ESP_MOUNT}"
 
@@ -854,20 +1612,19 @@ do_deploy() {
     if rel=$(esp_deploy_binary "$ESP_MOUNT" "$OPT_DEPLOY_SRC" "$arch" "$OPT_DEPLOY_SIGNED"); then
         [[ -n "$rel" ]] && installed_paths+=("$rel")
         record_action "esp.deploy.binary" "$rel" "ok" "true" \
-            "{\"signed\":$( ((OPT_DEPLOY_SIGNED)) && printf true || printf false )}" "null"
+            "{\"signed\":$( ((OPT_DEPLOY_SIGNED)) && printf true || printf false )}" "$LAMBOOT_BACKUP_REF"
     else
         record_action "esp.deploy.binary" "$src_bin_name" "fail" "false" '{}' "null"
         emit_finding "esp.deploy.binary_failed" "esp_deploy" "critical" "fail" \
             "Binary deploy failed" "" '{}' '{}'
-        emit_json 2
-        exit 2
+        lamboot_finish_report 2
     fi
 
     if (( ! OPT_DEPLOY_NO_MODULES )); then
         while IFS= read -r rel; do
             [[ -n "$rel" ]] || continue
             installed_paths+=("$rel")
-            record_action "esp.deploy.module" "$rel" "ok" "true" '{}' "null"
+            record_action "esp.deploy.module" "$rel" "ok" "true" '{}' "$LAMBOOT_BACKUP_REF"
         done < <(esp_deploy_modules "$ESP_MOUNT" "$OPT_DEPLOY_SRC" "$OPT_DEPLOY_SIGNED")
     fi
 
@@ -876,25 +1633,19 @@ do_deploy() {
         while IFS= read -r rel; do
             [[ -n "$rel" ]] || continue
             installed_paths+=("$rel")
-            record_action "esp.deploy.driver" "$rel" "ok" "true" '{}' "null"
+            record_action "esp.deploy.driver" "$rel" "ok" "true" '{}' "$LAMBOOT_BACKUP_REF"
         done < <(esp_deploy_drivers "$ESP_MOUNT" "$OPT_DEPLOY_SRC" "$arch" \
                     "$OPT_DEPLOY_SIGNED" "$OPT_DEPLOY_DRIVER_LIST")
     fi
 
     if rel=$(esp_deploy_policy "$ESP_MOUNT" "$OPT_DEPLOY_SRC" 1); then
         [[ -n "$rel" ]] && installed_paths+=("$rel")
-        record_action "esp.deploy.policy" "${rel:-policy.toml}" "ok" "true" '{}' "null"
-    fi
-
-    local version="${OPT_DEPLOY_VERSION:-unknown}"
-    local distro="${OPT_DEPLOY_DISTRO:-offline-deploy}"
-    if [[ -z "$OPT_DEPLOY_VERSION" ]] && [[ -f "${OPT_DEPLOY_SRC}/EFI/LamBoot/lamboot-version" ]]; then
-        version=$(head -1 "${OPT_DEPLOY_SRC}/EFI/LamBoot/lamboot-version" | tr -d '\n')
+        record_action "esp.deploy.policy" "${rel:-policy.toml}" "ok" "true" '{}' "$LAMBOOT_BACKUP_REF"
     fi
 
     if printf '%s\n' "${installed_paths[@]}" | esp_manifest_write "$ESP_MOUNT" "$version" "$arch" "$distro"; then
         record_action "esp.deploy.manifest" "$LAMBOOT_ESP_MANIFEST_REL" "ok" "true" \
-            "{\"entries\":${#installed_paths[@]}}" "null"
+            "{\"entries\":${#installed_paths[@]}}" "$LAMBOOT_BACKUP_REF"
     else
         record_action "esp.deploy.manifest" "$LAMBOOT_ESP_MANIFEST_REL" "fail" "false" '{}' "null"
         emit_finding "esp.deploy.manifest_failed" "esp_deploy" "warning" "warn" \
@@ -909,124 +1660,128 @@ do_deploy() {
         "{\"count\":${#installed_paths[@]},\"version\":\"$(json_escape "$version")\",\"arch\":\"$(json_escape "$arch")\",\"signed\":$( ((OPT_DEPLOY_SIGNED)) && printf true || printf false )}" \
         "$(_remediation_json "esp.deploy.complete" \
             "Add NVRAM Boot entry pointing at \\\\EFI\\\\LamBoot\\\\$(esp_efi_binary_name "$arch")" \
-            "lamboot-repair --offline DISK --nvram VARS --apply")"
+            "sudo lamboot-repair --offline DISK --nvram VARS --auto")"
 
     success "Deployed ${#installed_paths[@]} file(s) to ${ESP_MOUNT}/EFI/LamBoot/"
-    emit_json 0
-    exit 0
+    lamboot_finish_report 0
 }
 
 # ── CLI ──────────────────────────────────────────────────────────────────
 
-parse_args() {
-    local positional=()
-    while [[ $# -gt 0 ]]; do
-        parse_common_flag "$1"
-        local rc=$?
-        case $rc in
-            1) shift; continue ;;
-            2) _register_subcommands; dispatch_help; exit 0 ;;
-            3) printf 'lamboot-esp %s (lamboot-tools %s)\n' \
-                "$LAMBOOT_TOOL_VERSION" "$LAMBOOT_TOOLKIT_VERSION"; exit 0 ;;
-            4) printf '{"$schema":"https://github.com/lamco-admin/lamboot-tools"}\n'; exit 0 ;;
-            5) shift
-               [[ $# -gt 0 ]] || die "--offline requires a disk path"
-               offline_setup "$1"
-               shift
-               continue ;;
-            0) ;;
-        esac
+ESP_ARGS=()
 
-        case "$1" in
-            --esp)           OPT_ESP_OVERRIDE="${2:-}"; shift 2 ;;
-            --apply)         OPT_APPLY=1; shift ;;
-            --keep-backups)  OPT_KEEP_BACKUPS=1; shift ;;
-            --src)           OPT_DEPLOY_SRC="${2:-}"; shift 2 ;;
-            --signed)        OPT_DEPLOY_SIGNED=1; shift ;;
-            --no-modules)    OPT_DEPLOY_NO_MODULES=1; shift ;;
-            --driver)
-                             [[ -n "${2:-}" ]] || die "--driver requires a name"
-                             if [[ -z "$OPT_DEPLOY_DRIVER_LIST" ]]; then
-                                 OPT_DEPLOY_DRIVER_LIST="$2"
-                             else
-                                 OPT_DEPLOY_DRIVER_LIST="${OPT_DEPLOY_DRIVER_LIST}"$'\n'"$2"
-                             fi
-                             shift 2 ;;
-            --manifest-version) OPT_DEPLOY_VERSION="${2:-}"; shift 2 ;;
-            --manifest-distro)  OPT_DEPLOY_DISTRO="${2:-}"; shift 2 ;;
-            check|inventory|clean|deploy|help)
-                             if [[ -z "$OPT_SUBCOMMAND" ]]; then
-                                 OPT_SUBCOMMAND="$1"
-                             else
-                                 positional+=("$1")
-                             fi
-                             shift ;;
-            *)               positional+=("$1"); shift ;;
-        esac
-    done
+# The handler lamboot_parse_args calls for every word that isn't a common flag.
+# It returns how many words it used.
+_esp_option() {
+    case "$1" in
+        check|status|inventory|list|clean|deploy|mount|help)
+            if [[ -z "$OPT_SUBCOMMAND" ]]; then
+                case "$1" in
+                    status) OPT_SUBCOMMAND=check ;;
+                    list)   OPT_SUBCOMMAND=inventory ;;
+                    *)      OPT_SUBCOMMAND="$1" ;;
+                esac
+            else
+                ESP_ARGS+=("$1")
+            fi
+            return 1 ;;
+        --files)            OPT_FILES=1 ;;
+        --category)         need_value "$@"; OPT_CATEGORIES="${OPT_CATEGORIES:+$OPT_CATEGORIES,}$2"; return 2 ;;
+        --exclude)          need_value "$@"; OPT_EXCLUDE="${OPT_EXCLUDE:+$OPT_EXCLUDE,}$2"; return 2 ;;
+        --esp)              need_value "$@"; OPT_ESP_OVERRIDE="$2"; return 2 ;;
+        --src)              need_value "$@"; OPT_DEPLOY_SRC="$2"; return 2 ;;
+        --manifest-version) need_value "$@"; OPT_DEPLOY_VERSION="$2"; return 2 ;;
+        --manifest-distro)  need_value "$@"; OPT_DEPLOY_DISTRO="$2"; return 2 ;;
+        --driver)
+            need_value "$@"
+            if [[ -z "$OPT_DEPLOY_DRIVER_LIST" ]]; then
+                OPT_DEPLOY_DRIVER_LIST="$2"
+            else
+                OPT_DEPLOY_DRIVER_LIST="${OPT_DEPLOY_DRIVER_LIST}"$'\n'"$2"
+            fi
+            return 2 ;;
+        --apply)            OPT_APPLY=1 ;;
+        --keep-backups)     ;;  # accepted: .bak files are kept by default now
+        --include-bak)      OPT_INCLUDE_BAK=1 ;;
+        --signed)           OPT_DEPLOY_SIGNED=1 ;;
+        --no-modules)       OPT_DEPLOY_NO_MODULES=1 ;;
+        *)
+            # A word that isn't an option is a mistyped subcommand, or the
+            # topic of `help`.
+            if [[ "$1" != -* ]]; then
+                [[ "$OPT_SUBCOMMAND" == "help" ]] && { ESP_ARGS+=("$1"); return 1; }
+                [[ -z "$OPT_SUBCOMMAND" ]] && die_usage "unknown subcommand: $1"
+            fi
+            return 0 ;;
+    esac
+    return 1
+}
+
+parse_args() {
+    lamboot_parse_args _esp_option "$@"
 
     if [[ "$OPT_SUBCOMMAND" == "help" ]]; then
         _register_subcommands
-        if [[ ${#positional[@]} -gt 0 ]]; then
-            dispatch_help "${positional[0]}"
+        if [[ ${#ESP_ARGS[@]} -gt 0 ]]; then
+            dispatch_help "${ESP_ARGS[0]}" || exit 1
         else
             dispatch_help
         fi
         exit 0
     fi
-
-    # If the first positional isn't a recognized subcommand, it's a typo —
-    # surface it rather than silently defaulting to `check`.
-    if [[ -z "$OPT_SUBCOMMAND" ]] && [[ ${#positional[@]} -gt 0 ]]; then
-        die "unknown subcommand: ${positional[0]}"
+    if [[ ${#LAMBOOT_POSITIONAL[@]} -gt 0 ]]; then
+        die_usage "unexpected argument after --: ${LAMBOOT_POSITIONAL[0]}"
+    fi
+    if [[ "$OPT_SUBCOMMAND" == mount && -n "$LAMBOOT_OFFLINE_DISK" ]]; then
+        die_not_applicable "mount works on the running system's ESP; an offline image has no mount to make (lamboot-esp inventory --offline reads one)"
+    fi
+    if [[ -n "$LAMBOOT_OFFLINE_DISK" ]]; then
+        offline_target_check "$LAMBOOT_OFFLINE_DISK"
+        # Only deploy and clean --apply write the image: a read-only attach is
+        # the default, a preview attaches read-only, and a real write asks for
+        # the ESP read-write.
+        if (( LAMBOOT_DRY_RUN )) || [[ "$OPT_SUBCOMMAND" != deploy && ( "$OPT_SUBCOMMAND" != clean || $OPT_APPLY -eq 0 ) ]]; then
+            offline_setup "$LAMBOOT_OFFLINE_DISK" inspect
+        else
+            offline_setup "$LAMBOOT_OFFLINE_DISK" rw-esp
+        fi
     fi
 }
 
+# _need_programs: without these the ESP can't be found or identified, and every
+# later answer would be about the wrong thing.
+_need_programs() {
+    local p
+    for p in findmnt lsblk blkid; do
+        esp_snapshot_need "$p" "to find the ESP" || exit 7
+    done
+}
+
 main() {
+    # `repair` hands everything after it to lamboot-repair, so this tool's own
+    # option parser never sees options it doesn't know.
+    if [[ "${1:-}" == repair ]]; then
+        do_repair_delegate "${@:2}"
+    fi
     parse_args "$@"
 
     [[ -z "$OPT_SUBCOMMAND" ]] && OPT_SUBCOMMAND="check"
+    _need_programs
 
     case "$OPT_SUBCOMMAND" in
         check)     do_check ;;
         inventory) do_inventory ;;
         clean)     do_clean ;;
         deploy)    do_deploy ;;
-        *)         die "unknown subcommand: $OPT_SUBCOMMAND" ;;
+        mount)     do_mount ;;
+        *)         die_usage "unknown subcommand: $OPT_SUBCOMMAND" ;;
     esac
 
-    # Exit code from finding severities
-    local exit_code=0
-    if [[ "$LAMBOOT_JSON_FINDINGS" == *'"severity":"critical"'* ]] || \
-       [[ "$LAMBOOT_JSON_FINDINGS" == *'"severity":"error"'* ]]; then
-        exit_code=2
-    fi
-
-    # Human-readable output if not --json
-    if [[ $LAMBOOT_JSON -eq 0 ]] && [[ -n "$LAMBOOT_JSON_FINDINGS" ]]; then
-        printf '\n' >&2
-        while IFS= read -r finding; do
-            [[ -z "$finding" ]] && continue
-            local sev title msg
-            sev=$(printf '%s' "$finding" | grep -oE '"severity":"[^"]*"' | head -1 | cut -d'"' -f4)
-            title=$(printf '%s' "$finding" | grep -oE '"title":"[^"]*"' | head -1 | cut -d'"' -f4)
-            msg=$(printf '%s' "$finding" | grep -oE '"message":"[^"]*"' | head -1 | cut -d'"' -f4)
-            [[ $LAMBOOT_QUIET -eq 1 ]] && [[ "$sev" == "info" ]] && continue
-            local marker color
-            case "$sev" in
-                critical|error) marker="✗"; color="$LAMBOOT_COLOR_ERROR" ;;
-                warning)        marker="⚠"; color="$LAMBOOT_COLOR_WARN" ;;
-                info)           marker="✓"; color="$LAMBOOT_COLOR_OK" ;;
-                *)              marker="?"; color="" ;;
-            esac
-            printf '  %s%s%s %s' "$color" "$marker" "$LAMBOOT_COLOR_RESET" "$title" >&2
-            [[ -n "$msg" ]] && printf ' — %s' "$msg" >&2
-            printf '\n' >&2
-        done < <(printf '%s' "$LAMBOOT_JSON_FINDINGS" | sed 's/},{/}\n{/g')
-    fi
-
-    emit_json "$exit_code"
-    exit "$exit_code"
+    lamboot_finish_report "$(lamboot_findings_exit_code)"
 }
 
-main "$@"
+# Run main only when this file is executed, not when a test sources it to
+# replace the root check and call the tool's own functions.
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi

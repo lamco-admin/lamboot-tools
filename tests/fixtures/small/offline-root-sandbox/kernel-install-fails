@@ -1,0 +1,3 @@
+#!/usr/bin/bash
+echo "boom" >&2
+exit 3

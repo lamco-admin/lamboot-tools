@@ -1,0 +1,7 @@
+BootCurrent: 0005
+Timeout: 3 seconds
+BootOrder: 0005,0003,0004,0001
+Boot0001* Windows Boot Manager	HD(1,GPT,d6c9cd10-8cc7-4904-a071-ad94798cb9ad,0x800,0x1e8000)/\EFI\Microsoft\Boot\bootmgfw.efi
+Boot0003* debian	HD(1,GPT,d6c9cd10-8cc7-4904-a071-ad94798cb9ad,0x800,0x1e8000)/\EFI\debian\shimx64.efi
+Boot0004* Fedora	HD(1,GPT,d6c9cd10-8cc7-4904-a071-ad94798cb9ad,0x800,0x1e8000)/\EFI\fedora\shimx64.efi
+Boot0005* LamBoot	HD(1,GPT,d6c9cd10-8cc7-4904-a071-ad94798cb9ad,0x800,0x1e8000)/\EFI\LamBoot\shimx64.efi

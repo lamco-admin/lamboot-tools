@@ -1,0 +1,27 @@
+# Sample, not installed or enabled by any package.
+# Appends one lamboot-diagnose JSON document per line to
+# /var/log/lamboot/diagnose.jsonl after boot, for a log shipper or an operator
+# to collect. The toolkit sends nothing by itself; to send this report somewhere,
+# uncomment the curl line and name your endpoint.
+[Unit]
+Description=LamBoot diagnosis report (appends JSON to /var/log/lamboot/diagnose.jsonl)
+Documentation=man:lamboot-diagnose(1)
+After=local-fs.target
+ConditionPathExists=/usr/bin/lamboot-diagnose
+
+[Service]
+Type=oneshot
+LogsDirectory=lamboot
+LogsDirectoryMode=0750
+# lamboot-diagnose --json prints one line, so the file stays JSON Lines. Exit 2
+# means problems were found, which is the report's content and not a failure of
+# this unit.
+ExecStart=/bin/sh -c 'exec /usr/bin/lamboot-diagnose --json >> /var/log/lamboot/diagnose.jsonl'
+SuccessExitStatus=0 2
+# Sends the newest line only. Replace the URL and add credentials your way.
+#ExecStartPost=/bin/sh -c 'tail -n 1 /var/log/lamboot/diagnose.jsonl | curl --fail-with-body --silent --show-error --max-time 30 --header "Content-Type: application/x-ndjson" --data-binary @- https://central.example.org/lamboot/reports'
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

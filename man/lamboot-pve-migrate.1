@@ -1,8 +1,7 @@
-.\" lamboot-pve-migrate(1) — auto-generated from help registry
-.\" Source: pve/tools/lamboot-pve-migrate
-.\" Generated: 2026-12-02T15:08:00Z
-.\" DO NOT EDIT — regenerate via `make man` or `scripts/registry-to-man`.
-.TH "LAMBOOT-PVE-MIGRATE" "1" "2026-12-02" "lamboot-pve-migrate 0.1.0" "lamboot-tools"
+.\" lamboot-pve-migrate(1): auto-generated from help registry
+.\" Source: the help registry of lamboot-pve-migrate
+.\" DO NOT EDIT: regenerate via `make man` or `scripts/registry-to-man`.
+.TH "LAMBOOT-PVE-MIGRATE" "1" "2026-12-27" "lamboot-pve-migrate 0.2.0" "lamboot-tools"
 .SH NAME
 lamboot-pve-migrate \- part of the lamboot-tools suite
 .SH SYNOPSIS
@@ -27,7 +26,7 @@ at runtime.
 Migration
 .br
 .B Maturity:
-draft
+experimental
 .PP
 .B SYNTAX
 .PP
@@ -59,7 +58,7 @@ sudo lamboot\-pve\-migrate snapshot 129
 .B NOTES
 .PP
 .RS 4
-Quiesces via the guest agent when available. The hypervisor snapshot is the reliable migration rollback.
+Quiesces via the guest agent when available. The hypervisor snapshot is the reliable migration rollback. An existing snapshot is recognized by its exact name, not by words in its description.
 .RE
 .PP
 .B OFFLINE:
@@ -77,7 +76,7 @@ prep\-uefi, rollback
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-migrate/
 .UE
 .RE
 .PP
@@ -89,13 +88,13 @@ prep\-uefi, rollback
 Migration
 .br
 .B Maturity:
-draft
+experimental
 .PP
 .B SYNTAX
 .PP
 .RS 4
 .nf
-lamboot\-pve\-migrate prep\-uefi VMID [\-\-method B|C] [\-\-storage POOL] [\-\-esp\-size MB] [\-\-iso VOLID] [\-\-no\-snapshot] [\-\-dry\-run] [\-\-yes] [\-\-json]
+lamboot\-pve\-migrate prep\-uefi VMID [\-\-method B|C] [\-\-storage POOL] [\-\-esp\-size MB] [\-\-iso VOLID] [\-\-machine q35] [\-\-no\-snapshot] [\-\-name NAME] [\-\-dry\-run] [\-\-json]
 .fi
 .RE
 .PP
@@ -104,16 +103,13 @@ lamboot\-pve\-migrate prep\-uefi VMID [\-\-method B|C] [\-\-storage POOL] [\-\-e
 .RS 4
 .TP
 .B VMID
-Proxmox VMID (must be powered off)
+Proxmox VMID (Method B needs it powered off; Method C hot\-adds the disk, so it can be running)
 .TP
-.B \-\-method B
-\-\-method B
-.TP
-.B C
+.B \-\-method B/C
 Migration method to scaffold for (default: B, live\-ISO chroot)
 .TP
 .B \-\-storage POOL
-Storage for the efidisk / ESP disk (default: derive from scsi0)
+Storage for the efidisk / ESP disk (default: derive from the first disk)
 .TP
 .B \-\-esp\-size MB
 Method C ESP disk size in MB (default: 550)
@@ -121,8 +117,14 @@ Method C ESP disk size in MB (default: 550)
 .B \-\-iso VOLID
 Method B live ISO volume to attach + boot first
 .TP
+.B \-\-machine q35
+Method B: also set the machine type to q35 (it stays as it is otherwise)
+.TP
 .B \-\-no\-snapshot
 Skip the pre\-migration snapshot (not recommended)
+.TP
+.B \-\-name NAME
+Snapshot name (default: pre_uefi_migration)
 .RE
 .PP
 .B EXAMPLES
@@ -136,7 +138,7 @@ sudo lamboot\-pve\-migrate prep\-uefi 129 \-\-method B \-\-iso local:iso/ubuntu\
 .B NOTES
 .PP
 .RS 4
-Sets machine=q35, bios=ovmf, adds efidisk0 (efitype=4m,pre\-enrolled\-keys=0). Method B attaches the ISO + boots it first; Method C adds a separate ESP disk. Requires the VM powered off; never powers it on.
+Method B sets bios=ovmf, adds efidisk0 (efitype=4m,pre\-enrolled\-keys=0) and puts the live ISO, booted first, in a free IDE or SATA slot, and then makes it the boot order; it needs the VM powered off, and records the slot and the boot order in /var/lib/lamboot/migrate/VMID.json for finalize\-uefi to put back. Method C adds a separate ESP disk in the highest free slot of scsi0 to scsi7 (an occupied slot is never replaced) and leaves the firmware, the machine type and the boot order alone, so a guest with an MBR\-only root disk keeps booting under BIOS until its own lamboot\-migrate has run; it records the slot in /var/lib/lamboot/migrate/VMID.json and prints the guest command with \-\-esp\-disk. Saves the VM\(aqs config first. Never powers a VM on or off.
 .RE
 .PP
 .B OFFLINE:
@@ -154,7 +156,7 @@ snapshot, finalize\-uefi
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-migrate/
 .UE
 .RE
 .PP
@@ -166,13 +168,13 @@ snapshot, finalize\-uefi
 Migration
 .br
 .B Maturity:
-draft
+experimental
 .PP
 .B SYNTAX
 .PP
 .RS 4
 .nf
-lamboot\-pve\-migrate finalize\-uefi VMID [\-\-boot\-disk DEV] [\-\-seed\-fallback auto|always|never] [\-\-keep\-iso] [\-\-dry\-run] [\-\-yes] [\-\-json]
+lamboot\-pve\-migrate finalize\-uefi VMID [\-\-method B|C] [\-\-carrier scsiN] [\-\-machine q35] [\-\-boot\-disk DEV] [\-\-seed\-fallback auto|always|never] [\-\-keep\-iso] [\-\-dry\-run] [\-\-json]
 .fi
 .RE
 .PP
@@ -184,13 +186,22 @@ lamboot\-pve\-migrate finalize\-uefi VMID [\-\-boot\-disk DEV] [\-\-seed\-fallba
 Proxmox VMID (must be powered off)
 .TP
 .B \-\-boot\-disk DEV
-Disk to boot (default: auto\-detect the converted root disk)
+Disk to boot (default: auto\-detect the converted root disk: the first disk that isn\(aqt a CD\-ROM or the efidisk)
 .TP
 .B \-\-seed\-fallback MODE
 Seed \\EFI\\BOOT\\BOOTX64.EFI into the efidisk NVRAM — auto (only if empty), always, never (default: auto)
 .TP
 .B \-\-keep\-iso
 Leave the live ISO attached (default: detach)
+.TP
+.B \-\-method C
+Finalize a Method C migration (the default when prep\-uefi \-\-method C left a state file): sets bios=ovmf, an efidisk0 (4m, no pre\-enrolled keys) and boot order carrier;root
+.TP
+.B \-\-carrier scsiN
+The ESP disk\(aqs slot (default: the state file\(aqs)
+.TP
+.B \-\-machine q35
+Also set the machine type to q35 (Method C leaves it alone otherwise)
 .RE
 .PP
 .B EXAMPLES
@@ -204,7 +215,7 @@ sudo lamboot\-pve\-migrate finalize\-uefi 129
 .B NOTES
 .PP
 .RS 4
-Detaches the live ISO, sets boot order to the converted disk, and — only when the efidisk NVRAM carries no boot entry — seeds the firmware\-removable fallback via virt\-fw\-vars. Requires the VM powered off; never powers it on.
+Method B: Takes the live ISO out of the slot prep\-uefi put it in and restores the boot order from before (without that record: ejects an ISO from ide2, and puts the boot disk first). Then, and — only when the efidisk NVRAM carries no boot entry — seeds the firmware\-removable fallback into a copy of the NVRAM and writes the copy back after saving the original. Raw efidisks only, and only when the volume is active (a stopped VM\(aqs LVM\-thin volume may not be: not lab\-verified). Requires the VM powered off; never powers it on.
 .RE
 .PP
 .B OFFLINE:
@@ -222,7 +233,136 @@ prep\-uefi, lamboot\-nvram
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-migrate/
+.UE
+.RE
+.PP
+.SS preflight
+.PP
+.I Check a BIOS VM host\-side before anything is changed (read only)
+.PP
+.B Category:
+Migration
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-pve\-migrate preflight VMID... [\-\-storage POOL] [\-\-esp\-size MB] [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B VMID
+One or more Proxmox VMIDs
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-pve\-migrate preflight 102 103
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Reads only, and needs no root beyond what qm needs. Checks that the VM exists and boots SeaBIOS (a UEFI VM exits 3), that Proxmox can snapshot its disks, that the storage has room for the ESP disk, that a scsi slot is free, and, for a running guest whose agent answers, that it has lamboot\-tools 0.10.0 or later and that its own lamboot\-migrate preflight \-\-method C passes. Exit 0 when all pass, 3 when every VM is already UEFI, 4 when something blocks.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+run, prep\-uefi
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-migrate/
+.UE
+.RE
+.PP
+.SS run
+.PP
+.I Convert BIOS VMs to UEFI, step by step, stopping at every power change unless told otherwise
+.PP
+.B Category:
+Migration
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-pve\-migrate run VMID... [\-\-resume] [\-\-guest\-done] [\-\-manage\-power] [\-\-esp\-size MB] [\-\-storage POOL] [\-\-dry\-run] [\-\-yes] [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B VMID
+One or more Proxmox VMIDs, converted one after the other
+.TP
+.B \-\-resume
+Continue a run from the step its state file records
+.TP
+.B \-\-guest\-done
+With \-\-resume: the conversion inside the guest was done by hand
+.TP
+.B \-\-manage\-power
+Let run shut the VM down and start it itself (typed word per VM; refused with \-\-auto)
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-pve\-migrate run 102
+sudo lamboot\-pve\-migrate run 102 \-\-resume
+sudo lamboot\-pve\-migrate run 102 \-\-yes \-\-manage\-power
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Method C. Steps: host preflight, snapshot, a new ESP disk, lamboot\-migrate to\-uefi \-\-method C \-\-esp\-disk inside the guest through the guest agent, finalize\-uefi, then lamboot\-diagnose after the guest is back. Without \-\-manage\-power it never starts, stops or reboots a VM: it stops with the exact command at each power change (exit 2) and continues with \-\-resume. With \-\-manage\-power it runs qm shutdown \-\-timeout 180 and qm start, each only after the word power\-VMID is typed (\-\-yes doesn\(aqt answer it), and never qm stop. The named operation is confirmed with \-\-yes or by typing the word convert. State is in /var/lib/lamboot/migrate/VMID.json.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+preflight, prep\-uefi, finalize\-uefi, rollback
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-migrate/
 .UE
 .RE
 .PP
@@ -234,13 +374,13 @@ prep\-uefi, lamboot\-nvram
 Migration
 .br
 .B Maturity:
-draft
+experimental
 .PP
 .B SYNTAX
 .PP
 .RS 4
 .nf
-lamboot\-pve\-migrate rollback VMID [\-\-name NAME] [\-\-yes] [\-\-json]
+lamboot\-pve\-migrate rollback VMID [\-\-name NAME] [\-\-json]
 .fi
 .RE
 .PP
@@ -266,7 +406,7 @@ sudo lamboot\-pve\-migrate rollback 129
 .B NOTES
 .PP
 .RS 4
-Restores the entire VM (disk + efidisk NVRAM) to the pre\-migration snapshot. Requires the VM powered off; never powers it off itself.
+Restores the entire VM (disk + efidisk NVRAM) to the pre\-migration snapshot, after \-\-yes, or the word \(aqrollback\(aq typed (\-\-auto and \-\-force alone don\(aqt answer it). Requires the VM powered off; never powers it off itself.
 .RE
 .PP
 .B OFFLINE:
@@ -284,52 +424,135 @@ snapshot, prep\-uefi
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-migrate/
 .UE
 .RE
 .PP
+.SH OPTIONS
+Each option is listed once. A subcommand's own entry above shows the options it takes.
+.TP
+.B \-\-name NAME
+Snapshot name (default: pre_uefi_migration)
+.br
+Taken by: snapshot, prep\-uefi, rollback.
+.TP
+.B \-\-method B/C
+Migration method to scaffold for (default: B, live\-ISO chroot)
+.br
+Taken by: prep\-uefi, finalize\-uefi.
+.TP
+.B \-\-storage POOL
+Storage for the efidisk / ESP disk (default: derive from the first disk)
+.TP
+.B \-\-esp\-size MB
+Method C ESP disk size in MB (default: 550)
+.TP
+.B \-\-iso VOLID
+Method B live ISO volume to attach + boot first
+.TP
+.B \-\-machine q35
+Method B: also set the machine type to q35 (it stays as it is otherwise)
+.br
+Taken by: prep\-uefi, finalize\-uefi.
+.TP
+.B \-\-no\-snapshot
+Skip the pre\-migration snapshot (not recommended)
+.TP
+.B \-\-boot\-disk DEV
+Disk to boot (default: auto\-detect the converted root disk: the first disk that isn\(aqt a CD\-ROM or the efidisk)
+.TP
+.B \-\-seed\-fallback MODE
+Seed \\EFI\\BOOT\\BOOTX64.EFI into the efidisk NVRAM — auto (only if empty), always, never (default: auto)
+.TP
+.B \-\-keep\-iso
+Leave the live ISO attached (default: detach)
+.TP
+.B \-\-carrier scsiN
+The ESP disk\(aqs slot (default: the state file\(aqs)
+.TP
+.B \-\-resume
+Continue a run from the step its state file records
+.TP
+.B \-\-guest\-done
+With \-\-resume: the conversion inside the guest was done by hand
+.TP
+.B \-\-manage\-power
+Let run shut the VM down and start it itself (typed word per VM; refused with \-\-auto)
+.SH EXAMPLES
+.SS snapshot
+.nf
+sudo lamboot\-pve\-migrate snapshot 129
+.fi
+.SS prep\-uefi
+.nf
+sudo lamboot\-pve\-migrate prep\-uefi 129 \-\-method B \-\-iso local:iso/ubuntu\-25.10\-desktop\-amd64.iso
+.fi
+.SS finalize\-uefi
+.nf
+sudo lamboot\-pve\-migrate finalize\-uefi 129
+.fi
+.SS preflight
+.nf
+lamboot\-pve\-migrate preflight 102 103
+.fi
+.SS run
+.nf
+sudo lamboot\-pve\-migrate run 102
+sudo lamboot\-pve\-migrate run 102 \-\-resume
+sudo lamboot\-pve\-migrate run 102 \-\-yes \-\-manage\-power
+.fi
+.SS rollback
+.nf
+sudo lamboot\-pve\-migrate rollback 129
+.fi
 .SH GLOBAL FLAGS
 Every subcommand accepts these universal flags (documented in
 .BR lamboot-tools (7)):
 .TP
-.BR \-\-help ", " \-h
-Show inline help
+.B \-\-help, \-h
+Show this help
 .TP
 .B \-\-version
-Print tool and toolkit version
+Print tool + toolkit version
 .TP
 .B \-\-json
-Emit unified JSON output (schema v1)
+Emit unified JSON output
 .TP
-.B \-\-json-schema
+.B \-\-json\-schema
 Print the JSON schema this tool emits
 .TP
-.BR \-\-verbose ", " \-v
-Informational output beyond the default
+.B \-\-verbose, \-v
+Informational output beyond default
 .TP
-.BR \-\-quiet ", " \-q
+.B \-\-quiet, \-q
 Only warnings and errors
 .TP
-.B \-\-no-color
-Disable ANSI color (auto on non-TTY)
+.B \-\-no\-color
+Disable ANSI color (auto on non\-TTY)
 .TP
-.B \-\-dry-run
+.B \-\-dry\-run
 Print planned actions without executing
 .TP
-.BR \-\-yes ", " \-y
-Answer yes to interactive prompts
-.TP
-.B \-\-force
-Skip safety checks (per-subcommand semantics)
+.B \-\-yes, \-y
+Answer the confirmation of the operation you named
 .TP
 .B \-\-auto
-Non-interactive full automation (implies \fB\-\-yes\fR)
+Run routine steps unattended; it doesn\(aqt answer that confirmation unless the command says so
 .TP
-.BI \-\-offline " DISK"
-Operate on an unmounted disk or image
+.B \-\-force
+Answer routine questions (see each command for what else it does)
 .TP
-.B \-\-suggest-next-command
-Print the recommended follow-up command
+.B \-\-offline DISK
+Operate on an unmounted disk or image, where a command has an offline form. A VM\(aqs disk needs the VM off, on every node of a cluster
+.TP
+.B \-\-backup\-dir DIR
+Where backups go, for commands that make one
+.TP
+.B \-\-with\-remediation
+Show the full remediation of each finding
+.TP
+.B \-\-suggest\-next\-command
+Print the recommended follow\-up command (changes nothing)
 .SH EXIT STATUS
 .TP
 .B 0
@@ -355,6 +578,12 @@ Operation does not apply to this system
 .TP
 .B 7
 Required tool or capability is missing
+.TP
+.B 8
+Another lamboot run holds the lock
+.TP
+.B 127
+The shared library couldn't be loaded
 .SH FILES
 .TP
 .I /usr/lib/lamboot-tools/lamboot-toolkit-lib.sh

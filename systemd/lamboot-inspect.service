@@ -1,0 +1,76 @@
+[Unit]
+Description=LamBoot post-boot diagnosis (writes the boot verdict to the journal)
+Documentation=man:lamboot-inspect(1)
+# Without DefaultDependencies=no, multi-user.target orders itself after this unit,
+# which is after lamboot-mark-success.service, which is after multi-user.target:
+# systemd breaks that cycle by not starting this unit at all.
+DefaultDependencies=no
+Requires=sysinit.target
+After=sysinit.target basic.target local-fs.target lamboot-mark-success.service
+Conflicts=shutdown.target
+Before=shutdown.target
+ConditionFirmware=uefi
+# lamboot-inspect.service is packaged by lamboot-tools, but Debian main's package
+# leaves the tool out; without the binary the unit must skip, not fail every boot.
+ConditionPathExists=/usr/bin/lamboot-inspect
+# A host that never booted LamBoot has no trust log, so the unit skips there.
+# The "|" prefix makes these an OR group: any one of the six paths is enough.
+# Core writes /loader/boot-trust.log, or /EFI/LamBoot/reports/trust.log under the
+# conout_fat_coupling firmware quirk, and the ESP is mounted at one of three places.
+ConditionPathExists=|/boot/efi/loader/boot-trust.log
+ConditionPathExists=|/boot/efi/EFI/LamBoot/reports/trust.log
+ConditionPathExists=|/efi/loader/boot-trust.log
+ConditionPathExists=|/efi/EFI/LamBoot/reports/trust.log
+ConditionPathExists=|/boot/loader/boot-trust.log
+ConditionPathExists=|/boot/EFI/LamBoot/reports/trust.log
+
+[Service]
+Type=oneshot
+# --quiet prints one fixed verdict line, then the findings at warning and above,
+# one per row, so `journalctl -u lamboot-inspect` shows boot health and log
+# shippers can match the line. The tool exits 0 (clean or warnings), 2 (problems
+# found) or 3 (no trust log: also a no-op); all three are a successful run of this
+# unit, because its job is to log the verdict and never to hold up the boot.
+ExecStart=/usr/bin/lamboot-inspect diagnose --quiet --severity warn
+SuccessExitStatus=0 2 3
+TimeoutStartSec=30
+SyslogIdentifier=lamboot-inspect
+# ProtectSystem=strict leaves the module directory read-only; Python would try
+# to cache bytecode there on its first run as root.
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+# Read-only by construction: nothing here needs to write, so nothing can.
+# Root keeps only CAP_DAC_READ_SEARCH, enough to read an ESP mounted umask=0077.
+# ProcSubset=pid is left out on purpose: it hides /proc/sys, where the verdict
+# line reads the Linux boot id, and the offline score is 0.9 SAFE either way.
+User=root
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+IPAddressDeny=any
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,1 @@
+root=UUID=bfada2e1-70b7-4ca9-a89b-061ccff27982 rw console=ttyS0,115200n8 console=tty0

@@ -24,6 +24,18 @@ check_pass() { printf '  %s✓%s %s\n' "$GREEN" "$RESET" "$1"; pass=$((pass + 1)
 check_fail() { printf '  %s✗%s %s\n' "$RED" "$RESET" "$1" >&2; fail=$((fail + 1)); }
 check_warn() { printf '  %s⚠%s %s\n' "$YELLOW" "$RESET" "$1" >&2; warn=$((warn + 1)); }
 
+# A tree with publish/ or the page sources is the development repository, where
+# everything checked here has to be present. The public repository and the
+# release tarball leave some of it out, and say so by name.
+dev_tree=0
+[[ -d publish || -d docs/findings/_source ]] && dev_tree=1
+
+# absent NAME: true, after a skip line, when NAME may be missing and is.
+absent() {
+    [[ $dev_tree -eq 0 && ! -e "$1" ]] || return 1
+    printf '  - skipped, not in this tree: %s\n' "$1"
+}
+
 section() { printf '\n%s[%s]%s %s\n' "$GREEN" "$1" "$RESET" "$2"; }
 
 # ── [1/12] structural verification ──────────────────────────────────────
@@ -59,7 +71,12 @@ done
 # ── [4/10] RPM specs field-complete ─────────────────────────────────────
 section "4/10" "RPM specs have all required fields"
 spec_fails=0
-for spec in packaging/rpm/*.spec; do
+specs=(packaging/rpm/*.spec)
+if [[ $dev_tree -eq 0 && ! -e "${specs[0]}" ]]; then
+    printf '  - skipped, not in this tree: packaging/rpm specs\n'
+    specs=()
+fi
+for spec in "${specs[@]}"; do
     for field in Name Version Release Summary License %description %build %install %files %changelog; do
         if ! grep -qE "^${field}" "$spec"; then
             check_fail "$(basename "$spec") missing $field"
@@ -67,11 +84,24 @@ for spec in packaging/rpm/*.spec; do
         fi
     done
 done
-[[ $spec_fails -eq 0 ]] && check_pass "3 specs, all fields present"
+[[ $spec_fails -eq 0 && ${#specs[@]} -gt 0 ]] && check_pass "3 specs, all fields present"
+# rpmspec expands the spec: a path pasted into %install would show as a command.
+if command -v rpmspec >/dev/null 2>&1; then
+    for spec in "${specs[@]}"; do
+        if rpmspec -P "$spec" 2>/dev/null | awk '/^%install/ { on = 1; next } /^%(check|files)/ { on = 0 } on && /^\/[^ ]+$/ { bad = 1 } END { exit bad }'; then
+            check_pass "$(basename "$spec") expands with no bare path line"
+        else
+            check_fail "$(basename "$spec") has a bare path line in %install"
+        fi
+    done
+elif [[ ${#specs[@]} -gt 0 ]]; then
+    check_warn "rpmspec not installed; the %install expansion wasn't checked"
+fi
 
 # ── [5/10] Copr configs ─────────────────────────────────────────────────
 section "5/10" "Copr configs present"
 for yml in packaging/copr/lamboot-tools.yml packaging/copr/lamboot-migrate.yml; do
+    absent "$yml" && continue
     [[ -f "$yml" ]] && check_pass "$yml" || check_fail "missing: $yml"
 done
 # Per founder decision 2026-04-22: lamboot-toolkit-pve ships as a subpackage
@@ -103,14 +133,16 @@ done
 section "8/10" "Standalone documentation present in docs/"
 missing=0
 for d in QUICK-START.md BIOS-TO-UEFI-MIGRATION.md DIAGNOSE-WORKFLOW.md PROXMOX-FLEET-SETUP.md CLI-CONTRACTS.md EXIT-CODES.md JSON-SCHEMA.md; do
+    absent "docs/${d}" && continue
     [[ -f "docs/${d}" ]] || { check_fail "missing docs/${d}"; missing=$((missing+1)); }
 done
 [[ $missing -eq 0 ]] && check_pass "documentation set present in docs/"
 
 # ── [9/10] publish scripts + executables ────────────────────────────────
 section "9/10" "Publish scripts ready"
-for script in publish/build-tarball.sh publish/build-standalone-migrate.sh publish/bump-version.sh publish/mirror-from-lamboot-dev.sh publish/mirror-pve-from-lamboot-dev.sh publish/vendor-binaries.sh; do
-    if [[ -x "$script" ]] && bash -n "$script" 2>/dev/null; then
+for script in publish/build-tarball.sh publish/build-standalone-migrate.sh publish/bump-version.sh publish/mirror-from-lamboot-dev.sh publish/mirror-pve-from-lamboot-dev.sh publish/vendor-binaries.sh publish/release-version.py packaging/copr/create-projects.sh packaging/copr/make-srpms.sh packaging/ppa/make-ppa-source.sh scripts/install-pve; do
+    absent "$script" && continue
+    if [[ -x "$script" ]] && { [[ "$script" == *.py ]] && python3 -m py_compile "$script" 2>/dev/null || bash -n "$script" 2>/dev/null; }; then
         check_pass "$(basename "$script")"
     else
         check_fail "$(basename "$script")"
@@ -171,19 +203,44 @@ else
 fi
 
 # ── [12/12] mirrored files present ──────────────────────────────────────
-section "12/12" "Mirrored files from lamboot-dev committed"
+section "12/12" "Mirrored files from LamBoot committed"
 # Mirrors must be in-tree before release (§4.1 of RELEASE.md).
 # Absence here doesn't block if running for a pre-release audit, but in a
 # real release window these files ship in the tarball.
 mirror_missing=0
 for f in tools/lamboot-inspect \
+         tools/lamboot-inspect-alternative \
          tools/lamboot_inspect \
          man/lamboot-inspect.1 \
+         lib/esp-deploy.sh \
          pve/tools/lamboot-pve-monitor \
-         pve/tools/lamboot-pve-ovmf-vars; do
+         pve/tools/lamboot-pve-ovmf-vars \
+         pve/share/lamboot-hookscript.pl \
+         pve/systemd/lamboot-monitor.service \
+         pve/systemd/lamboot-monitor.timer \
+         pve/systemd/lamboot-pve-monitor.service; do
     [[ -e "$f" ]] || { check_warn "missing mirrored file: $f (run publish/mirror-*-from-lamboot-dev.sh before release window)"; mirror_missing=$((mirror_missing+1)); }
 done
-[[ $mirror_missing -eq 0 ]] && check_pass "all 5 mirrored files present"
+[[ $mirror_missing -eq 0 ]] && check_pass "all mirrored files present"
+
+# ── [13] version sites and the library ship rule ─────────────────────────
+section "13" "Version sites agree; every library file is in the ship list"
+if ! absent publish/release-version.py && [[ -f publish/release-version.py ]]; then
+    if out=$(python3 publish/release-version.py check 2>&1); then
+        check_pass "every version site agrees"
+    else
+        printf '%s\n' "$out" | sed 's/^/    /'
+        check_fail "version sites disagree (publish/release-version.py bump X.Y.Z --date DATE)"
+    fi
+fi
+if [[ -f packaging/lib-files.txt ]]; then
+    lib_missing=0
+    for f in lib/*; do
+        grep -qE "^(ship|noship)[[:space:]]+$(basename "$f")([[:space:]]|$)" packaging/lib-files.txt \
+            || { check_fail "lib/$(basename "$f") is in neither list of packaging/lib-files.txt"; lib_missing=1; }
+    done
+    [[ $lib_missing -eq 0 ]] && check_pass "every file in lib/ is in packaging/lib-files.txt"
+fi
 
 # ── Summary ──────────────────────────────────────────────────────────────
 printf '\n%sSummary:%s %d checks passed, %d warnings, %d failed\n' \

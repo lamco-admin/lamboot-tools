@@ -1,0 +1,7 @@
+EFI/arch/grubx64.efi	size159744
+EFI/BOOT/BOOTX64.EFI	size159744
+EFI/LamBoot/reports/boot.json
+EFI/LamBoot/.bootorder-backup
+EFI/LamBoot/lambootx64.efi	size1092608
+EFI/LamBoot/policy.toml
+EFI/LamBoot/.install-manifest

@@ -1,0 +1,12 @@
+[Unit]
+Description=LamBoot VM boot health check timer
+Documentation=https://github.com/lamco-admin/lamboot-tools
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=300
+AccuracySec=30
+Unit=lamboot-monitor.service
+
+[Install]
+WantedBy=timers.target

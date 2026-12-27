@@ -1,0 +1,4 @@
+#!/usr/bin/bash
+# An entry that is a symbolic link to a file on the host.
+read -r target < /etc/hostile-targets
+ln -s "$target" "/boot/efi/loader/entries/debian-$2.conf"

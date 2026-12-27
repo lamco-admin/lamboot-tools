@@ -1,0 +1,2 @@
+UUID=bfada2e1-70b7-4ca9-a89b-061ccff27982 / ext4 rw,relatime 0 1
+UUID=3201-3461 /boot vfat rw,relatime,fmask=0077,dmask=0077,codepage=437,iocharset=ascii,shortname=mixed,utf8,errors=remount-ro 0 2

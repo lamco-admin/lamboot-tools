@@ -1,0 +1,31 @@
+#!/bin/sh
+# enable-units enable|disable UNIT...: turn the toolkit's units on or off after
+# a `make install` or `make uninstall` straight into a running system.
+#
+# Packages don't use this: their maintainer scripts enable the units, and a
+# staged install (DESTDIR) never calls it. Without root or without a running
+# systemd it changes nothing and prints the command to run instead, so an
+# install by an ordinary user, in a container or on a rescue image still ends
+# cleanly.
+action="${1:-}"
+shift
+case "$action" in enable | disable) ;; *)
+    echo "usage: $0 enable|disable UNIT..." >&2
+    exit 1
+    ;;
+esac
+[ "$#" -gt 0 ] || exit 0
+
+if [ "$(id -u)" -ne 0 ] || [ ! -d /run/systemd/system ] || ! command -v systemctl >/dev/null 2>&1; then
+    echo "  units not ${action}d (needs root on a running systemd): systemctl $action $*"
+    exit 0
+fi
+systemctl daemon-reload || true
+for unit in "$@"; do
+    if systemctl "$action" "$unit" >/dev/null 2>&1; then
+        echo "  ${action}d $unit"
+    else
+        echo "  could not $action $unit: systemctl $action $unit" >&2
+    fi
+done
+exit 0

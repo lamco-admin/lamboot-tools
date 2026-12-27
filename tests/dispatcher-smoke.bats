@@ -38,7 +38,8 @@ setup() {
 
 @test "dispatcher verify runs" {
     run "$TOOLKIT" verify
-    [ "$status" -eq 0 ] || [ "$status" -eq 1 ]
+    # 2 when a core tool of the suite isn't installed here (it was 0 before verify counted that).
+    [ "$status" -eq 0 ] || [ "$status" -eq 1 ] || [ "$status" -eq 2 ]
     [[ "$output" == *"shared library"* ]]
 }
 
@@ -50,4 +51,13 @@ setup() {
 @test "dispatcher run with no tool name fails" {
     run "$TOOLKIT" run
     [ "$status" -ne 0 ]
+}
+
+@test "sec: a tool whose library can't be loaded says so and exits 127" {
+    for t in lamboot-diagnose lamboot-toolkit lamboot-esp lamboot-migrate; do
+        local rc=0 out
+        out=$(LAMBOOT_LIB_DIR=/nonexistent timeout 10 "${BATS_TEST_DIRNAME}/../tools/$t" --version 2>&1) || rc=$?
+        [ "$rc" -eq 127 ]
+        [[ "$out" == *"can't load lamboot-toolkit-lib.sh"* ]]
+    done
 }

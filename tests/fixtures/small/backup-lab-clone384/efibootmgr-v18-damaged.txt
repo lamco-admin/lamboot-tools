@@ -1,0 +1,11 @@
+BootCurrent: 0004
+Timeout: 9 seconds
+BootOrder: 0003,0004,0000,0001
+Boot0000* BootManagerMenuApp	FvVol(7cb8bdc9-f8eb-4f34-aaea-3ee4af6516a1)/FvFile(eec25bdc-67f2-4d95-b1d5-f81b2039d11d)
+      dp: 04 07 14 00 c9 bd b8 7c eb f8 34 4f aa ea 3e e4 af 65 16 a1 / 04 06 14 00 dc 5b c2 ee f2 67 95 4d b1 d5 f8 1b 20 39 d1 1d / 7f ff 04 00
+Boot0001* EFI Firmware Setup	FvVol(7cb8bdc9-f8eb-4f34-aaea-3ee4af6516a1)/FvFile(462caa21-7614-4503-836e-8ab6f4662331)
+      dp: 04 07 14 00 c9 bd b8 7c eb f8 34 4f aa ea 3e e4 af 65 16 a1 / 04 06 14 00 21 aa 2c 46 14 76 03 45 83 6e 8a b6 f4 66 23 31 / 7f ff 04 00
+Boot0003* debian	HD(1,GPT,d6c9cd10-8cc7-4904-a071-ad94798cb9ad,0x800,0x1e8000)/\EFI\debian\shimx64.efi
+      dp: 04 01 2a 00 01 00 00 00 00 08 00 00 00 00 00 00 00 80 1e 00 00 00 00 00 10 cd c9 d6 c7 8c 04 49 a0 71 ad 94 79 8c b9 ad 02 02 / 04 04 34 00 5c 00 45 00 46 00 49 00 5c 00 64 00 65 00 62 00 69 00 61 00 6e 00 5c 00 73 00 68 00 69 00 6d 00 78 00 36 00 34 00 2e 00 65 00 66 00 69 00 00 00 / 7f ff 04 00
+Boot0004* LamBoot	HD(1,GPT,d6c9cd10-8cc7-4904-a071-ad94798cb9ad,0x800,0x1e8000)/\EFI\LamBoot\shimx64.efi
+      dp: 04 01 2a 00 01 00 00 00 00 08 00 00 00 00 00 00 00 80 1e 00 00 00 00 00 10 cd c9 d6 c7 8c 04 49 a0 71 ad 94 79 8c b9 ad 02 02 / 04 04 36 00 5c 00 45 00 46 00 49 00 5c 00 4c 00 61 00 6d 00 42 00 6f 00 6f 00 74 00 5c 00 73 00 68 00 69 00 6d 00 78 00 36 00 34 00 2e 00 65 00 66 00 69 00 00 00 / 7f ff 04 00

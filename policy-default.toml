@@ -1,0 +1,3172 @@
+# policy-default.toml: what lamboot-doctor may do with each finding id.
+#
+# One table per id (or per family; an upper-case word such as ENTRY in an id
+# stands for any value). Keys:
+#   mode  auto-safe    --auto may apply the fix without asking
+#         ask          the doctor asks first, and --auto doesn't answer for you
+#         manual-only  the doctor shows the command and never runs it
+#   risk  safe, moderate or destructive: the worst the fix can do. --risk-limit
+#         is judged against it, and a destructive fix always needs a typed word.
+#   tool  the program that applies the fix (lamboot-repair, capcheck) or none.
+#   why   one line for people.
+#
+# The doctor runs error findings (and critical ones with the typed word) and
+# shows warnings with their command, so the row of an id that the scans report
+# only as a warning says what an error of that id would get.
+# A critical finding always needs a typed word, whatever its row says, and no
+# row can change that. A file given to --policy may only make a row more
+# conservative (auto-safe to ask to manual-only, or a higher risk); it can't
+# set tool or why. tests/doctor-policy.bats fails when an id in the findings
+# catalog (docs/findings/catalog.json) has no row here.
+
+schema_version = 1
+
+["audit.chain_break"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["audit.kernel_mismatch"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["audit.last_boot_verdict"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["backup.delete.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.delete.declined"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.delete.dry_run"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.list.empty"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.list.snapshot"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.restore.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.restore.declined"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.restore.dry_run"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.restore.empty_order"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.restore.entry_recreated"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.restore.esp_complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.restore.esp_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.restore.esp_image"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.restore.missing_entries"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.restore.noop"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.restore.nothing_to_change"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.restore.order_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.restore.timeout_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.restore.verify_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.save.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.save.dry_run"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.save.esp_complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.show.parsed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.verify.failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.verify.ok"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["backup.verify.unchecked"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["bls.ENTRY.valid"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["bls.count"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["bls.entry_files"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["bls.entry_initrd"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["bls.kernel_coverage"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["boot.crashloop"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["boot.event_degraded"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["boot.event_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["boot.firmware_fallback"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["boot.log_problem"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["boot.no_entries"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["boot.preflight_issue"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["boot_entries.bootorder"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["boot_entries.count"]
+mode = "auto-safe"
+risk = "moderate"
+tool = "lamboot-repair"
+why = "lamboot-repair recreates the missing entries from the ESP, the run is backed up, and --auto may apply it"
+
+["boot_entries.lamboot_present"]
+mode = "auto-safe"
+risk = "moderate"
+tool = "lamboot-repair"
+why = "lamboot-repair creates LamBoot's entry or puts it first, the run is backed up; the scan reports this as a warning, which the doctor shows and doesn't run, so this row applies to an error of the id"
+
+["boot_entries.target_exists"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["boot_mode.uefi"]
+mode = "manual-only"
+risk = "destructive"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["bootloader.NAME.pe_format"]
+mode = "manual-only"
+risk = "moderate"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["bootloader.NAME.present"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["bootloader.count"]
+mode = "ask"
+risk = "moderate"
+tool = "lamboot-repair"
+why = "a critical finding: lamboot-repair fixes it after the typed word, which no flag answers"
+
+["bootloader.grub.cmdline_drift"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["bootloader.grub.default_entry"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["bootloader.grub.returned"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["bootloader.grub.wrong_esp_dir"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "moving GRUB writes the ESP and the firmware's boot entries, and another installation may use EFI/ubuntu; the finding names the command"
+
+["bootloader.layout"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["bootloader.loader_conf"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["capcheck.domain.DOMAIN.CHECK"]
+mode = "auto-safe"
+risk = "safe"
+tool = "capcheck"
+why = "runs capcheck's own action when capcheck calls it safe; a package install or any riskier action needs a typed word"
+
+["capcheck.quirk.QUIRK"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "a known firmware quirk has nothing the doctor can run"
+
+["claim.NAME"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["diff.boot_regressed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["diff.kernel_changed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["diff.new_preflight"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["diff.trust_changed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["doctor.capcheck.skipped"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the doctor reports on its own run and has nothing to run for it"
+
+["doctor.check.healthy"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the doctor reports on its own run and has nothing to run for it"
+
+["doctor.clean.manual_step"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the doctor reports on its own run and has nothing to run for it"
+
+["doctor.plan.summary"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the doctor reports on its own run and has nothing to run for it"
+
+["doctor.resume.preview_differs"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the doctor reports on its own run and has nothing to run for it"
+
+["doctor.resume.preview_matches"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the doctor reports on its own run and has nothing to run for it"
+
+["doctor.resume.preview_refused"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the doctor reports on its own run and has nothing to run for it"
+
+["doctor.verify.summary"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the doctor reports on its own run and has nothing to run for it"
+
+["esp.clean.applied"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.clean.category_skipped"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.clean.dry_run"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.clean.no_stale"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.clean.preview"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.clean.remount_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.deploy.bad_src"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.deploy.binary_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.deploy.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.deploy.dry_run"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.deploy.manifest_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.deploy.missing_src"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.deploy.no_binary"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.deploy.remount_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.fallback.bootaa64"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.fallback.bootx64"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.fallback_path"]
+mode = "auto-safe"
+risk = "moderate"
+tool = "lamboot-repair"
+why = "lamboot-repair puts shim or LamBoot back at the fallback path, the run is backed up, and --auto may apply it"
+
+["esp.filesystem"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["esp.filesystem.integrity"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.filesystem.mount_rw"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.filesystem.space"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.filesystem.type"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.free_space"]
+mode = "manual-only"
+risk = "moderate"
+tool = "lamboot-esp"
+why = "lamboot-esp clean asks for a word only you can type, so the doctor shows the command"
+
+["esp.fstab.present"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.fstab.unknown"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.fstab.uuid_form"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.integrity"]
+mode = "ask"
+risk = "moderate"
+tool = "lamboot-repair"
+why = "lamboot-repair checks the ESP after you answer; the scan reports this as a warning, which the doctor shows and doesn't run, so this row applies to an error of the id"
+
+["esp.inventory.bls_entries"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.inventory.bootloader.NAME"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.inventory.bootloaders"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.inventory.directory_sizes"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.inventory.files"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.inventory.identity"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.inventory.totals"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.inventory.ukis"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.mount.already"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.mount.ambiguous"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.mount.done"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.mount.dry_run"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.mount.failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.mount.fs_issues"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.mount.not_found"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.mounted"]
+mode = "manual-only"
+risk = "destructive"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["esp.not_found"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.partition.size"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.partition.type_guid"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.partition_type_guid"]
+mode = "manual-only"
+risk = "destructive"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["esp.stale.backup_files"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.stale.bak_files"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.stale.interrupted_tmp"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.stale.macos_remnants"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["esp.stale.none"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["fleet.audit.VMID.migration"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["fleet.audit.cluster_unavailable"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["fleet.audit.summary"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["fleet.inventory.summary"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["fleet.report.generated"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["fleet.report.vm"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["fleet.setup.no_match"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["fleet.setup.no_quorum"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["fleet.setup.summary"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["fleet.status.integration"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["fleet.status.partial_found"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["fleet.verify.VMID"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["fleet.vm.VMID.hookscript_unavailable"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["fleet.vm.VMID.integration"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["fstab.dev_paths"]
+mode = "auto-safe"
+risk = "moderate"
+tool = "lamboot-repair"
+why = "lamboot-repair --fix-fstab edits /etc/fstab with a backup; the scan reports this as a warning, which the doctor shows and doesn't run, so this row applies to an error of the id"
+
+["fstab.esp_entry"]
+mode = "auto-safe"
+risk = "moderate"
+tool = "lamboot-repair"
+why = "lamboot-repair --fix-fstab edits /etc/fstab with a backup; the scan reports this as a warning, which the doctor shows and doesn't run, so this row applies to an error of the id"
+
+["fstab.esp_uuid_form"]
+mode = "auto-safe"
+risk = "moderate"
+tool = "lamboot-repair"
+why = "lamboot-repair --fix-fstab edits /etc/fstab with a backup; the scan reports this as a warning, which the doctor shows and doesn't run, so this row applies to an error of the id"
+
+["fstab.root_uuid_form"]
+mode = "auto-safe"
+risk = "moderate"
+tool = "lamboot-repair"
+why = "lamboot-repair --fix-fstab edits /etc/fstab with a backup; the scan reports this as a warning, which the doctor shows and doesn't run, so this row applies to an error of the id"
+
+["inspect.artefact_missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["inspect.artefact_parse_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["inspect.artefact_unreadable"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["inspect.no_artefacts"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["inspect.no_trust_log"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["inspect.report_newer_schema"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["inspect.report_recovered"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["kernel.count"]
+mode = "manual-only"
+risk = "moderate"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["kernel.initrd"]
+mode = "manual-only"
+risk = "moderate"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["kernel.uki.count"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["keys.backup.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.dir.too_open"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.enroll.setup_mode_not_built"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.exists.refused"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.export.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.generate.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.hierarchy.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.inspect.algorithm"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.inspect.ca_flag"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.inspect.ca_flag_inconsistent"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.inspect.eku"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.inspect.encrypted_private_key"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.inspect.expired"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.inspect.expiring_soon"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.inspect.issuer"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.inspect.key_size"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.inspect.private_key"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.inspect.private_key_size_warn"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.inspect.rsa4096_leaf_warn"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.inspect.subject"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.inspect.validity"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.mok_delete.nothing_staged"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.mok_delete.staged"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.mok_delete.withdrawn"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.mok_enroll.nothing_staged"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.mok_enroll.rsa4096_refused"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.mok_enroll.staged"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.mok_list.cert"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.mok_list.count"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.mok_list.empty"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.ovmf_vars.built"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.restore_backup.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.rotate.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.rotate.manual_cross_sign_required"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.rsa4096_override"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.rsa4096_refused"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.sbat_bump.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.sign.key_readable"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.sign_binary.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.sign_binary.sbat_generation_lower"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.status.audit_mode"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.status.cert_enrolled"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.status.cert_not_enrolled"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.status.cert_staged"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.status.cert_unknown"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.status.esp_signatures"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.status.mode"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.status.mok_count"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.status.mokutil_missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.status.ms_2023"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.status.no_vars_file"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.status.not_uefi"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.status.pending_mok"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.status.secure_boot"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.status.setup_mode"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.status.var_NAME"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.wizard.enrolled"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.wizard.pending"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["keys.wizard.staged"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["lamboot.boot_report"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["lamboot.fs_reason"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["lamboot.inspect_available"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["lamboot.install_manifest"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["lamboot.kernel_install_plugin"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["lamboot.mark_success"]
+mode = "manual-only"
+risk = "moderate"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["lamboot.policy"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["lamboot.version"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["migrate.backup.copy_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.boot_mode.already_uefi"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.capcheck.clean"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.capcheck.critical_quirks"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.capcheck.no_jq"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.capcheck.no_output"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.capcheck.unavailable"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.capcheck.warnings"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.conversion.not_bootable"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.conversion.secure_boot_off"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.lamboot.install_partial"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.method_b.no_target_disk"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.method_c.carrier_no_serial"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.method_c.carrier_not_empty"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.method_c.carrier_refused"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.method_c.root_not_mbr"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.phase1.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.phase10.method_b_offline_fail"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.phase10.method_b_offline_ok"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.phase3b.cannot_shrink_mounted"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.phase4.boot_code_kept"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.phase4.boot_code_restored"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.phase4.silent_abort"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.bios_boot"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.boot_chain"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.bootloader_missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.btrfs_multi_device"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.btrfs_progs_missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.btrfs_unreadable"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.disk_is_running_root"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.disk_not_root"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.encrypted_root"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.existing_esp"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.fstab_device_paths"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.hybrid_mbr"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.insufficient_free_space"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.legacy_boot_lost"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.loader_packages"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.lvm_root"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.not_ready"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.ntfs_unchecked"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.partuuid"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.partuuid_blocked"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.ready"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.root_identified"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.root_not_identified"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.shrink_needs_naming"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.shrink_required"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.step_ok"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.step_refused"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.tools_missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.preflight.windows_present"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.reader.cmdline_drift"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.reader.cmdline_matches"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.reader.failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.reader.no_grub_cfg"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.reader.unavailable"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.remove_grub.armed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.remove_grub.declined"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.remove_grub.disabled"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.remove_grub.failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.remove_grub.nothing_to_do"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.remove_grub.partial"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.remove_grub.prerequisite"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.remove_grub.refused"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.remove_grub.removed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.remove_grub.stale"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.remove_grub.status"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.remove_grub.unsupported_init"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.rollback.boot_menu"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.rollback.grub_pc_not_restored"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.rollback.initrd_not_rebuilt"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.rollback.kdump_initrd"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.rollback.no_backup"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.rollback.nvram_unavailable"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.rollback.refused"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.rollback.snapshots"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.rollback.to_uki"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.status.backup_on_disk"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.status.boot_chain"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.status.boot_entry"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.status.boot_entry_armed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.status.boot_mode"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.status.bootloaders"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.status.distro"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.status.grub_pc_missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.status.grub_removal"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.status.grub_returned"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.status.partition_table"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.status.readiness"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.to_lamboot.not_uefi"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.to_lamboot.uki_only"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.to_uki.hook"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.to_uki.installed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.to_uki.no_hook"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.to_uki.not_default"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.to_uki.not_started"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.to_uki.not_uefi"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.to_uki.unverified"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.verify.backup_manifest"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.verify.boot_chain"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.verify.boot_mode"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.verify.efibootmgr"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.verify.esp_mounted"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.verify.esp_partition"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.verify.fallback_identity"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.verify.fallback_path"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.verify.fstab_uuid"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.verify.gpt"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.verify.grub_returned"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.verify.grub_stub"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.verify.kernels_present"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.verify.legacy_mbr"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.verify.pe32_bootloader"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["migrate.verify.rollback_ready"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["nvram.CATEGORY"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["nvram.backup_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["nvram.busy"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["nvram.category_skipped"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["nvram.clean_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["nvram.declined"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["nvram.loader_unknown"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["nvram.restore"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["nvram.restore_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["nvram.restore_skipped"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["nvram.unavailable"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["partition_table.type"]
+mode = "manual-only"
+risk = "destructive"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["prereq.efibootmgr"]
+mode = "manual-only"
+risk = "moderate"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["prereq.fsck_fat"]
+mode = "manual-only"
+risk = "moderate"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["prereq.mokutil"]
+mode = "manual-only"
+risk = "moderate"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["prereq.python3"]
+mode = "manual-only"
+risk = "moderate"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["prereq.sbverify"]
+mode = "manual-only"
+risk = "moderate"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["pve.config.absent"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.config.unreadable"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.config.valid"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.config.violation"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.hookscript.missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.hookscript.monitor_missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.hookscript.ok"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.hookscript.outdated"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.hookscript.unversioned"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.integration.fw_cfg"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.integration.fw_cfg_foreign"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.integration.fw_cfg_missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.integration.hookscript_attached"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.integration.hookscript_chained"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.integration.hookscript_missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.integration.hookscript_other"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.integration.hookscript_unavailable"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.integration.json_file"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.integration.json_file_missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.ovmf.code"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.ovmf.package"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.ovmf.vars"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.setup.already_done"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.setup.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.setup.no_quorum"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.setup.not_ovmf"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.setup.other_hookscript"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.setup.qm_set_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.setup.vm_running"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.status.fleet_config"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.status.hookscript"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.status.integrated_vms"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.status.ovmf"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.status.snippets_storage"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.status.virt_fw_vars"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.teardown.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.teardown.no_quorum"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.teardown.nothing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.teardown.qm_set_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.vm.bios"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.vm.not_found"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve.vm.not_ovmf"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.cluster.no_quorum"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.confirmation.declined"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.finalize.done"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.preflight.agent"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.preflight.esp_space"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.preflight.firmware"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.preflight.guest"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.preflight.slot"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.preflight.snapshot_storage"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.preflight.vm"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.prep.done"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.rollback.snapshot"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.run.done"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.run.failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.run.in_progress"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.run.stopped"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.snapshot.exists"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["pve_migrate.vm_running"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.boot_mode.bios"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.esp.fs_issues"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.esp.fs_unchecked"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.esp.image_refused"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.esp.image_saved"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.esp.left_unmounted"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.esp.not_found"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.esp.unmounted"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.fallback.bare_lamboot"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.fallback.cant_restore"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.fallback.foreign"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.fallback.missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.fallback.no_source"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.fallback.shim_files"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.fstab.missing_esp"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.lamboot.crash_loop"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.lamboot.mark_success_disabled"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.lamboot.stuck_booting"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.nvram.bootorder_unset"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.nvram.entry_count"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.nvram.lamboot_entry"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.nvram.lamboot_not_first"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.nvram.no_entries"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.fallback_missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.lamboot_residue"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.no_boot_entries"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.no_esp"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.nvram_device"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.nvram_invalid"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.nvram_missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.nvram_no_tool"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.nvram_skipped"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.regen.engines_differ"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.regen.need"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.regen.no_kernel_install"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.regen.no_mount_point"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.regen.no_seccomp"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.regen.output_rejected"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.regen.sandbox_failed"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.regen.sandbox_timeout"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.regen.sandbox_unavailable"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.regen.target_error"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.offline.regen.target_refused"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.rollback.done"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.rollback.fsck_not_undone"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.rollback.image_refused"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.rollback.image_restored"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.rollback.no_backup"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.rollback.nothing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.rollback.nvram_unavailable"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["repair.verify.summary"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["secure_boot.audit_mode"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["secure_boot.db"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["secure_boot.dbx"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["secure_boot.enabled"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["secure_boot.kek"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["secure_boot.mok_enrolled"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["secure_boot.ms_2023"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["secure_boot.pk"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["secure_boot.setup_mode"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["secure_boot.shim"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["secure_boot.signature.bootloader"]
+mode = "manual-only"
+risk = "moderate"
+tool = "none"
+why = "the fix is the distribution's signed packages or your own signing key, which lamboot-repair doesn't supply"
+
+["secure_boot.signature.uki"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["toolkit.busy"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["toolkit.fatal_error"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["toolkit.mixed_versions"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["toolkit.not_applicable"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["toolkit.nothing_to_do"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["toolkit.prerequisite_missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["toolkit.refused_unsafe"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["toolkit.usage_error"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["toolkit.verify.tool_left_out"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["toolkit.verify.tool_missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["toolkit.verify.tool_unresponsive"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["toolkit.wrapped_exit"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["tpm.present"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["trust.measured_skipped"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["trust.sb_direct"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["trust.sb_off"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["trust.schema_violation"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["trust.shim_rejected"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["trust.unknown_event"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.build.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.build.dry_run"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.build.profile_needs_ukify"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.build.unchanged"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.initrd.missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.inspect.header"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.inspect.layout_invalid"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.inspect.no_uki_sections"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.inspect.sectionNAME"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.install.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.install.dry_run"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.install.image_incomplete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.install.no_space"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.install.signer_not_in_db"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.install.signer_trusted"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.install.unchanged"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.install.unsigned_refused"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.install_hook.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.kernel.missing"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.measure.disagree"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.measure.predicted"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.measure.unpredictable"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.remove.absent"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.remove.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.remove.running_kernel"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.sign.complete"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.verify.fail"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["ukibuild.verify.pass"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["verify.kernel_identity"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "not part of the doctor's plan, which comes from diagnose and capcheck findings"
+
+["vm.boot_mode"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["vm.lamboot_crash_counter"]
+mode = "ask"
+risk = "moderate"
+tool = "lamboot-repair"
+why = "lamboot-repair resets the counter after you answer, and --auto doesn't answer for you, because the boots that failed need a look first"
+
+["vm.lamboot_state"]
+mode = "manual-only"
+risk = "moderate"
+tool = "lamboot-repair"
+why = "a warning, so you run lamboot-repair --reset-counter yourself once you know why the boot didn't finish"
+
+["vm.ovmf_version"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"
+
+["vm.type"]
+mode = "manual-only"
+risk = "safe"
+tool = "none"
+why = "the finding names a fix for you to run; the doctor doesn't run it"

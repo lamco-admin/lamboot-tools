@@ -1,0 +1,31 @@
+#!/bin/bash
+# Logging stand-ins for systemctl, lsblk, findmnt, lamboot-inspect, mokutil,
+# bootctl, and the disk tools nothing here may call (sgdisk, dd, wipefs, sfdisk).
+name="${0##*/}"
+log() { printf '%s\n' "$*" >> "${STUB_LOG:-/dev/null}"; }
+case "$name" in
+    systemctl)
+        log "systemctl $*"
+        st="${STUB_STATE:?}/enabled"; mkdir -p "$st"
+        case "$1" in
+            enable) [[ "${STUB_FAIL:-}" == enable ]] && exit 1; : > "$st/$2" ;;
+            disable) rm -f "$st/$2" ;;
+            is-enabled) [[ -e "$st/$2" ]] && { echo enabled; exit 0; }; echo disabled; exit 1 ;;
+        esac ;;
+    findmnt) log "findmnt $*"; echo "${STUB_ESP_SRC:-/dev/vda1}" ;;
+    lsblk) log "lsblk $*"
+        # As util-linux 2.38 answers: no PARTN column. The number is sysfs's.
+        if [[ "$*" == *PARTN* ]]; then
+            [[ "$*" == "-nro PARTN "* ]] && { echo 1; exit 0; }   # partition_number without sysfs
+            echo "lsblk: unknown column: PARTN" >&2; exit 1
+        fi
+        echo "${STUB_ESP_LSBLK:-d6c9cd10-8cc7-4904-a071-ad94798cb9ad vda}" ;;
+    lamboot-inspect)
+        log "lamboot-inspect $*"
+        [[ "${STUB_HANG:-}" == inspect ]] && exec sleep 30
+        echo "${STUB_INSPECT_LINE:-lamboot-inspect: verdict=ok events=12 verified_via=shim_mok kernel_sha256=63bd303c089e boot=0123456789ab}"
+        exit "${STUB_INSPECT_RC:-0}" ;;
+    sgdisk|dd|wipefs|sfdisk|parted) log "FORBIDDEN $name $*"; exit 1 ;;
+    *) log "$name $*" ;;
+esac
+exit 0

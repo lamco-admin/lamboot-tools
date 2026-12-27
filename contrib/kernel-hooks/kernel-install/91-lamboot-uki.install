@@ -1,0 +1,68 @@
+#!/bin/sh
+# /etc/kernel/install.d/91-lamboot-uki.install
+# A kernel-install plugin (Fedora, Arch with kernel-install, others):
+#   91-lamboot-uki.install COMMAND KERNEL-VERSION ENTRY-DIR [KERNEL-IMAGE [INITRD...]]
+# It runs after 50-dracut.install has made the initramfs, takes the image and
+# the initramfs kernel-install hands it, and builds, signs and places a UKI.
+# Never fails kernel-install: a failure is logged and said on stderr.
+
+LOG="${LAMBOOT_UKI_HOOK_LOG:-/var/log/lamboot-uki-hook.log}"
+NAME=91-lamboot-uki
+
+log() {
+    { printf '%s %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$NAME" "$*" >> "$LOG"; } 2>/dev/null \
+        || printf '%s: %s\n' "$NAME" "$*" >&2
+}
+
+command="${1:-}"
+version="${2:-}"
+[ -n "$version" ] || exit 0
+# A kernel package's scripts can run with a PATH that leaves out /usr/local.
+PATH="$PATH:/usr/local/sbin:/usr/local/bin"
+tool=$(command -v lamboot-uki-build 2>/dev/null) || { echo "$NAME: lamboot-uki-build isn't found, so the unified kernel image isn't updated" >&2; log "lamboot-uki-build isn't installed: $command $version skipped"; exit 0; }
+
+case "$command" in
+    add)
+        # With KERNEL_INSTALL_LAYOUT=uki kernel-install builds the UKI itself.
+        if [ "${KERNEL_INSTALL_LAYOUT:-}" = uki ]; then
+            log "kernel $version: kernel-install builds the UKI itself (layout uki); nothing to do"
+            exit 0
+        fi
+        image="${4:-}"
+        if [ "$#" -ge 4 ]; then shift 4; else shift "$#"; fi
+        # What is left are the initramfs files kernel-install passes. Each one
+        # that exists becomes "--initrd FILE"; the words stay words, no eval.
+        n=$#
+        while [ "$n" -gt 0 ]; do
+            f=$1
+            shift
+            [ -f "$f" ] && set -- "$@" --initrd "$f"
+            n=$((n - 1))
+        done
+        if [ "$#" -eq 0 ] && [ -f "${KERNEL_INSTALL_STAGING_AREA:-/nonexistent}/initrd" ]; then
+            set -- --initrd "$KERNEL_INSTALL_STAGING_AREA/initrd"
+        fi
+        if [ -n "$image" ] && [ -f "$image" ]; then
+            set -- --kernel "$image" --uname "$version" "$@"
+        else
+            set -- --kernel "$version" "$@"
+        fi
+        # --auto and a closed standard input: kernel-install can't be asked for a
+        # passphrase either, so the tool fails with exit 7 instead of prompting.
+        out=$("$tool" install --auto "$@" </dev/null 2>&1)
+        rc=$?
+        ;;
+    remove)
+        out=$("$tool" remove --auto --kernel "$version" </dev/null 2>&1)
+        rc=$?
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+case "$rc" in
+    0|3) log "kernel $version: $command exit $rc" ;;
+    *)   log "kernel $version: $command failed with exit $rc: $out"
+         echo "$NAME: $command for $version failed (exit $rc); see $LOG" >&2 ;;
+esac
+exit 0

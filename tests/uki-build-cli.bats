@@ -11,11 +11,11 @@ setup() {
 }
 
 require_jq() {
-    command -v jq >/dev/null 2>&1 || skip "jq not installed"
+    lbt_need jq
 }
 
 require_ukify() {
-    command -v ukify >/dev/null 2>&1 || skip "ukify not installed"
+    lbt_need ukify
 }
 
 @test "uki-build --version prints tool + toolkit version" {
@@ -82,10 +82,13 @@ require_ukify() {
     rm -f "$TMP"
 }
 
-@test "uki-build build without kernel errors" {
-    run "$TOOL" build /tmp/nonexistent.efi
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"--kernel"* ]]
+@test "uki-build build with no kernel uses the running kernel and refuses clearly when it has no image" {
+    mkdir -p "$BATS_TEST_TMPDIR/bin" "$BATS_TEST_TMPDIR/emptyroot"
+    printf '#!/bin/bash\n[ "$1" = -r ] && echo 9.9.9-lbt && exit 0\nexec /usr/bin/uname "$@"\n' > "$BATS_TEST_TMPDIR/bin/uname"
+    chmod +x "$BATS_TEST_TMPDIR/bin/uname"
+    PATH="$BATS_TEST_TMPDIR/bin:$PATH" run "$TOOL" build "$BATS_TEST_TMPDIR/nonexistent.efi" --root "$BATS_TEST_TMPDIR/emptyroot"
+    [ "$status" -eq 4 ]
+    [[ "$output" == *"No kernel image found for kernel 9.9.9-lbt"* ]]
 }
 
 @test "uki-build build with missing kernel file errors" {
@@ -146,21 +149,20 @@ require_ukify() {
 
 @test "uki-build build --dry-run reports planned build" {
     require_jq
-    # Find any kernel on the system
-    local k=""
-    for candidate in /boot/vmlinuz-* /boot/vmlinux /boot/kernel; do
-        if [ -r "$candidate" ]; then
-            k="$candidate"
-            break
-        fi
-    done
-    [ -n "$k" ] || skip "no readable kernel on this host"
+    lbt_need python3
+    # The objcopy plan needs a stub; the dry run now reads it (the build would).
+    python3 "$BATS_TEST_DIRNAME/fixtures/small/make-stub.py" "$BATS_TEST_TMPDIR/stub.efi" --image-base 0x140000000
+    head -c 4096 /dev/urandom > "$BATS_TEST_TMPDIR/kernel"
+    printf 'ID=x\n' > "$BATS_TEST_TMPDIR/osrel"
+    export LAMBOOT_LOCK_FILE="$BATS_TEST_TMPDIR/lock" LAMBOOT_BACKUP_ROOT="$BATS_TEST_TMPDIR/backups"
 
-    run --separate-stderr "$TOOL" build /tmp/test-uki.efi --kernel "$k" --cmdline "root=UUID=test" --dry-run --json
+    run --separate-stderr "$TOOL" build "$BATS_TEST_TMPDIR/test-uki.efi" --kernel "$BATS_TEST_TMPDIR/kernel" \
+        --osrel "$BATS_TEST_TMPDIR/osrel" --stub "$BATS_TEST_TMPDIR/stub.efi" --backend objcopy \
+        --initrd "$BATS_TEST_TMPDIR/kernel" --uname 6.1.0-t --cmdline "root=UUID=test" --dry-run --json
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.findings[] | select(.id == "ukibuild.build.dry_run")' >/dev/null
+    echo "$output" | jq -e '.findings[] | select(.id == "ukibuild.build.dry_run") | .context.sections | length == 5' >/dev/null
     # Should NOT have created the output
-    [ ! -f /tmp/test-uki.efi ]
+    [ ! -e "$BATS_TEST_TMPDIR/test-uki.efi" ]
 }
 
 @test "uki-build --no-color yields no ANSI" {

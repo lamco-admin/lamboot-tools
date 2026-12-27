@@ -1,0 +1,31 @@
+#!/bin/sh
+# /etc/kernel/postrm.d/zz-lamboot-uki
+# Called by the kernel package after a kernel is removed: $1 is the version.
+# Removes that kernel's UKI from the ESP, after a backup. The tool refuses the
+# running kernel's image. Never fails the kernel package.
+
+LOG="${LAMBOOT_UKI_HOOK_LOG:-/var/log/lamboot-uki-hook.log}"
+NAME=zz-lamboot-uki
+
+log() {
+    { printf '%s %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$NAME" "$*" >> "$LOG"; } 2>/dev/null \
+        || printf '%s: %s\n' "$NAME" "$*" >&2
+}
+
+version="${1:-}"
+[ -n "$version" ] || exit 0
+# A kernel package's scripts can run with a PATH that leaves out /usr/local.
+PATH="$PATH:/usr/local/sbin:/usr/local/bin"
+tool=$(command -v lamboot-uki-build 2>/dev/null) || { echo "$NAME: lamboot-uki-build isn't found, so the unified kernel image isn't updated" >&2; log "lamboot-uki-build isn't installed: no UKI removed for $version"; exit 0; }
+
+# --auto and a closed standard input: a hook runs inside the package manager,
+# where nobody can be asked for a passphrase, so the tool must fail with exit 7
+# and a message instead of opening a terminal.
+out=$("$tool" remove --auto --kernel "$version" </dev/null 2>&1)
+rc=$?
+case "$rc" in
+    0|3) log "kernel $version: remove exit $rc" ;;
+    *)   log "kernel $version: remove failed with exit $rc: $out"
+         echo "$NAME: the UKI for $version was not removed (exit $rc); see $LOG" >&2 ;;
+esac
+exit 0

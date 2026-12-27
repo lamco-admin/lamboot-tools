@@ -1,109 +1,281 @@
-.TH LAMBOOT\-CAPCHECK 1 "2026-06-03" "lamboot-tools" "lamboot-tools Manual"
+.TH LAMBOOT\-CAPCHECK 1 "2026-12-25" "lamboot-capcheck 0.1.8" "User Commands"
 .SH NAME
 lamboot\-capcheck \- firmware and platform capability auditor
 .SH SYNOPSIS
 .B lamboot\-capcheck
-[\fIOPTIONS\fR] [\fITOKENS\fR]...
-.br
-.B lamboot\-capcheck
-.B audit
-[\fIOPTIONS\fR]
-.br
-.B lamboot\-capcheck
-.B \-\-json
-.B audit
+[\fIOPTIONS\fR] [\fICOMMAND\fR [\fIARGS\fR]]...
 .SH DESCRIPTION
 .B lamboot\-capcheck
 is a vendor\-neutral firmware and platform capability auditor for Linux
 hosts. It discovers what a machine's firmware and platform
 .I claim
-to support, verifies which of those claims actually hold up, cross\-references
-a curated quirks database, and reports the result for humans or machines.
-It audits twelve firmware and platform domains, reading
+to support, verifies which of those claims hold, matches the machine against
+a compiled\-in database of known firmware quirks, and reports the result for
+people or for other programs. It reads
 .IR /sys ,
 .IR /proc ,
-the ESP, and (with the invasive options) UEFI runtime variables.
+SMBIOS, and the EFI system partition. It writes nothing unless asked to: The
+only probe that changes the machine is the UEFI variable round trip, which
+runs only with
+.BR \-\-invasive .
 .PP
-This binary is a prebuilt, statically linked component of the lamboot\-tools
-suite. The shell tools
+Commands can be chained on one command line, and run in order. With no
+command,
+.B audit
+runs.
+.PP
 .BR lamboot\-doctor (1)
 and
 .BR lamboot\-migrate (1)
-consume it automatically when it is present on
-.BR PATH :
-lamboot\-doctor splices its findings into the unified diagnostic report, and
-lamboot\-migrate's optional
-.B \-\-capcheck\-gate
-refuses an unsafe migration when a critical firmware quirk is detected. Both
-degrade gracefully when this binary is absent.
+from lamboot\-tools use it when it is installed:
+lamboot\-doctor adds its findings to its report, and
+.B lamboot\-migrate \-\-capcheck\-gate
+refuses a migration when a critical firmware quirk matches. Both work without
+it.
 .SH COMMANDS
 .TP
-.B audit
-Run the capability audit across all enabled domains.
+.BR audit " (also " a ", " all )
+Discover and verify all twelve domains. This is the default.
 .TP
-.B help \fR[\fINAME\fR]
-Print the inline registry, or deep\-dive a subcommand, domain, or check.
+.B discover \fIDOMAIN\fR...
+Read what the firmware claims for the named domains, without verifying it.
+.TP
+.B verify \fIDOMAIN\fR...
+Discover and verify the named domains. A domain name given on its own is
+read as
+.BI verify " DOMAIN" \fR.
+.TP
+.B check \fIDOMAIN\fB.\fICHECK\fR
+Run one named check, for example
+.BR secure\-boot.cert\-chain .
+.TP
+.B quirks \fR[\fB\-\-match\fR | \fB\-\-list\fR | \fB\-\-validate\fR | \fB\-\-diff\-runtime\fR]
+Match the machine's DMI fingerprint against the quirks database (the
+default), list the database, validate its schema, or compare it with
+LamBoot's own firmware quirks (needs
+.BR \-\-lamboot ).
+.TP
+.B baseline save \fIPATH\fR [\fB\-\-include\-verification\fR]
+Save the current results as a baseline.
+.TP
+.B baseline diff \fIPATH\fR [\fIPATH2\fR] [\fB\-\-exit\-on\-regression\fR]
+Compare the current results with a saved baseline, or compare two saved
+baselines. With
+.BR \-\-exit\-on\-regression ,
+exit with status 8 when something got worse.
+.TP
+.B snapshot \-\-bundle \fIDIR\fR
+Copy the inputs the checks read into a bundle, for
+.B \-\-offline\-bundle
+later. Only an explicit list is copied, so the Windows product key table
+(MSDM) and vendor EFI variables stay out. The bundle is created mode 0700,
+and it still holds the machine's serial number, UUID, host name, MAC addresses
+and kernel command line, which can contain secrets. Read it before sharing it,
+or attach the output of
+.B report
+instead, which is redacted.
+.TP
+.B evidence\-bundle \-\-output \fIDIR\fR
+Collect the evidence a shim review asks for. The bundle isn't redacted and
+.B \-\-redact
+has no effect on it, because the evidence is meant to be sent to the reviewer
+as it is. Its report.json holds the host name, so read the bundle before
+sending it.
+.TP
+.B output \fR[\fB\-\-format \fIFORMAT\fR] [\fB\-\-output \fIPATH\fR]
+Write the latest results again in another format.
+.TP
+.B report \fR[\fB\-\-no\-redact\fR]
+Markdown report with personal data redacted; the same as
+.BR "audit \-\-format markdown \-\-redact" .
+.TP
+.B plugins \fR[\fB\-\-list\fR | \fB\-\-describe \fINAME\fR | \fB\-\-exec \fINAME\fR]
+List, describe or run plugins.
+.TP
+.BR help " (also " h ") [" \fINAME\fR ]
+List every command and domain, or describe one of them.
+.SH DOMAINS
+.BR firmware\-id ,
+.BR secure\-boot ,
+.BR shim\-mok ,
+.BR tpm ,
+.BR boot\-mode ,
+.BR uefi\-runtime ,
+.BR storage\-boot ,
+.BR acpi ,
+.BR cpu\-platform ,
+.BR network\-boot ,
+.BR hypervisor ,
+.BR dmi\-quirks .
+.B lamboot\-capcheck help
+lists their aliases.
 .SH OPTIONS
 .TP
-.BR \-\-format " " \fIFORMAT\fR
-Output format: \fBhuman\fR (default), \fBjson\fR, \fBjunit\-xml\fR,
-\fBmarkdown\fR, \fBcsv\fR, or \fBsarif\fR.
+.BR \-v ", " \-\-verbose
+More output; repeat for more.
+.TP
+.BR \-q ", " \-\-quiet
+Leave out informational output.
+.TP
+.B \-\-no\-color
+No ANSI color. The
+.B NO_COLOR
+environment variable does the same.
+.TP
+.B \-\-format \fIFORMAT\fR
+Output format:
+.B human
+(the default),
+.BR json ,
+.BR junit\-xml ,
+.BR markdown ,
+.B csv
+or
+.BR sarif .
 .TP
 .B \-\-json
-Shorthand for \fB\-\-format json\fR.
+The same as
+.BR "\-\-format json" .
 .TP
-.BR \-\-target\-root " " \fIPATH\fR
-Treat \fIPATH\fR as the filesystem root (offline analysis of a mounted target).
+.B \-\-output \fIPATH\fR
+Write the output to
+.I PATH
+instead of standard output.
 .TP
-.BR \-\-offline\-bundle " " \fIPATH\fR
-Read inputs from a bundle directory or tarball instead of live
-.IR /sys .
+.B \-\-offline\-bundle \fIPATH\fR
+Read the inputs from a bundle directory made by
+.B snapshot
+instead of from the running system.
+.TP
+.B \-\-target\-root \fIPATH\fR
+Treat
+.I PATH
+as the root file system, to check a mounted system offline.
 .TP
 .B \-\-lamboot
-Enable the optional LamBoot\-integration add\-on checks.
+Accepted for compatibility. It has no effect on the output in this version.
 .TP
-.BR \-\-redact ", " \-\-no\-redact
-Redact or force inclusion of PII (serials, MACs, UUIDs).
+.B \-\-redact
+Redact personal data in every output format: serial numbers, the host name,
+MAC and IP addresses, UUIDs, email addresses and secrets on the kernel command
+line. The default for Markdown. It doesn't apply to
+.BR evidence\-bundle ,
+which isn't redacted.
 .TP
-.B \-\-strict
-Treat WARN findings as FAIL.
+.B \-\-no\-redact
+Keep personal data. The default for JSON.
+.TP
+.B \-\-schema\-version \fIN\fR
+Accepted for compatibility. Only schema version 1 exists, and the output is
+always version 1.
+.TP
+.B \-\-plugin\-dir \fIDIR\fR
+Also look for plugins in
+.IR DIR .
+Can be given more than once.
+.TP
+.B \-\-no\-plugins
+Don't look for plugins.
 .TP
 .B \-\-exit\-on\-fail
-Exit nonzero if any check reports FAIL.
+Exit with status 8 when any check fails, even where a critical quirk would give 4.
+A warning still exits 2.
 .TP
-.BR \-v ", " \-\-verbose
-Verbose output (repeatable: \fB\-vv\fR for trace).
+.B \-\-strict
+Count warnings as failures, so that a warning exits 8 instead of 2. Only
+.B audit
+applies it: The other commands report warnings as warnings.
+.TP
+.B \-\-timeout \fISECONDS\fR
+Accepted for compatibility. Checks aren't given a time limit yet, so the value
+isn't enforced.
+.TP
+.B \-\-threads \fIN\fR
+Domains to run at once. The default is the number of CPUs, at most 8.
+.TP
+.B \-\-invasive
+Allow the probes that change the machine. Today that's one: creating a test
+UEFI variable and deleting it again, to see whether the firmware's variable
+store accepts writes. Run it as root.
+.TP
+.B \-\-schema\-dump
+Print the JSON schema of the output and exit.
+.TP
+.B \-\-capabilities
+Print what this binary supports, as JSON, and exit.
+.TP
+.B \-\-protocol\-version
+Print the output schema version and exit.
+.TP
+.BR \-h ", " \-\-help
+Print a summary of the options.
 .TP
 .BR \-V ", " \-\-version
-Print version.
+Print the version.
 .SH EXIT STATUS
 .TP
 .B 0
-Audit completed (see findings for verdicts).
+Every check passed, or reported information or nothing to do.
 .TP
-.B nonzero
-With \fB\-\-exit\-on\-fail\fR or \fB\-\-strict\fR, indicates a FAIL\-severity finding.
+.B 1
+An error: A file couldn't be read, a report couldn't be written, the command
+line was wrong, or something else went wrong.
+.TP
+.B 2
+At least one check warned and none failed.
+This is the status without
+.B \-\-strict
+or
+.BR \-\-exit\-on\-fail ,
+and no option turns it into 0.
+.TP
+.B 4
+A critical firmware quirk matches: Changing the boot setup isn't safe here.
+.TP
+.B 7
+An input isn't available: The offline bundle or target root can't be read,
+or the two sides of a baseline diff have different schema versions.
+.TP
+.B 8
+At least one check failed.
 .SH FILES
 .TP
-.I /sys, /proc
-Live firmware and platform state.
+.I /etc/lamboot\-capcheck/config.toml
+System configuration.
 .TP
-.I /usr/share/doc/lamboot-tools/lamboot-capcheck.THIRD_PARTY_NOTICES.md
-License notices for the bundled Rust dependencies.
-.SH SOURCE
-The source for this component lives in its own repository,
-.UR https://github.com/lamco-admin/lamboot-capcheck
-.UE .
-The binary shipped here is built static against musl for cross\-distribution
-portability and vendored into the lamboot\-tools release.
+.I $XDG_CONFIG_HOME/lamboot\-capcheck/config.toml
+Per\-user configuration (default
+.IR ~/.config/lamboot\-capcheck/config.toml ).
+.TP
+.IR /etc/lamboot\-capcheck/plugins ", " /usr/lib/lamboot\-capcheck/plugins ", " /usr/local/lib/lamboot\-capcheck/plugins
+Where plugins are looked for.
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+When set, no ANSI color.
+.SH EXAMPLES
+.TP
+.B lamboot\-capcheck
+Audit the machine and print the results.
+.TP
+.B lamboot\-capcheck verify secure\-boot shim\-mok
+Check only Secure Boot and shim.
+.TP
+.B lamboot\-capcheck \-\-json audit > capcheck.json
+Write the results as JSON.
+.TP
+.B lamboot\-capcheck report > firmware\-report.md
+Write a Markdown report without personal data.
 .SH SEE ALSO
 .BR lamboot\-doctor (1),
 .BR lamboot\-migrate (1),
-.BR lamboot\-diagnose (1),
-.BR lamboot\-tools (7)
-.SH AUTHORS
-.B Lamco Development LLC
-.UR https://lamco.io
+.BR lamboot\-reader (1),
+.BR mokutil (1)
+.PP
+.UR https://github.com/lamco\-admin/lamboot\-capcheck
 .UE
-.SH LICENSE
-MIT OR Apache\-2.0
+.SH AUTHORS
+Greg Lamberson, for Lamco Development LLC.
+.SH COPYRIGHT
+Copyright 2025\-2026 Lamco Development LLC. Licensed under the MIT license or
+the Apache License 2.0, at your option.

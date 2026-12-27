@@ -81,7 +81,14 @@ fi
 # three pushes in a row went red on them: a stub-marker word in a mirrored
 # tool (verify-claims), and files that `make uninstall` left behind.
 if [[ -n "$staged_non_docs" ]]; then
-    if ! scripts/verify-claims.sh >/dev/null 2>&1; then
+    # verify-claims.sh runs the tools, so it exits 3 without running anything on
+    # a machine marked as not for tests (tests/support/power-fence.bash). There
+    # the claims are checked in the test VM before a branch is merged.
+    claims_rc=0
+    scripts/verify-claims.sh >/dev/null 2>&1 || claims_rc=$?
+    if [[ $claims_rc -eq 3 ]]; then
+        printf '[pre-commit] verify-claims.sh not run: this machine is marked as not for tests\n' >&2
+    elif [[ $claims_rc -ne 0 ]]; then
         fail "scripts/verify-claims.sh failed (run it to see which claim)"
         exit_code=1
     fi

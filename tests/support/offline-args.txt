@@ -1,0 +1,17 @@
+lamboot-signing-keys	rotate	--old-key /x/old.key
+lamboot-signing-keys	inspect	/x/f.efi
+lamboot-signing-keys	ovmf-vars	/x/out.fd
+lamboot-signing-keys	sign-binary	/x/b.efi
+lamboot-uki-build	build	/x/out.efi
+lamboot-uki-build	inspect	/x/u.efi
+lamboot-uki-build	sign	/x/u.efi
+lamboot-uki-build	verify	/x/u.efi
+lamboot-pve-setup	setup	100
+lamboot-pve-setup	teardown	100
+lamboot-pve-setup	check	100
+lamboot-pve-migrate	snapshot	100
+lamboot-pve-migrate	prep-uefi	100
+lamboot-pve-migrate	finalize-uefi	100
+lamboot-pve-migrate	rollback	100
+lamboot-pve-migrate	preflight	100
+lamboot-pve-migrate	run	100

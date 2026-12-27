@@ -1,0 +1,48 @@
+[Unit]
+Description=LamBoot VM boot health monitor (continuous)
+Documentation=https://github.com/lamco-admin/lamboot-tools
+
+[Service]
+Type=simple
+# @BINDIR@ is filled in by the installers (see lamboot-monitor.service).
+ExecStart=@BINDIR@/lamboot-pve-monitor --watch 60 --json --log-path /var/log/lamboot/fleet.jsonl
+Restart=on-failure
+RestartSec=30
+# The same monitor as lamboot-monitor.service, polling by itself instead of
+# from the timer: use one of the two. Both share the state file, under a lock,
+# so running them together costs a poll but never sends an alert twice. The
+# monitor appends one JSON line per poll to the fleet log itself, because a
+# StandardOutput=append: line is opened before systemd makes LogsDirectory and
+# would fail with 209/STDOUT on a node with no /var/log/lamboot. Standard output
+# stays on the journal.
+LogsDirectory=lamboot
+LogsDirectoryMode=0755
+StateDirectory=lamboot-monitor
+StateDirectoryMode=0700
+UMask=0027
+
+# Root, because the efidisks are root-owned block devices and images and the
+# pid files and QMP sockets under /var/run/qemu-server are root-only. Nothing
+# is written but the state and the log, so everything else is read-only and
+# every capability but the read override is dropped.
+User=root
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

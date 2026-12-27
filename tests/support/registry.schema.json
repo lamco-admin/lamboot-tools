@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:lamco:lamboot-tools:registry:v1",
+  "title": "lamboot-tools help registry dump",
+  "description": "What a tool prints for --dump-registry: the subcommands the help system and the man pages are generated from.",
+  "type": "object",
+  "required": ["schema_version", "tool", "version", "toolkit_version", "subcommands"],
+  "properties": {
+    "schema_version": {"const": "v1"},
+    "tool": {"type": "string", "minLength": 1},
+    "version": {"type": "string"},
+    "toolkit_version": {"type": "string"},
+    "subcommands": {"type": "array", "items": {"$ref": "#/$defs/subcommand"}}
+  },
+  "$defs": {
+    "subcommand": {
+      "type": "object",
+      "required": ["name", "aliases", "category", "summary", "syntax", "args", "examples",
+                   "notes", "offline_capable", "requires_root", "see_also", "doc_url", "maturity"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "aliases": {"type": "array", "items": {"type": "string"}},
+        "category": {"type": "string"},
+        "summary": {"type": "string", "minLength": 1},
+        "syntax": {"type": "string", "minLength": 1},
+        "args": {"type": "array", "items": {
+          "type": "object",
+          "required": ["name", "description"],
+          "properties": {"name": {"type": "string"}, "description": {"type": "string"}}
+        }},
+        "examples": {"type": "array", "items": {"type": "string"}},
+        "notes": {"type": "string"},
+        "offline_capable": {"type": "boolean"},
+        "requires_root": {"type": "boolean"},
+        "requires_root_when": {"type": "string", "minLength": 1},
+        "see_also": {"type": "array", "items": {"type": "string"}},
+        "doc_url": {"type": "string"},
+        "maturity": {"enum": ["stable", "beta", "experimental"]}
+      }
+    }
+  }
+}

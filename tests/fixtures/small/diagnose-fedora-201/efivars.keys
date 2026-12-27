@@ -1,0 +1,4 @@
+PK x509:fixture-pk
+KEK x509:ms-kek-ca-2011 x509:ms-kek-2k-ca-2023
+db x509:ms-uefi-ca-2011 x509:ms-windows-pca-2011 x509:ms-uefi-ca-2023 x509:ms-windows-uefi-ca-2023
+dbx sha256:77

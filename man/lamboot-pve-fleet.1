@@ -1,8 +1,7 @@
-.\" lamboot-pve-fleet(1) — auto-generated from help registry
-.\" Source: pve/tools/lamboot-pve-fleet
-.\" Generated: 2026-12-02T15:07:59Z
-.\" DO NOT EDIT — regenerate via `make man` or `scripts/registry-to-man`.
-.TH "LAMBOOT-PVE-FLEET" "1" "2026-12-02" "lamboot-pve-fleet 0.8.0" "lamboot-tools"
+.\" lamboot-pve-fleet(1): auto-generated from help registry
+.\" Source: the help registry of lamboot-pve-fleet
+.\" DO NOT EDIT: regenerate via `make man` or `scripts/registry-to-man`.
+.TH "LAMBOOT-PVE-FLEET" "1" "2026-12-27" "lamboot-pve-fleet 0.9.0" "lamboot-tools"
 .SH NAME
 lamboot-pve-fleet \- part of the lamboot-tools suite
 .SH SYNOPSIS
@@ -19,6 +18,77 @@ registry. Every subcommand is also accessible via
 .BI "lamboot-pve-fleet help " SUBCOMMAND
 at runtime.
 .SH SUBCOMMANDS
+.SS audit
+.PP
+.I Every VM\(aqs boot mode, firmware and migration readiness (BIOS guests included)
+.PP
+.B Category:
+Fleet
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-pve\-fleet audit [\-\-cluster] [\-\-tag TAG] [\-\-vmid VMID]... [\-\-exclude VMID]... [\-\-jobs N] [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-cluster
+List the VMs of every node through pvesh (read only; no ssh)
+.TP
+.B \-\-tag TAG
+Only VMs with this Proxmox tag (repeatable)
+.TP
+.B \-\-vmid VMID
+Only this VM (repeatable)
+.TP
+.B \-\-jobs N
+Read N VMs at once (1 to 32, default 1)
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-pve\-fleet audit
+lamboot\-pve\-fleet audit \-\-cluster \-\-json 
+ jq \(aq.vms[] 
+ select(.boot_mode == "bios")\(aq
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Reads only. One row per VM: vmid, name, node, status, boot_mode (uefi or bios), machine, efidisk, efitype, ovmf (the installed pve\-edk2\-firmware version, UEFI guests), integration, migration_ready and the reason. A BIOS guest is ready when its disks\(aq storage can snapshot them, the storage has room for an ESP disk, the guest agent answers, the guest has lamboot\-tools 0.10.0 or later and its lamboot\-migrate preflight \-\-method C passes; with no agent the reason says preflight is needed. Under \-\-cluster a guest on another node is read through the API and can\(aqt be preflighted from here. The JSON is the usual envelope plus a vms array.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+inventory, status, report
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-fleet/
+.UE
+.RE
+.PP
 .SS inventory
 .PP
 .I List all OVMF VMs + LamBoot integration state
@@ -43,15 +113,15 @@ lamboot\-pve\-fleet inventory [\-\-json]
 .nf
 lamboot\-pve\-fleet inventory
 lamboot\-pve\-fleet inventory \-\-json 
- jq \'.findings[] 
- select(.category == "fleet_vm")\'
+ jq \(aq.findings[] 
+ select(.category == "fleet_vm")\(aq
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Read\-only scan. Reports state per VM: full, partial, not_set_up, not_applicable (BIOS).
+Read\-only scan. Reports state per VM: full, partial, not_set_up, not_applicable (BIOS). A VM whose fw_cfg names another VM\(aqs file (a clone) is partial.
 .RE
 .PP
 .B OFFLINE:
@@ -69,7 +139,7 @@ setup, status, report
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-fleet/
 .UE
 .RE
 .PP
@@ -102,7 +172,7 @@ Process every OVMF VM
 Specific VMID (repeatable; overrides \-\-all)
 .TP
 .B \-\-tag TAG
-Filter to VMs with Proxmox tag (repeatable)
+Filter to VMs with Proxmox tag (repeatable; Proxmox separates tags with semicolons)
 .TP
 .B \-\-exclude VMID
 Exclude specific VMIDs (repeatable)
@@ -110,8 +180,20 @@ Exclude specific VMIDs (repeatable)
 .B \-\-running\-ok
 Pass \-\-running\-ok to each per\-VM setup
 .TP
+.B \-\-config FILE
+fleet.toml to read (passed to lamboot\-pve\-setup)
+.TP
+.B \-\-hookscript PATH
+Passed to each per\-VM setup: the hookscript file or snippets volume id to attach
+.TP
+.B \-\-replace\-hookscript
+Pass \-\-replace\-hookscript to each per\-VM setup (replace a different hookscript a VM already has)
+.TP
 .B \-\-continue\-on\-error
-Don\'t abort batch on first failure (default: on)
+Don\(aqt abort batch on first failure (default: on)
+.TP
+.B \-\-no\-continue\-on\-error
+Stop at the first failed VM
 .RE
 .PP
 .B EXAMPLES
@@ -127,7 +209,7 @@ sudo lamboot\-pve\-fleet setup \-\-vmid 100 \-\-vmid 101
 .B NOTES
 .PP
 .RS 4
-Invokes lamboot\-pve\-setup for each target VM serially. Skips already\-set\-up VMs. v0.2 is serial; parallel mode deferred to v0.3+.
+Invokes lamboot\-pve\-setup for each target VM serially. Skips already\-set\-up VMs. Each VM\(aqs config is saved before it is changed. Serial. Never starts or stops a VM.
 .RE
 .PP
 .B OFFLINE:
@@ -145,7 +227,7 @@ inventory, status, lamboot\-pve\-setup
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-fleet/
 .UE
 .RE
 .PP
@@ -163,8 +245,16 @@ experimental
 .PP
 .RS 4
 .nf
-lamboot\-pve\-fleet status [\-\-json]
+lamboot\-pve\-fleet status [\-\-config FILE] [\-\-json]
 .fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-config FILE
+fleet.toml to read the fleet id from
 .RE
 .PP
 .B EXAMPLES
@@ -196,7 +286,7 @@ inventory, report
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-fleet/
 .UE
 .RE
 .PP
@@ -214,8 +304,19 @@ experimental
 .PP
 .RS 4
 .nf
-lamboot\-pve\-fleet report [\-\-json]
+lamboot\-pve\-fleet report [\-\-json | \-\-format json|csv|prom] [\-\-output FILE]
 .fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-format NAME
+json (the envelope), csv, or prom (Prometheus text for node_exporter\(aqs textfile collector)
+.TP
+.B \-\-output FILE
+Write the csv or prom text to FILE, replaced in one rename, instead of stdout
 .RE
 .PP
 .B EXAMPLES
@@ -224,13 +325,14 @@ lamboot\-pve\-fleet report [\-\-json]
 .nf
 lamboot\-pve\-fleet report \-\-json 
  jq .
+lamboot\-pve\-fleet report \-\-format prom \-\-output /var/lib/prometheus/node\-exporter/lamboot\-fleet.prom
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Machine\-consumable envelope combining per\-VM state + fleet totals + timestamp. For Grafana/Prometheus/Splunk integration.
+Machine\-consumable envelope combining per\-VM state + fleet totals + timestamp. The csv and prom forms are for spreadsheets, Grafana and Prometheus; the tool writes text and sends nothing itself. A csv cell that starts with = + \- or @ gets a leading quote so a spreadsheet doesn\(aqt run it.
 .RE
 .PP
 .B OFFLINE:
@@ -248,7 +350,7 @@ status, inventory
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-fleet/
 .UE
 .RE
 .PP
@@ -260,13 +362,13 @@ status, inventory
 Fleet
 .br
 .B Maturity:
-draft
+experimental
 .PP
 .B SYNTAX
 .PP
 .RS 4
 .nf
-lamboot\-pve\-fleet verify [VMID|\-\-all] [\-\-json]
+lamboot\-pve\-fleet verify [VMID|\-\-all] [\-\-jobs N] [\-\-json]
 .fi
 .RE
 .PP
@@ -293,7 +395,7 @@ lamboot\-pve\-fleet verify \-\-all \-\-json
 .B NOTES
 .PP
 .RS 4
-Runs \'lamboot\-migrate verify\' inside the guest via the QEMU guest agent and folds the result into the fleet report. Requires the guest agent (agent: 1) and the guest tools installed. Read\-only in the guest.
+Runs \(aqlamboot\-migrate verify\(aq inside the guest via the QEMU guest agent and folds the result into the fleet report. Requires the guest agent (agent: 1) and the guest tools installed. Read\-only in the guest. Whatever the guest prints is shown with control characters replaced.
 .RE
 .PP
 .B OFFLINE:
@@ -311,7 +413,7 @@ inventory, status, exec
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-fleet/
 .UE
 .RE
 .PP
@@ -323,13 +425,13 @@ inventory, status, exec
 Fleet
 .br
 .B Maturity:
-draft
+experimental
 .PP
 .B SYNTAX
 .PP
 .RS 4
 .nf
-lamboot\-pve\-fleet exec VMID \-\- TOOL [ARGS ...]
+lamboot\-pve\-fleet exec (VMID | \-\-all [\-\-jobs N]) \-\- TOOL [ARGS ...]
 .fi
 .RE
 .PP
@@ -339,6 +441,12 @@ lamboot\-pve\-fleet exec VMID \-\- TOOL [ARGS ...]
 .TP
 .B VMID
 Proxmox VMID
+.TP
+.B \-\-all
+Run on every running guest whose agent answers; a guest\(aqs output is labeled, and the exit code is 2 if any run failed
+.TP
+.B \-\-jobs N
+Run N guests at once (1 to 32, default 1)
 .TP
 .B TOOL [ARGS ...]
 A lamboot\-* guest tool and its arguments (after \-\-)
@@ -350,13 +458,14 @@ A lamboot\-* guest tool and its arguments (after \-\-)
 .nf
 lamboot\-pve\-fleet exec 129 \-\- lamboot\-inspect summary
 lamboot\-pve\-fleet exec 129 \-\- lamboot\-migrate status \-\-json
+lamboot\-pve\-fleet exec \-\-all \-\- lamboot\-doctor \-\-dry\-run \-\-json
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Runs the named tool inside the guest via the QEMU guest agent and streams its output. Restricted to lamboot\-* tools (the host does not become an arbitrary remote shell). Requires the guest agent.
+Runs the named tool inside the guest via the QEMU guest agent and shows its output with control characters replaced. TOOL must be a bare lamboot\-<name> (letters, digits and hyphens: no path); the host does not become an arbitrary remote shell. The arguments go to the guest as they are. Requires the guest agent.
 .RE
 .PP
 .B OFFLINE:
@@ -374,52 +483,149 @@ verify, status
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-fleet/
 .UE
 .RE
 .PP
+.SH OPTIONS
+Each option is listed once. A subcommand's own entry above shows the options it takes.
+.TP
+.B \-\-cluster
+List the VMs of every node through pvesh (read only; no ssh)
+.TP
+.B \-\-tag TAG
+Only VMs with this Proxmox tag (repeatable)
+.br
+Taken by: audit, setup.
+.TP
+.B \-\-vmid VMID
+Only this VM (repeatable)
+.br
+Taken by: audit, setup.
+.TP
+.B \-\-jobs N
+Read N VMs at once (1 to 32, default 1)
+.br
+Taken by: audit, exec.
+.TP
+.B \-\-all
+Process every OVMF VM
+.br
+Taken by: setup, verify, exec.
+.TP
+.B \-\-exclude VMID
+Exclude specific VMIDs (repeatable)
+.TP
+.B \-\-running\-ok
+Pass \-\-running\-ok to each per\-VM setup
+.TP
+.B \-\-config FILE
+fleet.toml to read (passed to lamboot\-pve\-setup)
+.br
+Taken by: setup, status.
+.TP
+.B \-\-hookscript PATH
+Passed to each per\-VM setup: the hookscript file or snippets volume id to attach
+.TP
+.B \-\-replace\-hookscript
+Pass \-\-replace\-hookscript to each per\-VM setup (replace a different hookscript a VM already has)
+.TP
+.B \-\-continue\-on\-error
+Don\(aqt abort batch on first failure (default: on)
+.TP
+.B \-\-no\-continue\-on\-error
+Stop at the first failed VM
+.TP
+.B \-\-format NAME
+json (the envelope), csv, or prom (Prometheus text for node_exporter\(aqs textfile collector)
+.TP
+.B \-\-output FILE
+Write the csv or prom text to FILE, replaced in one rename, instead of stdout
+.SH EXAMPLES
+.SS audit
+.nf
+lamboot\-pve\-fleet audit
+lamboot\-pve\-fleet audit \-\-cluster \-\-json | jq \(aq.vms[] | select(.boot_mode == "bios")\(aq
+.fi
+.SS inventory
+.nf
+lamboot\-pve\-fleet inventory
+lamboot\-pve\-fleet inventory \-\-json | jq \(aq.findings[] | select(.category == "fleet_vm")\(aq
+.fi
+.SS setup
+.nf
+sudo lamboot\-pve\-fleet setup \-\-all
+sudo lamboot\-pve\-fleet setup \-\-all \-\-tag webserver \-\-exclude 100
+sudo lamboot\-pve\-fleet setup \-\-vmid 100 \-\-vmid 101
+.fi
+.SS status
+.nf
+lamboot\-pve\-fleet status
+.fi
+.SS report
+.nf
+lamboot\-pve\-fleet report \-\-json | jq .
+lamboot\-pve\-fleet report \-\-format prom \-\-output /var/lib/prometheus/node\-exporter/lamboot\-fleet.prom
+.fi
+.SS verify
+.nf
+lamboot\-pve\-fleet verify 129
+lamboot\-pve\-fleet verify \-\-all \-\-json
+.fi
+.SS exec
+.nf
+lamboot\-pve\-fleet exec 129 \-\- lamboot\-inspect summary
+lamboot\-pve\-fleet exec 129 \-\- lamboot\-migrate status \-\-json
+lamboot\-pve\-fleet exec \-\-all \-\- lamboot\-doctor \-\-dry\-run \-\-json
+.fi
 .SH GLOBAL FLAGS
 Every subcommand accepts these universal flags (documented in
 .BR lamboot-tools (7)):
 .TP
-.BR \-\-help ", " \-h
-Show inline help
+.B \-\-help, \-h
+Show this help
 .TP
 .B \-\-version
-Print tool and toolkit version
+Print tool + toolkit version
 .TP
 .B \-\-json
-Emit unified JSON output (schema v1)
+Emit unified JSON output
 .TP
-.B \-\-json-schema
+.B \-\-json\-schema
 Print the JSON schema this tool emits
 .TP
-.BR \-\-verbose ", " \-v
-Informational output beyond the default
+.B \-\-verbose, \-v
+Informational output beyond default
 .TP
-.BR \-\-quiet ", " \-q
+.B \-\-quiet, \-q
 Only warnings and errors
 .TP
-.B \-\-no-color
-Disable ANSI color (auto on non-TTY)
+.B \-\-no\-color
+Disable ANSI color (auto on non\-TTY)
 .TP
-.B \-\-dry-run
+.B \-\-dry\-run
 Print planned actions without executing
 .TP
-.BR \-\-yes ", " \-y
-Answer yes to interactive prompts
-.TP
-.B \-\-force
-Skip safety checks (per-subcommand semantics)
+.B \-\-yes, \-y
+Answer the confirmation of the operation you named
 .TP
 .B \-\-auto
-Non-interactive full automation (implies \fB\-\-yes\fR)
+Run routine steps unattended; it doesn\(aqt answer that confirmation unless the command says so
 .TP
-.BI \-\-offline " DISK"
-Operate on an unmounted disk or image
+.B \-\-force
+Answer routine questions (see each command for what else it does)
 .TP
-.B \-\-suggest-next-command
-Print the recommended follow-up command
+.B \-\-offline DISK
+Operate on an unmounted disk or image, where a command has an offline form. A VM\(aqs disk needs the VM off, on every node of a cluster
+.TP
+.B \-\-backup\-dir DIR
+Where backups go, for commands that make one
+.TP
+.B \-\-with\-remediation
+Show the full remediation of each finding
+.TP
+.B \-\-suggest\-next\-command
+Print the recommended follow\-up command (changes nothing)
 .SH EXIT STATUS
 .TP
 .B 0
@@ -445,6 +651,12 @@ Operation does not apply to this system
 .TP
 .B 7
 Required tool or capability is missing
+.TP
+.B 8
+Another lamboot run holds the lock
+.TP
+.B 127
+The shared library couldn't be loaded
 .SH FILES
 .TP
 .I /usr/lib/lamboot-tools/lamboot-toolkit-lib.sh

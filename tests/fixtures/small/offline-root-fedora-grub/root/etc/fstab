@@ -1,0 +1,2 @@
+UUID=BBBB-CCCC /boot/efi vfat umask=0077 0 2
+UUID=97e6557d-2d62-446a-b185-534707b40b76 / btrfs subvol=root 0 0

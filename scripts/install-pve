@@ -1,0 +1,194 @@
+#!/bin/sh
+# install-pve [install|uninstall]: install the Proxmox VE companion tools with
+# nothing but sh, sed, awk and coreutils, because a stock Proxmox VE node has no
+# make. `make install-pve` runs this script, so the two can't drift.
+#
+# Run it from the release tarball or a checkout. It installs
+#   the five lamboot-pve-* tools (their library path set to LIBDIR),
+#   the shared shell library they source (PVE_WITH_LIB=1, the default),
+#   their man pages, the monitor's units, the VM hookscript, the tmpfiles.d
+#   snippet that makes /var/log/lamboot and /var/lib/lamboot, and any samples
+#   in pve/contrib/.
+# The units are installed, never enabled, with @BINDIR@ in them set to BINDIR.
+# Packages install the library with lamboot-tools and set PVE_WITH_LIB=0. Variables: PREFIX (default /usr/local),
+# DESTDIR, BINDIR, LIBDIR, MANDIR, UNITDIR, TMPFILESDIR, SYSCONFDIR,
+# PVE_DATADIR, PVE_DOCDIR.
+#
+# uninstall removes exactly what install added. The library goes only when no
+# core tool is installed beside it, since lamboot-tools still needs it then.
+set -eu
+
+action="${1:-install}"
+case "$action" in install | uninstall) ;; *)
+    echo "usage: $0 [install|uninstall]" >&2
+    exit 1
+    ;;
+esac
+
+cd "$(dirname "$0")/.."
+
+PREFIX="${PREFIX:-/usr/local}"
+DESTDIR="${DESTDIR:-}"
+BINDIR="${BINDIR:-$PREFIX/bin}"
+LIBDIR="${LIBDIR:-$PREFIX/lib/lamboot-tools}"
+MANDIR="${MANDIR:-$PREFIX/share/man}"
+UNITDIR="${UNITDIR:-$PREFIX/lib/systemd/system}"
+TMPFILESDIR="${TMPFILESDIR:-$PREFIX/lib/tmpfiles.d}"
+case "$PREFIX" in
+    /usr | /usr/local) default_sysconfdir=/etc ;;
+    *) default_sysconfdir="$PREFIX/etc" ;;
+esac
+SYSCONFDIR="${SYSCONFDIR:-$default_sysconfdir}"
+PVE_DATADIR="${PVE_DATADIR:-$PREFIX/share/lamboot-toolkit-pve}"
+PVE_DOCDIR="${PVE_DOCDIR:-$PREFIX/share/doc/lamboot-toolkit-pve}"
+PVE_WITH_LIB="${PVE_WITH_LIB:-1}"
+INSTALL="${INSTALL:-install}"
+
+[ -f packaging/lib-files.txt ] || { echo "$0: packaging/lib-files.txt is missing" >&2; exit 1; }
+[ -d pve/tools ] || { echo "$0: run this from a lamboot-tools tree (pve/tools is missing)" >&2; exit 1; }
+
+# Directories this install creates are written to a record beside the
+# hookscript, so uninstall removes those, when they are empty, and no directory
+# that was there before or holds anything else.
+new_dirs=""
+note_new_dirs() {
+    p="$DESTDIR$1"
+    while [ "$p" != / ] && [ "$p" != . ] && [ ! -e "$p" ]; do
+        new_dirs="$new_dirs${p#"$DESTDIR"}
+"
+        p=$(dirname "$p")
+    done
+}
+make_dir() {
+    note_new_dirs "$1"
+    $INSTALL -d "$DESTDIR$1"
+}
+
+# install_filtered MODE DEST < TEXT: install the text on standard input as DEST.
+# It goes through a file and not /dev/stdin: uutils install (Ubuntu 26.04)
+# can't copy /dev/stdin over a file that exists, as in an upgrade.
+install_filtered() {
+    cat > "$filtered"
+    $INSTALL -m "$1" "$filtered" "$2"
+}
+
+shipped_libs() { awk '$1 == "ship" { print $2 }' packaging/lib-files.txt; }
+
+if [ "$action" = install ]; then
+    filtered=$(mktemp)
+    trap 'rm -f "$filtered"' EXIT
+    make_dir "$BINDIR"
+    for f in pve/tools/lamboot-pve-*; do
+        [ -f "$f" ] || continue
+        name=$(basename "$f")
+        # A tool looks for its library in LIBDIR without an environment
+        # variable under any PREFIX; /usr is the unchanged default.
+        # The tools search a list of library directories (or default one), and
+        # the install prefix goes first in it.
+        sed -e "s|LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools|LAMBOOT_LIB_DIR:-$LIBDIR|g" \
+            -e "s|^\([[:space:]]*_lamboot_lib_dirs=(\)/usr/lib/lamboot-tools|\1$LIBDIR /usr/lib/lamboot-tools|" \
+            -e "s|^\([[:space:]]*for d in \"\${LAMBOOT_LIB_DIR:-}\" \)/usr/lib/lamboot-tools|\1\"$LIBDIR\" /usr/lib/lamboot-tools|" \
+            -e "s|^\([[:space:]]*dirs = \[os\.environ\.get(\"LAMBOOT_LIB_DIR\", \"\"), \)\"/usr/lib/lamboot-tools\"|\1\"$LIBDIR\", \"/usr/lib/lamboot-tools\"|" "$f" \
+            | install_filtered 755 "$DESTDIR$BINDIR/$name"
+        echo "  installed (pve) $BINDIR/$name"
+    done
+    if [ "$PVE_WITH_LIB" != 0 ]; then
+        make_dir "$LIBDIR"
+        for lib in $(shipped_libs); do
+            case "$lib" in *.py) mode=755 ;; *) mode=644 ;; esac
+            sed "s|LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools|LAMBOOT_LIB_DIR:-$LIBDIR|g" "lib/$lib" \
+                | install_filtered "$mode" "$DESTDIR$LIBDIR/$lib"
+            echo "  installed (pve) $LIBDIR/$lib"
+        done
+    fi
+    for page in man/lamboot-pve-*.1; do
+        [ -f "$page" ] || continue
+        make_dir "$MANDIR/man1"
+        $INSTALL -m 644 "$page" "$DESTDIR$MANDIR/man1/"
+    done
+    for unit in pve/systemd/*; do
+        [ -f "$unit" ] || continue
+        make_dir "$UNITDIR"
+        # The units name the monitor as @BINDIR@/lamboot-pve-monitor; the path
+        # is the one this install put the tool in, so the unit can start it
+        # under any PREFIX. A unit with no placeholder is copied as it is.
+        sed "s|@BINDIR@|$BINDIR|g" "$unit" | install_filtered 644 "$DESTDIR$UNITDIR/$(basename "$unit")"
+        echo "  installed (pve) $UNITDIR/$(basename "$unit")"
+    done
+    for conf in pve/share/tmpfiles.d/*; do
+        [ -f "$conf" ] || continue
+        make_dir "$TMPFILESDIR"
+        $INSTALL -m 644 "$conf" "$DESTDIR$TMPFILESDIR/$(basename "$conf")"
+    done
+    if [ -f pve/share/lamboot-hookscript.pl ]; then
+        make_dir "$PVE_DATADIR"
+        $INSTALL -m 755 pve/share/lamboot-hookscript.pl "$DESTDIR$PVE_DATADIR/lamboot-hookscript.pl"
+        echo "  installed (pve) $PVE_DATADIR/lamboot-hookscript.pl"
+    fi
+    if [ -d pve/contrib ]; then
+        make_dir "$PVE_DOCDIR/examples"
+        cp -R pve/contrib/. "$DESTDIR$PVE_DOCDIR/examples/"
+        find "$DESTDIR$PVE_DOCDIR/examples" -type f -exec chmod u=rw,go=r {} +
+        find "$DESTDIR$PVE_DOCDIR/examples" -type d -exec chmod 755 {} +
+        if [ -d pve/contrib/logrotate.d ]; then
+            make_dir "$SYSCONFDIR/logrotate.d"
+            for f in pve/contrib/logrotate.d/*; do
+                [ -f "$f" ] && $INSTALL -m 644 "$f" "$DESTDIR$SYSCONFDIR/logrotate.d/$(basename "$f")"
+            done
+            rm -rf "$DESTDIR$PVE_DOCDIR/examples/logrotate.d"
+        fi
+    fi
+    # Merge with the record of an earlier install.
+    make_dir "$PVE_DATADIR"
+    record="$DESTDIR$PVE_DATADIR/created-dirs"
+    merged=$({ [ -f "$record" ] && cat "$record"; printf '%s' "$new_dirs"; } | awk 'NF && !seen[$0]++')
+    printf '%s\n' "$merged" > "$record"
+    exit 0
+fi
+
+created=""
+[ -f "$DESTDIR$PVE_DATADIR/created-dirs" ] && created=$(cat "$DESTDIR$PVE_DATADIR/created-dirs")
+
+for f in pve/tools/lamboot-pve-*; do
+    [ -f "$f" ] || continue
+    rm -f "$DESTDIR$BINDIR/$(basename "$f")"
+    echo "  removed (pve) $BINDIR/$(basename "$f")"
+done
+for page in man/lamboot-pve-*.1; do
+    [ -f "$page" ] || continue
+    rm -f "$DESTDIR$MANDIR/man1/$(basename "$page")"
+done
+for unit in pve/systemd/*; do
+    [ -f "$unit" ] || continue
+    rm -f "$DESTDIR$UNITDIR/$(basename "$unit")"
+done
+for conf in pve/share/tmpfiles.d/*; do
+    [ -f "$conf" ] || continue
+    rm -f "$DESTDIR$TMPFILESDIR/$(basename "$conf")"
+done
+for f in pve/contrib/logrotate.d/*; do
+    [ -f "$f" ] || continue
+    rm -f "$DESTDIR$SYSCONFDIR/logrotate.d/$(basename "$f")"
+done
+rm -rf "$DESTDIR$PVE_DATADIR" "$DESTDIR$PVE_DOCDIR"
+if [ "$PVE_WITH_LIB" != 0 ] && [ ! -e "$DESTDIR$BINDIR/lamboot-toolkit" ]; then
+    for lib in $(shipped_libs); do
+        rm -f "$DESTDIR$LIBDIR/$lib"
+    done
+    rmdir "$DESTDIR$LIBDIR" 2>/dev/null || true
+fi
+rmdir "$DESTDIR$SYSCONFDIR/logrotate.d" "$DESTDIR$UNITDIR" "$DESTDIR$TMPFILESDIR" 2>/dev/null || true
+# The directories the install made. A pass that removes one can empty its
+# parent, so passes repeat until none is removed; rmdir leaves any directory
+# that holds something.
+removed_one=1
+while [ "$removed_one" = 1 ]; do
+    removed_one=0
+    while IFS= read -r d; do
+        [ -n "$d" ] && [ -d "$DESTDIR$d" ] || continue
+        if rmdir "$DESTDIR$d" 2>/dev/null; then removed_one=1; fi
+    done <<EOF
+$created
+EOF
+done
+exit 0

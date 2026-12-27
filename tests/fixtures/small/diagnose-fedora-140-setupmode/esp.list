@@ -1,0 +1,8 @@
+EFI/BOOT/fbx64.efi	size119288
+EFI/BOOT/BOOTX64.EFI	size1036008
+EFI/fedora/grub.cfg
+EFI/fedora/grubx64.efi	size4157864
+EFI/fedora/BOOTX64.CSV
+EFI/fedora/mmx64.efi	size874360
+EFI/fedora/shim.efi	size1036008
+EFI/fedora/shimx64.efi	size1036008

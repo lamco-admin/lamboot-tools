@@ -1,0 +1,27 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    configure)
+        cat <<'BANNER'
+
+lamboot-toolkit-pve installed. Next steps:
+  1. Put the VM hookscript where Proxmox can run it (a storage that allows
+     snippets), then check it:
+       install -m 0755 /usr/share/lamboot-toolkit-pve/lamboot-hookscript.pl \
+           /var/lib/vz/snippets/
+       lamboot-pve-setup doctor-hookscript
+  2. Create /etc/lamboot/fleet.toml; a sample is in
+     /usr/share/doc/lamboot-toolkit-pve/examples/fleet.toml.example
+  3. Run an inventory:  lamboot-pve-fleet inventory
+  4. To poll VM health on a timer, enable lamboot-monitor.timer, or enable
+     lamboot-pve-monitor.service to poll continuously (use one of the two).
+     The package installs both and leaves them off.
+
+BANNER
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

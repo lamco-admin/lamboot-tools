@@ -1,12 +1,14 @@
 #!/bin/bash
 # publish-nightly.sh — upload nightly fleet-test results to https://github.com/lamco-admin/lamboot-tools
 #
-# Called by .github/workflows/fleet-test.yml after scripts/fleet-test.sh.
+# Nothing calls it: the step in .github/workflows/fleet-test.yml is switched off, and posting to a public
+# repository needs approval that hasn't been given.
 # Builds a static report from the latest tests/results/<date>/ tree and
 # publishes to the configured hosting location.
 #
 # Env:
-#   FLEET_PUBLISH_URL     Target URL (default: https://github.com/lamco-admin/lamboot-tools)
+#   FLEET_PUBLISH_URL     Target URL (required to upload; there's no default, because the
+#                         token must never go to a URL nobody named)
 #   FLEET_PUBLISH_TOKEN   Auth token (required)
 #   RESULTS_DIR           Source directory (default: tests/results/<today>)
 
@@ -15,7 +17,7 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RESULTS_DIR="${RESULTS_DIR:-$REPO_ROOT/tests/results/$(date -u +%Y-%m-%d)}"
 BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/build/nightly-report}"
-FLEET_PUBLISH_URL="${FLEET_PUBLISH_URL:-https://github.com/lamco-admin/lamboot-tools}"
+FLEET_PUBLISH_URL="${FLEET_PUBLISH_URL:-}"
 
 readonly RED=$'\033[0;31m'
 readonly YELLOW=$'\033[0;33m'
@@ -116,6 +118,9 @@ EOF
 
 # ── Upload ───────────────────────────────────────────────────────────────
 
+if [[ -n "${FLEET_PUBLISH_TOKEN:-}" && -z "$FLEET_PUBLISH_URL" ]]; then
+    fail "FLEET_PUBLISH_URL is not set; the token won't be sent anywhere unnamed"
+fi
 if [[ -z "${FLEET_PUBLISH_TOKEN:-}" ]]; then
     warn "FLEET_PUBLISH_TOKEN not set — building report locally only"
     ok "report ready at $BUILD_DIR (not uploaded)"
@@ -123,7 +128,9 @@ if [[ -z "${FLEET_PUBLISH_TOKEN:-}" ]]; then
 fi
 
 # Package and POST
-archive="/tmp/nightly-$today.tar.gz"
+archive_dir=$(mktemp -d) || fail "cannot make a temporary directory"
+trap 'rm -rf "$archive_dir"' EXIT
+archive="$archive_dir/nightly-$today.tar.gz"
 tar -czf "$archive" -C "$BUILD_DIR" .
 
 curl -fL -X POST \
@@ -133,7 +140,6 @@ curl -fL -X POST \
     "$FLEET_PUBLISH_URL" \
     || fail "upload to $FLEET_PUBLISH_URL failed"
 
-rm -f "$archive"
 ok "uploaded to $FLEET_PUBLISH_URL"
 
 exit 0

@@ -1,0 +1,1 @@
+root=UUID=d38d0b5f-2d6a-4115-b997-9c3f0277d000 rw zswap.enabled=0 rootfstype=ext4 loglevel=3 quiet

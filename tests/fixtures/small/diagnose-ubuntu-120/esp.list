@@ -1,0 +1,25 @@
+EFI/ubuntu/grubx64.efi	size2828168
+EFI/ubuntu/shimx64.efi	size966768
+EFI/ubuntu/mmx64.efi	size856280
+EFI/ubuntu/BOOTX64.CSV
+EFI/ubuntu/grub.cfg
+EFI/BOOT/BOOTX64.EFI	lamboot,0.11.14,https://github.com/lamco-admin/lamboot
+EFI/BOOT/fbx64.efi	size88344
+EFI/BOOT/mmx64.efi	size856280
+EFI/BOOT/BOOTX64.EFI.lamboot-backup
+EFI/LamBoot/reports/audit.log
+EFI/LamBoot/reports/boot.log
+EFI/LamBoot/reports/boot.json
+EFI/LamBoot/grubx64.efi	size1209656
+EFI/LamBoot/db.der
+EFI/LamBoot/lambootx64.efi	size1209656
+EFI/LamBoot/shimx64.efi	size966768
+EFI/LamBoot/.bootorder-backup
+EFI/LamBoot/policy.toml
+EFI/LamBoot/.install-manifest
+EFI/LamBoot/policy.toml.new
+EFI/LamBoot/policy.toml.bak-preorder
+loader/entries/ubuntu-7.0.0-44-generic.conf
+loader/entries/ubuntu-7.0.0-38-generic.conf
+loader/entries/ubuntu-7.0.0-30-generic.conf
+loader/boot-trust.log

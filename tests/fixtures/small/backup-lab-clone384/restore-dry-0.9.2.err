@@ -1,0 +1,12 @@
+
+Restore plan:
+  Snapshot:       /root/s.json
+  Current order:  0003,0004,0000,0001
+  Restore order:  0004,0003,0002,0000,0001
+  Current timeout: 9
+  Restore timeout: 3
+
+DRY-RUN: would exec: efibootmgr --bootorder 0004,0003,0002,0000,0001 --quiet
+DRY-RUN: would exec: efibootmgr --timeout 3 --quiet
+ok: Restored boot order: 0004,0003,0002,0000,0001
+ok: Restored timeout: 3s

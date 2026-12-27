@@ -1,13 +1,23 @@
-# Copr package configuration for lamboot-tools
+# Copr project: @lamco/lamboot-tools (the lamco group)
 #
-# Referenced by Copr webhook for auto-rebuild on tag push to GitHub.
-# See PACKAGING.md for the full release-engineering runbook.
+# COPR IS ON STANDBY. Nothing here is read by Copr: the file records what the
+# project should be, and create-projects.sh prints the commands for it. No
+# command runs until the maintainer says so, and the group must first be
+# activated at https://copr.fedorainfracloud.org/groups/ (a web step only the
+# maintainer can take).
+#
+# One build of packaging/rpm/lamboot-tools.spec makes lamboot-tools,
+# lamboot-migrate, lamboot-toolkit-pve and lamboot-tools-firmware. The
+# Proxmox package is not a separate Copr project.
 
-project: lamco/lamboot-tools
+project: "@lamco/lamboot-tools"
 package: lamboot-tools
+spec: packaging/rpm/lamboot-tools.spec
 
-# Which Fedora releases to build for.
-# Fedora stable + Fedora Rawhide + RHEL/Rocky/Alma 9+.
+# TO CHECK when Copr is taken off standby: `copr-cli list-chroots`, saved as
+# packaging/copr/list-chroots.fixture, which tests/packaging-copr.bats then
+# checks this list against. Fedora, Fedora Rawhide, and the enterprise
+# families; aarch64 where the firmware subpackage is built.
 chroots:
   - fedora-44-x86_64
   - fedora-44-aarch64
@@ -18,22 +28,17 @@ chroots:
   - centos-stream-9-x86_64
   - centos-stream-10-x86_64
 
-# Source fetcher: git clone + checkout tag + tarball
-source_type: git
-source_url: https://github.com/lamco-admin/lamboot-tools.git
-source_build_method: make_srpm
+# Source method for 0.10.0: upload the source RPM that
+# packaging/copr/make-srpms.sh builds from the signed release tarball. The
+# tag-triggered rebuild (.copr/Makefile and a webhook) follows once the first
+# upload has built, and enabling it is a separate approval.
+source_type: upload
 
-# Build hooks
-build_hooks:
-  webhook_url: https://copr.fedorainfracloud.org/webhooks/custom-rebuild/lamco/lamboot-tools/
-  webhook_events: [tag]
-
-# Copr-side metadata
 description: |
-  lamboot-tools is a comprehensive CLI suite for diagnosing, repairing,
-  migrating, and maintaining UEFI boot configurations on Linux systems.
+  lamboot-tools is a CLI suite for diagnosing, repairing, migrating and
+  maintaining UEFI boot configurations on Linux systems.
 instructions: |
   After install:
     1. `lamboot-toolkit status` to verify installation
-    2. `sudo lamboot-diagnose` for initial health check
-    3. `man lamboot-tools` for suite overview
+    2. `sudo lamboot-diagnose` for an initial health check
+    3. `man lamboot-tools` for the suite overview

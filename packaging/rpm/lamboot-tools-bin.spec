@@ -1,26 +1,25 @@
 Name:           lamboot-tools
-Version:        0.8.0
+Version:        0.10.0
 Release:        1%{?dist}
-Summary:        Linux UEFI boot toolkit: diagnose, repair, migrate
-
+Summary:        The Linux UEFI boot toolkit: diagnose, repair, migrate
 License:        MIT OR Apache-2.0
 URL:            https://lamco.ai/products/lamboot-tools/
-
 # Prebuilt-repackage model (apt.lamco.ai / OBS prebuilt parity; see
-# ../PACKAGING.md §7). Source0 is the PUBLISHED RELEASE TARBALL, which already
-# carries the shell suite AND the vendored static-musl component binaries under
-# vendor/bin/<arch>/. This spec does NOT compile anything and does NOT run the
-# suite's Makefile build: it installs the already-built tools and the
-# arch-matching binaries straight from the tarball. The build-from-source Copr
-# spec is the sibling lamboot-tools.spec; this one is for repackaging the
-# release artifact where building from source is not wanted.
+# ../PACKAGING.md). Source0 is the published release tarball, which carries the
+# shell suite and the vendored static-musl component binaries under
+# vendor/bin/<arch>/. The binaries are installed as shipped and kept out of the
+# strip scripts below, so the bytes match vendor/BINARY-PROVENANCE.txt. The
+# build-from-source spec for Copr is the sibling lamboot-tools.spec: its
+# %build, %install, %files and scriptlets are the same text as this one's
+# (tests/packaging-rpm.bats requires it), so both give the same packages. This
+# one leaves out only the %check suite.
 #
 # The checksum of Source0 is verified by the publish pipeline, not committed.
 Source0:        https://github.com/lamco-admin/%{name}/releases/download/v%{version}/%{name}-%{version}.tar.gz
 
-# The vendored binaries are already-stripped static-musl with no usable
-# debuginfo; disable the debuginfo subpackage so rpmbuild does not try to
-# extract build-ids from them and fail.
+# The prebuilt vendored static-musl binaries (lamboot-tools-firmware
+# subpackage) carry no usable debuginfo; disable the debuginfo subpackage so
+# rpmbuild does not try to extract build-ids from them and fail.
 %global debug_package %{nil}
 
 # Do NOT let rpmbuild's BRP scripts re-strip the vendored binaries. They are
@@ -34,22 +33,137 @@ Source0:        https://github.com/lamco-admin/%{name}/releases/download/v%{vers
 %global __brp_strip_comment_note %{nil}
 
 # Arch model: the lamboot-tools-firmware subpackage ships prebuilt x86_64 /
-# aarch64 binaries, so it is arch-specific. RPM forbids an arch subpackage under
-# a BuildArch: noarch main package, so the main package is arch-tagged even
-# though its own payload is pure shell. The pure-shell lamboot-migrate and
-# lamboot-toolkit-pve subpackages stay BuildArch: noarch.
+# aarch64 binaries, so it is arch-specific. RPM does not allow an arch-specific
+# subpackage under a BuildArch: noarch main package, so the main package is
+# arch-tagged even though its own payload is pure shell. The pure-shell
+# lamboot-migrate and lamboot-toolkit-pve subpackages stay BuildArch: noarch.
 
-# Runtime deps — base toolkit function
-Requires:       bash >= 4.0
+# Build-time only (for man page generation + tests, not installed)
+BuildRequires:  make
+BuildRequires:  bash
+BuildRequires:  sed
+BuildRequires:  coreutils
+BuildRequires:  findutils
+BuildRequires:  gzip
+BuildRequires:  /usr/bin/awk
+BuildRequires:  systemd-rpm-macros
+
+# Runtime deps — base toolkit function. packaging/dependencies.tsv is the one
+# table every channel's dependencies come from; tests/packaging-deps.bats checks
+# this block against it.
+Requires:       bash >= 4.3
+Requires:       python3
 Requires:       util-linux
 Requires:       coreutils
 Requires:       findutils
-Requires:       gawk
+# The file, not a package: whichever awk the system has serves.
+Requires:       /usr/bin/awk
 Requires:       sed
 Requires:       efibootmgr
 Requires:       dosfstools
-# lamboot-inspect is Python.
-Requires:       python3
+%{?systemd_requires}
+
+# Tools that call these fail with an install hint when they're absent.
+Recommends:     gdisk
+Recommends:     parted
+Recommends:     jq
+Recommends:     rsync
+Recommends:     file
+Recommends:     openssl
+Recommends:     binutils
+Recommends:     virt-firmware
+Recommends:     mokutil
+Recommends:     sbsigntools
+Recommends:     bubblewrap
+Recommends:     lamboot-migrate = %{version}-%{release}
+
+# Bundled Rust component binaries (capability auditor + GRUB reader). Weak
+# dependency: dnf installs it by default on supported arches, but the suite
+# functions without it (lamboot-doctor / lamboot-migrate degrade gracefully).
+Recommends:     lamboot-tools-firmware = %{version}-%{release}
+
+# The LamBoot range the tools were tested against: 0.16.0 to 0.17.1.
+Suggests:       lamboot >= 0.16.0
+Suggests:       qemu-img
+Suggests:       tpm2-tools
+Suggests:       systemd-ukify
+Suggests:       cryptsetup
+Suggests:       dracut
+
+%description
+lamboot-tools is a comprehensive CLI suite for diagnosing, repairing,
+migrating, and maintaining UEFI boot configurations on Linux systems.
+
+Core tools:
+
+  lamboot-diagnose      Generic UEFI boot-chain scanner (flagship)
+  lamboot-esp           ESP health, inventory, stale-file cleanup
+  lamboot-backup        UEFI boot config snapshot/restore/show/list
+  lamboot-repair        Online + offline boot repair
+  lamboot-migrate       Automated BIOS→UEFI + cross-bootloader migration
+  lamboot-doctor        Guided diagnose→repair→verify wrapper
+  lamboot-uki-build     Unified Kernel Image builder
+  lamboot-signing-keys  Secure Boot key lifecycle management
+  lamboot-toolkit       Suite dispatcher
+  lamboot-inspect       LamBoot-specific deep introspection (Python)
+
+Every tool emits structured JSON conforming to a stable schema v1. Every
+finding at warning severity or above includes a machine-readable
+remediation command and documentation URL.
+
+Works on any Linux UEFI system regardless of installed bootloader.
+Treats GRUB, systemd-boot, rEFInd, Limine, and LamBoot as first-class
+peers.
+
+Built by the authors of LamBoot.
+
+# ─────────────────────────────────────────────────────────────────────────
+# Subpackage: lamboot-migrate — standalone BIOS→UEFI migration tool
+# (Dual-published per R22; also available as independent RPM via
+#  packaging/rpm/lamboot-migrate-standalone.spec for users who want
+#  just the migration tool with no toolkit dependency.)
+# ─────────────────────────────────────────────────────────────────────────
+%package -n lamboot-migrate
+Summary:        Automated Linux BIOS to UEFI migration tool
+License:        MIT OR Apache-2.0
+BuildArch:      noarch
+Requires:       bash >= 4.3
+Requires:       gdisk
+Requires:       dosfstools
+Requires:       efibootmgr
+Requires:       util-linux
+Requires:       rsync
+Requires:       /usr/bin/awk
+
+%description -n lamboot-migrate
+lamboot-migrate is the first automated Linux BIOS→UEFI migration tool.
+Converts MBR → GPT, creates an ESP, installs a UEFI-capable bootloader,
+rewrites fstab, creates NVRAM boot entries, and verifies the result.
+Seven preflight safety guardrails refuse unsafe migrations (hybrid MBR,
+Windows dual-boot, LVM/dm-crypt root, etc.).
+
+This subpackage exists for users who want just the migration tool. It carries
+the single-file (inlined) form, which needs no other lamboot-tools file, so it
+installs alone or beside lamboot-tools. The complete lamboot-tools package
+provides additional diagnostic and repair utilities.
+
+# ─────────────────────────────────────────────────────────────────────────
+# Subpackage: lamboot-toolkit-pve — Proxmox VE host-side companion
+# Installed only on Proxmox hosts. Source lives in the same dev repo
+# (pve/ subtree); built from the same source tarball as core.
+# Versions in lockstep with core (per §8.3).
+# ─────────────────────────────────────────────────────────────────────────
+%package -n lamboot-toolkit-pve
+Summary:        Proxmox VE host-side companion to lamboot-tools
+License:        MIT OR Apache-2.0
+BuildArch:      noarch
+Requires:       lamboot-tools = %{version}-%{release}
+Requires:       bash >= 4.3
+Requires:       coreutils
+Requires:       util-linux
+Requires:       python3 >= 3.9
+Requires:       perl
+Requires:       systemd
 # The command is update-alternatives everywhere; the package that brings it
 # is named after it on openSUSE and `alternatives` on Fedora and RHEL.
 %if 0%{?suse_version}
@@ -60,89 +174,43 @@ Requires(post): alternatives
 Requires(preun): alternatives
 %endif
 Conflicts:      lamboot < 0.17.0
-
-# Optional runtime deps per-tool (documented; not forced)
-Recommends:     gdisk
 Recommends:     jq
-Recommends:     rsync
-Recommends:     file
-
-# Bundled Rust component binaries. Weak dependency: dnf pulls it in by default
-# on supported arches, but the suite functions without it (lamboot-doctor /
-# lamboot-migrate degrade gracefully).
-Recommends:     lamboot-tools-firmware = %{version}-%{release}
-
-Suggests:       qemu-img
-Suggests:       mokutil
-Suggests:       sbsigntools
-Suggests:       systemd-ukify
-
-%description
-lamboot-tools is a CLI suite for diagnosing, repairing, migrating, and
-maintaining UEFI boot configurations on Linux. It treats GRUB, systemd-boot,
-rEFInd, Limine, and LamBoot as first-class peers and works on any UEFI system
-regardless of the installed bootloader.
-
-Core tools: lamboot-diagnose (boot-chain scanner), lamboot-esp (ESP health),
-lamboot-backup (boot-config snapshot/restore), lamboot-repair (online and
-offline repair), lamboot-doctor (guided diagnose-repair-verify),
-lamboot-uki-build (Unified Kernel Image builder), lamboot-signing-keys (Secure
-Boot key lifecycle), lamboot-toolkit (dispatcher), and lamboot-inspect (LamBoot
-deep introspection, Python). Every tool emits structured JSON on a stable
-schema.
-
-This package is built by repackaging the published release tarball; it does not
-compile from source. Because the release bundles prebuilt component binaries it
-is distributed from Lamco's own repositories (Copr / OBS), not Fedora official.
-
-# ─────────────────────────────────────────────────────────────────────────
-# Subpackage: lamboot-migrate — standalone BIOS→UEFI migration tool
-# ─────────────────────────────────────────────────────────────────────────
-%package -n lamboot-migrate
-Summary:        Automated Linux BIOS to UEFI migration tool
-License:        MIT OR Apache-2.0
-BuildArch:      noarch
-Requires:       bash >= 4.0
-Requires:       gdisk
-Requires:       dosfstools
-Requires:       efibootmgr
-Requires:       util-linux
-Requires:       rsync
-
-%description -n lamboot-migrate
-lamboot-migrate is an automated Linux BIOS to UEFI migration tool. It converts
-MBR to GPT, creates an ESP, installs a UEFI-capable bootloader, rewrites fstab,
-creates NVRAM boot entries, and verifies the result. Preflight guardrails refuse
-unsafe migrations (hybrid MBR, Windows dual-boot, LVM/dm-crypt root, etc.).
-
-This subpackage exists for users who want just the migration tool.
-
-# ─────────────────────────────────────────────────────────────────────────
-# Subpackage: lamboot-toolkit-pve — Proxmox VE host-side companion
-# ─────────────────────────────────────────────────────────────────────────
-%package -n lamboot-toolkit-pve
-Summary:        Proxmox VE host-side companion to lamboot-tools
-License:        MIT OR Apache-2.0
-BuildArch:      noarch
-Requires:       lamboot-tools = %{version}-%{release}
-Requires:       bash >= 4.0
-Requires:       coreutils
-Requires:       util-linux
-Requires:       python3 >= 3.9
-Recommends:     jq
-Suggests:       virt-firmware
+Recommends:     virt-firmware
+Recommends:     bubblewrap
 
 %description -n lamboot-toolkit-pve
-lamboot-toolkit-pve is the Proxmox VE host-side companion to lamboot-tools.
-Tools for fleet-wide LamBoot integration on Proxmox hosts: lamboot-pve-setup
-(per-VM setup), lamboot-pve-fleet (fleet inventory/status), lamboot-pve-monitor
-(host-side NVRAM health reader), and lamboot-pve-ovmf-vars (OVMF variables
-builder with cert pre-enrollment).
+lamboot-toolkit-pve is the Proxmox VE host-side companion to
+lamboot-tools. Five tools for fleet-wide LamBoot integration on
+Proxmox hosts:
 
-Intended for Proxmox VE host installation only.
+  lamboot-pve-setup        Per-VM LamBoot integration setup
+                           (fw_cfg args + hookscript + per-VM JSON)
+  lamboot-pve-fleet        Fleet-wide inventory / setup / status / report
+  lamboot-pve-monitor      Host-side NVRAM health reader for LamBoot VMs
+  lamboot-pve-ovmf-vars    OVMF variables builder with cert pre-enrollment
+  lamboot-pve-migrate      BIOS to UEFI migration of a VM, host side
+
+Also installed: the VM hookscript (in /usr/share/lamboot-toolkit-pve), the
+monitor's service and timer (installed, not enabled), and a tmpfiles.d snippet
+that makes /var/log/lamboot and /var/lib/lamboot.
+
+Reads /etc/lamboot/fleet.toml (shared config with LamBoot's
+hookscript).
+
+Requires lamboot-tools (this package version) on the same host for the
+shared library. Requires lamboot-hookscript.pl >= 0.8.5 for the fw_cfg
+file-reference-pattern hookscript; lamboot-pve-setup will emit a
+remediation hint if an older hookscript is detected.
+
+Intended for Proxmox VE host installation only. Not useful outside a
+Proxmox environment.
 
 # ─────────────────────────────────────────────────────────────────────────
 # Subpackage: lamboot-tools-firmware — bundled Rust component binaries
+# Arch-specific: ships prebuilt static-musl x86_64 / aarch64 binaries built
+# from the sibling repos lamco-admin/lamboot-{capcheck,reader} and vendored
+# under vendor/bin/<arch>/. Pulled in via Recommends from the core package;
+# the suite degrades gracefully without it. Built only on supported arches.
 # ─────────────────────────────────────────────────────────────────────────
 %ifarch x86_64 aarch64
 %package -n lamboot-tools-firmware
@@ -152,92 +220,94 @@ Requires:       lamboot-tools = %{version}-%{release}
 
 %description -n lamboot-tools-firmware
 Prebuilt, statically linked (musl) binaries of the lamboot-tools Rust
-components: lamboot-capcheck (firmware and platform capability auditor,
-consumed by lamboot-doctor and lamboot-migrate) and lamboot-reader (GRUB
-configuration reader and resolver, standalone CLI). Statically linked so a
-single binary per arch runs across distributions with no runtime dependency.
-THIRD_PARTY_NOTICES for the bundled crate dependencies are installed under the
-package license directory.
+components:
+
+  lamboot-capcheck   Vendor-neutral firmware and platform capability auditor
+                     (consumed by lamboot-doctor and lamboot-migrate)
+  lamboot-reader     GRUB configuration reader and resolver (standalone CLI)
+
+The binaries are built from the sibling source repositories
+(github.com/lamco-admin/lamboot-capcheck and lamboot-reader) and vendored into
+the lamboot-tools release. Statically linked so a single binary per arch runs
+across distributions with no runtime dependency. THIRD_PARTY_NOTICES for the
+bundled crate dependencies are installed under the package license directory.
 %endif
 
 %prep
-%autosetup -n %{name}-%{version}
+%autosetup
 
 %build
-# Prebuilt repackage: nothing to compile. The tools, man pages, and the
-# vendored binaries are all final in the unpacked tarball.
+# Build the inlined forms (self-contained single-file tools: the lamboot-migrate
+# subpackage ships its inlined form) and the sourced forms.
+make build PREFIX=%{_prefix} LIBDIR=%{_prefix}/lib/lamboot-tools
+
+# Regenerate man pages from help registries (single-source-of-truth). The date
+# is SOURCE_DATE_EPOCH, which rpmbuild sets from the newest changelog entry.
+make man
 
 %install
-# Vendor arch directory name matches RPM's %{_arch} (x86_64 / aarch64).
-%define _vendor_arch %{_arch}
+# Sourced form (depends on the shared library from this package).
+# INSTALL_FIRMWARE=0: the vendored binaries are installed explicitly below,
+# per arch, so packaging stays deterministic (the Makefile firmware install
+# keys off the build host's uname, which we do not want to rely on here).
+# INSPECT_MODE=alternatives: lamboot-inspect is registered through
+# update-alternatives (see lamboot-inspect-alternative), not owned as a file.
+# ENABLE_UNITS=0: the %%post scriptlet enables the unit, not the install.
+%make_install PREFIX=%{_prefix} \
+              BINDIR=%{_bindir} \
+              LIBDIR=%{_prefix}/lib/lamboot-tools \
+              MANDIR=%{_mandir} \
+              DOCDIR=%{_docdir}/%{name} \
+              UNITDIR=%{_unitdir} \
+              INSPECT_MODE=alternatives \
+              ENABLE_UNITS=0 \
+              INSTALL_FIRMWARE=0
 
-# --- shared library + python helper -> /usr/lib/lamboot-tools ---
-# Literal path: the tools source ${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}.
-# Do NOT use %{_libdir} here — on x86_64 that is /usr/lib64 and the tools do not
-# look there.
-install -d %{buildroot}%{_prefix}/lib/lamboot-tools
-install -m 0644 lib/lamboot-toolkit-lib.sh     %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot-toolkit-lib.sh
-install -m 0644 lib/lamboot-toolkit-help.sh    %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot-toolkit-help.sh
-install -m 0644 lib/esp-deploy.sh              %{buildroot}%{_prefix}/lib/lamboot-tools/esp-deploy.sh
-install -m 0644 lib/lamboot-capcheck-bridge.sh %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot-capcheck-bridge.sh
-install -m 0755 lib/_nvram_set_first_boot.py   %{buildroot}%{_prefix}/lib/lamboot-tools/_nvram_set_first_boot.py
+# The Proxmox companion: PVE_WITH_LIB=0 because the library comes from this
+# package, which the subpackage requires.
+make install-pve DESTDIR=%{buildroot} \
+              PREFIX=%{_prefix} \
+              BINDIR=%{_bindir} \
+              LIBDIR=%{_prefix}/lib/lamboot-tools \
+              MANDIR=%{_mandir} \
+              UNITDIR=%{_unitdir} \
+              TMPFILESDIR=%{_tmpfilesdir} \
+              SYSCONFDIR=%{_sysconfdir} \
+              PVE_DATADIR=%{_datadir}/lamboot-toolkit-pve \
+              PVE_DOCDIR=%{_docdir}/lamboot-toolkit-pve \
+              PVE_WITH_LIB=0
 
-# --- shell tools -> /usr/bin ---
-install -d %{buildroot}%{_bindir}
-for t in lamboot-diagnose lamboot-esp lamboot-backup lamboot-repair \
-         lamboot-migrate lamboot-doctor lamboot-toolkit lamboot-uki-build \
-         lamboot-signing-keys; do
-    install -m 0755 tools/$t %{buildroot}%{_bindir}/$t
-done
+# The migrate subpackage ships the inlined, self-contained tool.
+install -m 0755 build/inlined/lamboot-migrate %{buildroot}%{_bindir}/lamboot-migrate
 
-# --- lamboot-inspect: real script + sibling package under /usr/lib/lamboot-tools,
-#     PATH symlink so the python _bootstrap() realpath finds lamboot_inspect/ ---
-install -m 0755 tools/lamboot-inspect %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot-inspect
-cp -a tools/lamboot_inspect %{buildroot}%{_prefix}/lib/lamboot-tools/
-find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_inspect -type d -exec chmod 0755 {} +
-find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_inspect -type f -exec chmod 0644 {} +
-find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_inspect -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
-# %{_bindir}/lamboot-inspect and its man page are alternatives, not files:
-# LamBoot's own package installs the same tool. See lamboot-inspect-alternative.
-install -m 0755 tools/lamboot-inspect-alternative %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot-inspect-alternative
-install -d %{buildroot}%{_prefix}/lib/lamboot-tools/man
-gzip -9n -c man/lamboot-inspect.1 > %{buildroot}%{_prefix}/lib/lamboot-tools/man/lamboot-inspect.1.gz
+# Enable the post-boot verdict service on install: a package preset, which
+# `systemctl preset` (run by the scriptlet) honors. The unit's conditions make
+# it a silent no-op on a host with no LamBoot trust log.
+install -d %{buildroot}%{_presetdir}
+echo 'enable lamboot-inspect.service' > %{buildroot}%{_presetdir}/90-lamboot-tools.preset
 
-# --- lamboot-nvram: same layout as lamboot-inspect, with its own PATH link.
-#     Released in 0.9.0; no package installed it until now. ---
-install -m 0755 tools/lamboot-nvram %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot-nvram
-cp -a tools/lamboot_nvram tools/lamboot_toolkit %{buildroot}%{_prefix}/lib/lamboot-tools/
-find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_toolkit -name '__pycache__' -type d -prune -exec rm -r {} + 2>/dev/null || true
-find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_toolkit -type d -exec chmod 0755 {} +
-find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_toolkit -type f -exec chmod 0644 {} +
-find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_nvram -name '__pycache__' -type d -prune -exec rm -r {} + 2>/dev/null || true
-find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_nvram -type d -exec chmod 0755 {} +
-find %{buildroot}%{_prefix}/lib/lamboot-tools/lamboot_nvram -type f -exec chmod 0644 {} +
-ln -sf ../lib/lamboot-tools/lamboot-nvram %{buildroot}%{_bindir}/lamboot-nvram
+# The Makefile install target places LICENSE-*, README.md, CHANGELOG.md into
+# DOCDIR so that non-RPM consumers (make install PREFIX=/usr/local) get them.
+# Under rpmbuild we use %%license and %%doc directives below to place them at
+# /usr/share/licenses/<pkg> and /usr/share/doc/<pkg> correctly — so remove
+# the Makefile-placed copies to avoid "installed but unpackaged" errors.
+rm -f %{buildroot}%{_docdir}/%{name}/LICENSE-MIT
+rm -f %{buildroot}%{_docdir}/%{name}/LICENSE-APACHE
+rm -f %{buildroot}%{_docdir}/%{name}/README.md
+rm -f %{buildroot}%{_docdir}/%{name}/CHANGELOG.md
+# The vendor notices and the provenance record are the firmware subpackage's.
+rm -f %{buildroot}%{_docdir}/%{name}/*THIRD_PARTY_NOTICES.md
+rm -f %{buildroot}%{_docdir}/%{name}/BINARY-PROVENANCE.txt
 
-# --- PVE tools -> /usr/bin (lamboot-toolkit-pve subpackage) ---
-for t in lamboot-pve-setup lamboot-pve-fleet lamboot-pve-migrate lamboot-pve-monitor lamboot-pve-ovmf-vars; do
-    [ -f pve/tools/$t ] && install -m 0755 pve/tools/$t %{buildroot}%{_bindir}/$t
-done
-
-# --- man pages ---
-install -d %{buildroot}%{_mandir}/man1 %{buildroot}%{_mandir}/man5 %{buildroot}%{_mandir}/man7
-for m in man/*.1; do
-    [ -f "$m" ] || continue
-    [ "$(basename "$m")" = lamboot-inspect.1 ] && continue
-    install -m 0644 "$m" %{buildroot}%{_mandir}/man1/$(basename "$m")
-done
-[ -f man/lamboot-tools-schema.5 ] && install -m 0644 man/lamboot-tools-schema.5 %{buildroot}%{_mandir}/man5/lamboot-tools-schema.5
-[ -f man/lamboot-tools.7 ]        && install -m 0644 man/lamboot-tools.7        %{buildroot}%{_mandir}/man7/lamboot-tools.7
-
-# --- vendored component binaries -> /usr/bin (arch-matching) ---
+# Bundled firmware binaries, installed explicitly per arch. The reader and
+# capcheck man pages were already installed by the Makefile's man loop; on
+# unsupported arches we remove them so they are not orphaned (no firmware
+# subpackage is produced there).
 %ifarch x86_64 aarch64
-install -m 0755 vendor/bin/%{_vendor_arch}/lamboot-capcheck %{buildroot}%{_bindir}/lamboot-capcheck
-install -m 0755 vendor/bin/%{_vendor_arch}/lamboot-reader   %{buildroot}%{_bindir}/lamboot-reader
+install -m 0755 vendor/bin/%{_arch}/lamboot-capcheck %{buildroot}%{_bindir}/lamboot-capcheck
+install -m 0755 vendor/bin/%{_arch}/lamboot-reader   %{buildroot}%{_bindir}/lamboot-reader
 %endif
 %ifnarch x86_64 aarch64
-# No firmware subpackage on this arch: drop the capcheck/reader man pages so
-# they are not orphaned.
 rm -f %{buildroot}%{_mandir}/man1/lamboot-capcheck.1* \
       %{buildroot}%{_mandir}/man1/lamboot-reader.1*
 %endif
@@ -246,6 +316,8 @@ rm -f %{buildroot}%{_mandir}/man1/lamboot-capcheck.1* \
 %license LICENSE-MIT LICENSE-APACHE
 %doc README.md CHANGELOG.md
 
+# Core tools (lamboot-migrate is its own subpackage; lamboot-inspect and its man
+# page are alternatives, so no file of this package is /usr/bin/lamboot-inspect).
 %{_bindir}/lamboot-diagnose
 %{_bindir}/lamboot-esp
 %{_bindir}/lamboot-backup
@@ -254,25 +326,27 @@ rm -f %{buildroot}%{_mandir}/man1/lamboot-capcheck.1* \
 %{_bindir}/lamboot-toolkit
 %{_bindir}/lamboot-uki-build
 %{_bindir}/lamboot-signing-keys
-
-%ghost %{_bindir}/lamboot-inspect
-%{_prefix}/lib/lamboot-tools/lamboot-inspect-alternative
-%{_prefix}/lib/lamboot-tools/man/
-%{_prefix}/lib/lamboot-tools/lamboot-inspect
-%{_prefix}/lib/lamboot-tools/lamboot_inspect/
 %{_bindir}/lamboot-nvram
-%{_prefix}/lib/lamboot-tools/lamboot-nvram
-%{_prefix}/lib/lamboot-tools/lamboot_nvram/
-%{_prefix}/lib/lamboot-tools/lamboot_toolkit/
-%{_mandir}/man1/lamboot-nvram.1*
 
-%dir %{_prefix}/lib/lamboot-tools
-%{_prefix}/lib/lamboot-tools/lamboot-toolkit-lib.sh
-%{_prefix}/lib/lamboot-tools/lamboot-toolkit-help.sh
-%{_prefix}/lib/lamboot-tools/lamboot-capcheck-bridge.sh
-%{_prefix}/lib/lamboot-tools/esp-deploy.sh
-%{_prefix}/lib/lamboot-tools/_nvram_set_first_boot.py
+# Everything under the library directory is this package's: the shared shell
+# library (every file the packaging/lib-files.txt ship rule names), the Python
+# tools lamboot-inspect and lamboot-nvram with their packages, the alternatives
+# helper and the inspect man page it registers. A new library file needs no
+# line here.
+%{_prefix}/lib/lamboot-tools
 
+# The post-boot verdict service, enabled by the preset below.
+%{_unitdir}/lamboot-inspect.service
+%{_presetdir}/90-lamboot-tools.preset
+
+# Sample units; never enabled by an install.
+%{_docdir}/%{name}/examples
+
+# The kernel-update hook scripts lamboot-uki-build install-hook copies into the
+# system; a person asks for them, no package script installs them.
+%{_datadir}/lamboot-tools
+
+# Man pages
 %{_mandir}/man1/lamboot-diagnose.1*
 %{_mandir}/man1/lamboot-esp.1*
 %{_mandir}/man1/lamboot-backup.1*
@@ -281,7 +355,7 @@ rm -f %{buildroot}%{_mandir}/man1/lamboot-capcheck.1* \
 %{_mandir}/man1/lamboot-toolkit.1*
 %{_mandir}/man1/lamboot-uki-build.1*
 %{_mandir}/man1/lamboot-signing-keys.1*
-%ghost %{_mandir}/man1/lamboot-inspect.1.gz
+%{_mandir}/man1/lamboot-nvram.1*
 %{_mandir}/man5/lamboot-tools-schema.5*
 %{_mandir}/man7/lamboot-tools.7*
 
@@ -299,9 +373,14 @@ rm -f %{buildroot}%{_mandir}/man1/lamboot-capcheck.1* \
 %{_bindir}/lamboot-pve-monitor
 %{_bindir}/lamboot-pve-ovmf-vars
 %{_bindir}/lamboot-pve-migrate
-%{_mandir}/man1/lamboot-pve-migrate.1*
-%{_mandir}/man1/lamboot-pve-setup.1*
-%{_mandir}/man1/lamboot-pve-fleet.1*
+%{_mandir}/man1/lamboot-pve-*.1*
+%{_unitdir}/lamboot-monitor.service
+%{_unitdir}/lamboot-monitor.timer
+%{_unitdir}/lamboot-pve-monitor.service
+%{_tmpfilesdir}/lamboot-toolkit-pve.conf
+%config(noreplace) %{_sysconfdir}/logrotate.d/lamboot-toolkit-pve
+%{_datadir}/lamboot-toolkit-pve
+%{_docdir}/lamboot-toolkit-pve
 
 %ifarch x86_64 aarch64
 %files -n lamboot-tools-firmware
@@ -317,33 +396,90 @@ rm -f %{buildroot}%{_mandir}/man1/lamboot-capcheck.1* \
 
 %post
 %{_prefix}/lib/lamboot-tools/lamboot-inspect-alternative register %{_prefix}/lib/lamboot-tools || :
+%systemd_post lamboot-inspect.service
 
 %preun
 if [ "$1" -eq 0 ]; then
     %{_prefix}/lib/lamboot-tools/lamboot-inspect-alternative unregister %{_prefix}/lib/lamboot-tools || :
 fi
 find %{_prefix}/lib/lamboot-tools -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || :
+%systemd_preun lamboot-inspect.service
+
+%postun
+%systemd_postun lamboot-inspect.service
+
+%preun -n lamboot-migrate
+if [ "$1" -eq 0 ]; then
+    # A waiting boot-entry one-shot would call a program that is gone.
+    entry=/var/lib/lamboot-tools/boot-entry.armed
+    if [ -f "$entry" ] && grep -qx 'tool /usr/bin/lamboot-migrate' "$entry"; then
+        /usr/bin/lamboot-migrate boot-entry-armed --disarm ||
+            echo "warning: the automatic boot entry could not be canceled; remove $entry" >&2
+    fi
+    # An armed GRUB removal runs this program at the next boot: cancel it, which
+    # removes nothing from the system.
+    armed=/var/lib/lamboot-tools/remove-grub.armed.json
+    if [ -f "$armed" ] && grep -qF '"/usr/bin/lamboot-migrate"' "$armed"; then
+        /usr/bin/lamboot-migrate remove-grub --disarm ||
+            echo "warning: the armed GRUB removal could not be canceled; remove $armed" >&2
+    fi
+fi
 
 %post -n lamboot-toolkit-pve
+# /var/log/lamboot and /var/lib/lamboot, so the monitor's unit can open its log.
+systemd-tmpfiles --create %{_tmpfilesdir}/lamboot-toolkit-pve.conf >/dev/null 2>&1 || :
 cat <<EOF
 
 lamboot-toolkit-pve installed.
 
 Next steps:
-  1. Verify the LamBoot hookscript is present:
+  1. Put the VM hookscript where Proxmox can run it, on a storage that allows
+     snippets, then check it:
+       install -m 0755 %{_datadir}/lamboot-toolkit-pve/lamboot-hookscript.pl \\
+           /var/lib/vz/snippets/
        lamboot-pve-setup doctor-hookscript
-  2. Create /etc/lamboot/fleet.toml — see: man lamboot-pve-setup
+  2. Create /etc/lamboot/fleet.toml; a sample is in
+     %{_docdir}/lamboot-toolkit-pve/examples. See also:
+       man lamboot-pve-setup
+       https://lamco.ai/products/lamboot-tools/
   3. Run initial inventory:
        lamboot-pve-fleet inventory
+  4. To poll VM health on a timer (not enabled by the package):
+       systemctl enable --now lamboot-monitor.timer
+     or, to poll continuously instead (use one of the two):
+       systemctl enable --now lamboot-pve-monitor.service
 
 EOF
 exit 0
 
 %changelog
-* Thu Jun 04 2026 Lamco Development LLC <office@lamco.io> - 0.8.0-1
-- Prebuilt-repackage spec: repackages the published release tarball instead of
-  building from source (sibling of the build-from-source lamboot-tools.spec)
-- Installs the shell suite + the arch-matching vendored static-musl binaries
-  (lamboot-capcheck, lamboot-reader) from vendor/bin/<arch>/
-- Shared library and the lamboot_inspect package under /usr/lib/lamboot-tools
-  (literal path, not %{_libdir})
+* Sun Dec 27 2026 Lamco Development LLC <office@lamco.io> - 0.10.0-1
+- Update to 0.10.0
+
+* Wed Dec 02 2026 Lamco Development LLC <office@lamco.io> - 0.9.2-1
+- Installs beside LamBoot's package: lamboot-inspect is registered through
+  update-alternatives; lamboot-nvram and its Python packages are installed
+- The vendored lamboot-capcheck is 0.1.2
+
+* Tue Jun 09 2026 Lamco Development LLC <office@lamco.io> - 0.9.1-1
+- First public release of the 0.9 line
+
+* Mon Jun 08 2026 Lamco Development LLC <office@lamco.io> - 0.9.0-1
+- Boot audit and hygiene: inspect verdicts, NVRAM cleanup, Proxmox migration
+  lifecycle
+
+* Wed Jun 03 2026 Lamco Development LLC <office@lamco.io> - 0.8.0-1
+- Shell-only re-architecture: the capability auditor and GRUB reader moved to
+  their own repositories (lamboot-capcheck, lamboot-reader) and now ship as
+  prebuilt static-musl binaries in the new arch-specific lamboot-tools-firmware
+  subpackage, pulled in via Recommends from the core package
+- lamboot-reader shipped as a standalone CLI; lamboot-capcheck consumed by
+  lamboot-doctor and lamboot-migrate (graceful when absent)
+- Copyright holder set to Lamco Development LLC
+- aarch64 binaries built alongside x86_64
+* Wed Apr 22 2026 Lamco Development LLC <office@lamco.io> - 0.2.0-1
+- Initial Fedora Copr release
+- Core toolkit with 9 shared-library tools
+- lamboot-migrate as separate subpackage for users who want just migration
+- lamboot-toolkit-pve subpackage for Proxmox VE hosts (4 tools)
+- Three-surface documentation (inline help, man pages, website)

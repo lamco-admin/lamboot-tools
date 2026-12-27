@@ -8,7 +8,7 @@ toolkit spec.
 
 ## Current status
 
-**Shipping release: lamboot-tools 0.9.2** (December 2026), a fix release of the 0.9 line. The 0.9 line adds a
+**Shipping release: lamboot-tools 0.10.0**. The 0.9 line added a
 boot-audit-and-hygiene capability set (`lamboot-nvram`, `lamboot-pve-migrate`,
 and the `lamboot-inspect` boot-verdict engine) on top of the federated,
 shell-only 0.8.0 architecture. The suite is feature-complete across its core
@@ -129,10 +129,19 @@ release.)
 > self-contained Rust CLIs, with PVE integration as the expected accelerant).
 > It is not yet promoted into the items below.
 
-### Next (0.9.x / 0.10.0)
+### 0.10.0
 
-- Integrate `lamboot-reader` directly into the shell tools (command-line-drift
-  detection for `lamboot-migrate`, GRUB compatibility reporting).
+Safer changes (confirmation rules, backups that are checked before they're
+used), a conversion that keeps Legacy boot where it can, GRUB removal or
+disabling, and `lamboot-reader` in `lamboot-diagnose` and `lamboot-migrate`.
+The changelog has the list and the known limits.
+
+### Next
+
+- Run the parts of the 0.10.0 migration that no real machine has shown yet.
+- Root on LVM or dm-crypt stays refused until the conversion handles it.
+- Shrink a last partition that is swap, which is openSUSE's default layout;
+  today the refusal prints the commands.
 - Expand `lamboot-capcheck` domain coverage and the curated quirks database
   from field data.
 - Ubuntu / Debian PPA for the shell core.
@@ -140,8 +149,6 @@ release.)
 
 ### Phase 2 enablement
 
-- Publish `lamboot-reader` and `lamboot-capcheck` as public repositories and
-  crates; reserve crate names.
 - Build-from-source inclusion of the components in RPM Fusion and Debian.
 - Additional architectures for the bundled binaries beyond x86_64 and aarch64
   as demand warrants.
@@ -151,8 +158,8 @@ release.)
 - Every core tool stable; every PVE companion tool stable.
 - Debian upstream submission for the standalone `lamboot-migrate`.
 - `lamboot-signing-keys` stable across the full key lifecycle.
-- `lamboot-migrate` spin-off milestone: a distinct product page at
-  `https://lamco.ai/products/lamboot-tools/` with an independent release cadence.
+- `lamboot-migrate` with its own release cadence. Its page is part of the
+  lamboot-tools pages.
 
 ---
 

@@ -15,9 +15,9 @@ addFilter(r"spelling-error")
 # directly would do nothing meaningful.
 addFilter(r"non-executable-script /usr/lib/lamboot-tools/lamboot-toolkit-(lib|help)\.sh")
 
-# lamboot-pve-monitor and lamboot-pve-ovmf-vars are mirrored from lamboot-dev
-# at release-build time. Their man pages are pending lamboot-dev v0.9.x work.
-# Mirrored from lamboot-dev at release-build time.
+# lamboot-pve-monitor and lamboot-pve-ovmf-vars are mirrored from LamBoot
+# at release-build time. Their man pages are pending LamBoot v0.9.x work.
+# Mirrored from LamBoot at release-build time.
 addFilter(r"no-manual-page-for-binary lamboot-pve-monitor")
 addFilter(r"no-manual-page-for-binary lamboot-pve-ovmf-vars")
 

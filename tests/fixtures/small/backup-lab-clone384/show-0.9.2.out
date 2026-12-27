@@ -1,0 +1,23 @@
+
+Boot Configuration Snapshot: /root/s.json
+========================================================================
+  Created:      2026-12-24T23:10:25Z
+  Host:         lb-deb13-shim
+  Source:       online
+  Secure Boot:  true
+  Setup Mode:   false
+  Boot Order:   0004,0003,0002,0000,0001
+  Boot Current: 0004
+  Timeout:      3s
+
+  Entries:
+    Boot0000* BootManagerMenuApp
+    Boot0001* EFI Firmware Setup
+    Boot0002* UEFI QEMU QEMU HARDDISK 
+    Boot0003* debian
+    Boot0004* LamBoot
+
+  LamBoot NVRAM:
+    State:         BootedOK
+    Crash counter: 0
+

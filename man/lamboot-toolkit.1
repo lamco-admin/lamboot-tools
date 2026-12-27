@@ -1,8 +1,7 @@
-.\" lamboot-toolkit(1) — auto-generated from help registry
-.\" Source: tools/lamboot-toolkit
-.\" Generated: 2026-12-02T15:07:56Z
-.\" DO NOT EDIT — regenerate via `make man` or `scripts/registry-to-man`.
-.TH "LAMBOOT-TOOLKIT" "1" "2026-12-02" "lamboot-toolkit 0.7.2" "lamboot-tools"
+.\" lamboot-toolkit(1): auto-generated from help registry
+.\" Source: the help registry of lamboot-toolkit
+.\" DO NOT EDIT: regenerate via `make man` or `scripts/registry-to-man`.
+.TH "LAMBOOT-TOOLKIT" "1" "2026-12-26" "lamboot-toolkit 0.10.0" "lamboot-tools"
 .SH NAME
 lamboot-toolkit \- part of the lamboot-tools suite
 .SH SYNOPSIS
@@ -19,48 +18,615 @@ registry. Every subcommand is also accessible via
 .BI "lamboot-toolkit help " SUBCOMMAND
 at runtime.
 .SH SUBCOMMANDS
+.SS list
+.PP
+.I List every tool of the suite with version, maturity, path and package
+.PP
+.B Category:
+Suite
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-toolkit list [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-json
+Print the schema envelope, with the tools in data.tools
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-toolkit list
+lamboot\-toolkit list \-\-json 
+ jq \(aq.data.tools[].name\(aq
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Read\-only. A tool that isn\(aqt installed is listed with installed false.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+status, verify
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-toolkit/
+.UE
+.RE
+.PP
+.SS status
+.PP
+.I Show the suite by package, and say when tool versions are mixed
+.PP
+.B Category:
+Suite
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-toolkit status [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-json
+Print the schema envelope, with the tools in data.tools and any mixed\-versions finding
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-toolkit status
+lamboot\-toolkit status \-\-json
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Read\-only. Exit 0 whatever it finds; verify is the check that fails.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+list, verify
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-toolkit/
+.UE
+.RE
+.PP
+.SS run
+.PP
+.I Run a lamboot\-* tool by name, with or without the lamboot\- prefix
+.PP
+.B Category:
+Suite
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-toolkit run <tool> [args...]
+.fi
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-toolkit run diagnose \-\-json
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Only lamboot\-* tools run; any other name is refused with exit 1.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+doctor
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-toolkit/
+.UE
+.RE
+.PP
+.SS doctor
+.PP
+.I Run lamboot\-doctor (the same as lamboot\-doctor with these arguments)
+.PP
+.B Category:
+Suite
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-toolkit doctor [args...]
+.fi
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-toolkit doctor \-\-dry\-run
+.fi
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+run
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-toolkit/
+.UE
+.RE
+.PP
+.SS explain
+.PP
+.I Print the findings page for a finding id
+.PP
+.B Category:
+Suite
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-toolkit explain <finding\-id> [\-\-json] | lamboot\-toolkit explain \-\-list [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-list
+Print every id that has a page, one per line
+.TP
+.B \-\-json
+Print the schema envelope, with the page in data (or the ids with \-\-list)
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-toolkit explain esp.free_space
+lamboot\-toolkit explain fleet.vm.101.integration
+lamboot\-toolkit explain \-\-list
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Reads the installed findings pages. An id that is an instance of a family, such as fleet.vm.101.integration, shows the family\(aqs page. Exit 1 for an id with no page (the nearest ids are named), 6 when no pages are installed.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+lamboot\-diagnose
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-toolkit/
+.UE
+.RE
+.PP
+.SS update
+.PP
+.I Check for a newer release (not available in this build)
+.PP
+.B Category:
+Suite
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-toolkit update \-\-check
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-check
+Print the current version and say that the check isn\(aqt available
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-toolkit update \-\-check
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Makes no network connection. Exits 6. Package installs update through their package manager.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+version
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-toolkit/
+.UE
+.RE
+.PP
+.SS verify
+.PP
+.I Check the installation: libraries present, core tools present and answering
+.PP
+.B Category:
+Suite
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-toolkit verify [\-\-json]
+.fi
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-toolkit verify
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Exit 2 when a core tool is missing or doesn\(aqt answer \-\-version.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+status
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-toolkit/
+.UE
+.RE
+.PP
+.SS version
+.PP
+.I Print the toolkit version and every installed tool\(aqs version
+.PP
+.B Category:
+Suite
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-toolkit version
+.fi
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-toolkit version
+.fi
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+list
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-toolkit/
+.UE
+.RE
+.PP
+.SS help
+.PP
+.I Show the suite\(aqs help, one of its subcommands\(aq pages, or a tool\(aqs help
+.PP
+.B Category:
+Suite
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-toolkit help [<subcommand> | <tool> [<tool\-subcommand>]]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B <subcommand>
+One of this dispatcher\(aqs own subcommands (list, status, run, doctor, explain, update, verify, version, help)
+.TP
+.B <tool>
+A tool of the suite, with or without the lamboot\- prefix: the Python tools, the Proxmox companions and the bundled lamboot\-capcheck and lamboot\-reader too
+.TP
+.B <tool\-subcommand>
+A subcommand of that tool, for its page
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-toolkit help
+lamboot\-toolkit help explain
+lamboot\-toolkit help diagnose
+lamboot\-toolkit help diagnose scan
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+A tool that has its own help is asked for it; a tool that only publishes a registry (\-\-dump\-registry) gets the page built from that; any other tool shows its \-\-help text. The word doctor is both a subcommand and a tool: its page here is followed by the tool\(aqs listing.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+list
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-toolkit/
+.UE
+.RE
+.PP
+.SH OPTIONS
+Each option is listed once. A subcommand's own entry above shows the options it takes.
+.TP
+.B \-\-json
+Print the schema envelope, with the tools in data.tools
+.br
+Taken by: list, status, explain.
+.TP
+.B \-\-list
+Print every id that has a page, one per line
+.TP
+.B \-\-check
+Print the current version and say that the check isn\(aqt available
+.SH EXAMPLES
+.SS list
+.nf
+lamboot\-toolkit list
+lamboot\-toolkit list \-\-json | jq \(aq.data.tools[].name\(aq
+.fi
+.SS status
+.nf
+lamboot\-toolkit status
+lamboot\-toolkit status \-\-json
+.fi
+.SS run
+.nf
+lamboot\-toolkit run diagnose \-\-json
+.fi
+.SS doctor
+.nf
+lamboot\-toolkit doctor \-\-dry\-run
+.fi
+.SS explain
+.nf
+lamboot\-toolkit explain esp.free_space
+lamboot\-toolkit explain fleet.vm.101.integration
+lamboot\-toolkit explain \-\-list
+.fi
+.SS update
+.nf
+lamboot\-toolkit update \-\-check
+.fi
+.SS verify
+.nf
+lamboot\-toolkit verify
+.fi
+.SS version
+.nf
+lamboot\-toolkit version
+.fi
+.SS help
+.nf
+lamboot\-toolkit help
+lamboot\-toolkit help explain
+lamboot\-toolkit help diagnose
+lamboot\-toolkit help diagnose scan
+.fi
 .SH GLOBAL FLAGS
 Every subcommand accepts these universal flags (documented in
 .BR lamboot-tools (7)):
 .TP
-.BR \-\-help ", " \-h
-Show inline help
+.B \-\-help, \-h
+Show this help
 .TP
 .B \-\-version
-Print tool and toolkit version
+Print tool + toolkit version
 .TP
 .B \-\-json
-Emit unified JSON output (schema v1)
+Emit unified JSON output
 .TP
-.B \-\-json-schema
+.B \-\-json\-schema
 Print the JSON schema this tool emits
 .TP
-.BR \-\-verbose ", " \-v
-Informational output beyond the default
+.B \-\-verbose, \-v
+Informational output beyond default
 .TP
-.BR \-\-quiet ", " \-q
+.B \-\-quiet, \-q
 Only warnings and errors
 .TP
-.B \-\-no-color
-Disable ANSI color (auto on non-TTY)
+.B \-\-no\-color
+Disable ANSI color (auto on non\-TTY)
 .TP
-.B \-\-dry-run
+.B \-\-dry\-run
 Print planned actions without executing
 .TP
-.BR \-\-yes ", " \-y
-Answer yes to interactive prompts
-.TP
-.B \-\-force
-Skip safety checks (per-subcommand semantics)
+.B \-\-yes, \-y
+Answer the confirmation of the operation you named
 .TP
 .B \-\-auto
-Non-interactive full automation (implies \fB\-\-yes\fR)
+Run routine steps unattended; it doesn\(aqt answer that confirmation unless the command says so
 .TP
-.BI \-\-offline " DISK"
-Operate on an unmounted disk or image
+.B \-\-force
+Answer routine questions (see each command for what else it does)
 .TP
-.B \-\-suggest-next-command
-Print the recommended follow-up command
+.B \-\-offline DISK
+Operate on an unmounted disk or image, where a command has an offline form. A VM\(aqs disk needs the VM off, on every node of a cluster
+.TP
+.B \-\-backup\-dir DIR
+Where backups go, for commands that make one
+.TP
+.B \-\-with\-remediation
+Show the full remediation of each finding
+.TP
+.B \-\-suggest\-next\-command
+Print the recommended follow\-up command (changes nothing)
 .SH EXIT STATUS
 .TP
 .B 0
@@ -86,6 +652,12 @@ Operation does not apply to this system
 .TP
 .B 7
 Required tool or capability is missing
+.TP
+.B 8
+Another lamboot run holds the lock
+.TP
+.B 127
+The shared library couldn't be loaded
 .SH FILES
 .TP
 .I /usr/lib/lamboot-tools/lamboot-toolkit-lib.sh

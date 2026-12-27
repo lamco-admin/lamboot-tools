@@ -1,0 +1,44 @@
+EFI/Linux/vmlinuz-6.17.1-300.fc43.x86_64
+EFI/Linux/initramfs-6.17.1-300.fc43.x86_64.img
+EFI/Linux/vmlinuz-6.19.9-200.fc43.x86_64
+EFI/Linux/initramfs-6.19.9-200.fc43.x86_64.img
+EFI/LamBoot/modules/diag-shell.efi	size39936
+EFI/LamBoot/modules/mem-quick.efi	size24576
+EFI/LamBoot/modules/nvme-diag.efi	size15872
+EFI/LamBoot/modules/pci-inventory.efi	size29184
+EFI/LamBoot/drivers/ext4_x64.efi	size60416
+EFI/LamBoot/drivers/btrfs_x64.efi	size100864
+EFI/LamBoot/drivers/ext2_x64.efi	size59904
+EFI/LamBoot/drivers/iso9660_x64.efi	size59904
+EFI/LamBoot/drivers/LICENSE-GPL-2.0.txt
+EFI/LamBoot/reports/input-diag.txt
+EFI/LamBoot/reports/debug-flow.txt
+EFI/LamBoot/reports/boot.log
+EFI/LamBoot/reports/boot.json
+EFI/LamBoot/reports/audit.log
+EFI/LamBoot/policy.toml.test40-pre
+EFI/LamBoot/lambootx64.efi	size484232
+EFI/LamBoot/policy.toml
+EFI/LamBoot/policy.toml.new
+EFI/LamBoot/.install-manifest
+EFI/BOOT/BOOTX64.EFI.lamboot-bak
+EFI/BOOT/BOOTIA32.EFI	size747681
+EFI/BOOT/BOOTX64.EFI	size949424
+EFI/BOOT/fbia32.efi	size70360
+EFI/BOOT/fbx64.efi	size87816
+EFI/fedora/grub.cfg
+EFI/fedora/BOOTIA32.CSV
+EFI/fedora/BOOTX64.CSV
+EFI/fedora/gcdia32.efi	size3026640
+EFI/fedora/gcdx64.efi	size4046544
+EFI/fedora/grubia32.efi	size3026640
+EFI/fedora/grubx64.efi	size4046544
+EFI/fedora/mmia32.efi	size673992
+EFI/fedora/mmx64.efi	size848080
+EFI/fedora/shim.efi	size949424
+EFI/fedora/shimia32.efi	size747681
+EFI/fedora/shimx64.efi	size949424
+System/Library/CoreServices/SystemVersion.plist
+loader/boot-trust.log
+TEST40_MARKER
+mach_kernel

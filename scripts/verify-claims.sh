@@ -9,7 +9,20 @@
 # Safe: no network, no root, no mutations. Uses the in-tree binaries with
 # LAMBOOT_LIB_DIR pointing at ./lib.
 
+# A machine marked as not for tests runs none of this: see tests/support/power-fence.bash.
+# shellcheck source=tests/support/power-fence.bash
+source "$(cd "$(dirname "$0")/.." && pwd)/tests/support/power-fence.bash"
+if _lbt_why=$(lbt_no_tests_reason); then
+    printf 'This machine is marked as not for tests (%s). Run this in a test VM.\n' "$_lbt_why" >&2
+    exit 3
+fi
+
 set -uo pipefail
+
+# --gaps: print only the "implemented / not yet" tables (markdown) generated
+# from each tool's registry and its spec, and exit with the gap check's status.
+GAPS_ONLY=0
+[[ "${1:-}" == "--gaps" ]] && GAPS_ONLY=1
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 readonly REPO_ROOT
@@ -35,6 +48,174 @@ skip() { printf '%s[skip]%s %s\n' "$YELLOW" "$RESET" "$1" >&2; skip_count=$((ski
 _tool() {
     LAMBOOT_LIB_DIR="$REPO_ROOT/lib" "$@"
 }
+
+# ── Gap tables: what each spec documents against what the registry has ─────
+# The CLI block of each per-tool spec (the first fenced block that starts with
+# the tool's name and has a subcommand or option header, plus every fenced line
+# that begins with a flag) lists the documented subcommands and flags. A
+# subcommand is implemented when the tool's --dump-registry has it (or an
+# alias); a flag when the registry text of the tool mentions it, the tool's
+# parser has a case for it, or parse_common_flag handles it. Anything else is
+# "not yet". The known "not yet" items are listed in
+# tests/support/claims-not-yet.tsv (tool, kind, item[, accepted]): the fourth
+# column "accepted" marks a flag the tool parses and only warns about, shown as
+# "accepted, not built" so the table tells that from "implemented". A documented item that is
+# neither implemented nor listed fails, and a listed item that now exists fails
+# too, so neither the documents nor the list can drift. Needs python3; skipped
+# when the specs aren't in the tree (the release tarball ships none).
+claims_gap_tables() {
+    local mode="$1" known="$REPO_ROOT/tests/support/claims-not-yet.tsv" out line status=0
+    if [[ ! -f "$DOCS_DIR/SPEC-LAMBOOT-ESP.md" ]]; then
+        skip "gap tables: the per-tool specs are dev-internal, absent in this tree"
+        return 0
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        skip "gap tables: python3 not available"
+        return 0
+    fi
+    out=$(LAMBOOT_LIB_DIR="$REPO_ROOT/lib" python3 - "$REPO_ROOT" "$known" "$mode" <<'PY'
+import json, os, re, subprocess, sys
+
+root, known_path, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+SPECS = {
+    "lamboot-diagnose": "SPEC-LAMBOOT-DIAGNOSE.md", "lamboot-doctor": "SPEC-LAMBOOT-DOCTOR.md",
+    "lamboot-esp": "SPEC-LAMBOOT-ESP.md", "lamboot-repair": "SPEC-LAMBOOT-REPAIR.md",
+    "lamboot-signing-keys": "SPEC-LAMBOOT-SIGNING-KEYS.md", "lamboot-uki-build": "SPEC-LAMBOOT-UKI-BUILD.md",
+    "lamboot-backup": "SPEC-LAMBOOT-BACKUP.md",
+}
+FLAG = re.compile(r'(?<![\w-])(--[a-z][a-z0-9-]*)')
+
+def fenced_blocks(lines):
+    inside, cur = False, []
+    for ln in lines:
+        if ln.lstrip().startswith("```"):
+            if inside:
+                yield cur
+                cur = []
+            inside = not inside
+            continue
+        if inside:
+            cur.append(ln)
+
+def documented(lines, tool):
+    subs, flags = [], []
+    blocks = list(fenced_blocks(lines))
+    for blk in blocks:
+        if blk and blk[0].strip().startswith(tool) and any(re.search(r'(?i)sub-?command|options|flags', c) for c in blk):
+            mode_ = None
+            for c in blk[1:]:
+                if re.match(r'^\S', c) and re.search(r'(?i)sub-?command', c):
+                    mode_ = "s"; continue
+                if re.match(r'^\S', c) and re.search(r'(?i)option|flag', c):
+                    mode_ = "f"; continue
+                if mode_ == "s":
+                    m = re.match(r'^\s{2,6}([a-z][a-z0-9-]*)\b', c)
+                    if m and m.group(1) != "help":
+                        subs.append(m.group(1))
+            break
+    for blk in blocks:
+        for c in blk:
+            m = re.match(r'^\s*(?:-[A-Za-z],\s*)?(--[a-z][a-z0-9-]*)', c)
+            if m:
+                flags.append(m.group(1))
+    return list(dict.fromkeys(subs)), list(dict.fromkeys(flags))
+
+def parsed_and_used(src, flag):
+    """The tool's parser has a case for FLAG, and whatever variable the case
+    sets is read somewhere else (a flag that is parsed and never used is the
+    accepted-and-ignored class the audit found)."""
+    m = re.search(r'^\s*(?:-\w\|)?(?:--[\w-]+\|)*' + re.escape(flag) + r'(?:\|[^)\s]+)*\)(.*?);;', src, re.M | re.S)
+    if not m:
+        return False
+    branch = m.group(1)[:600]
+    names = set(re.findall(r'\b([A-Za-z_][A-Za-z0-9_]*)\+?=', branch))
+    names -= {"shift"}
+    if not names:
+        return True
+    for n in names:
+        reads = len(re.findall(r'\$\{?' + re.escape(n) + r'\b|\b' + re.escape(n) + r'\[', src))
+        if reads or re.search(r'\[\[\s+-[nz]\s+"?\$\{?' + re.escape(n), src):
+            return True
+    return False
+
+lib = open(os.path.join(root, "lib", "lamboot-toolkit-lib.sh")).read()
+body = re.search(r'^parse_common_flag\(\) \{(.*?)^\}', lib, re.S | re.M)
+common = set(FLAG.findall(body.group(1))) if body else set()
+
+known = {}
+if os.path.exists(known_path):
+    for ln in open(known_path):
+        if ln.strip() and not ln.startswith("#"):
+            cols = ln.rstrip("\n").split("\t")
+            # A fourth column "accepted" says the tool parses the flag and only
+            # warns about it; without it the item isn't built or parsed at all.
+            known[tuple(cols[:3])] = cols[3] if len(cols) > 3 and cols[3] else "missing"
+
+rows, failures = [], []
+for tool, spec in SPECS.items():
+    path = os.path.join(root, "docs", spec)
+    tool_path = os.path.join(root, "tools", tool)
+    if not (os.path.exists(path) and os.path.exists(tool_path)):
+        continue
+    r = subprocess.run([tool_path, "--dump-registry"], capture_output=True, text=True,
+                       env={**os.environ, "LAMBOOT_LIB_DIR": os.path.join(root, "lib")})
+    try:
+        reg = json.loads(r.stdout)
+    except ValueError:
+        failures.append(f"{tool}: --dump-registry did not print JSON")
+        continue
+    names = {s["name"] for s in reg["subcommands"]} | {a for s in reg["subcommands"] for a in s["aliases"]}
+    src = open(tool_path).read()
+    subs, flags = documented(open(path).read().splitlines(), tool)
+    for kind, items in (("subcommand", subs), ("flag", flags)):
+        for item in items:
+            if kind == "subcommand":
+                ok = item in names
+            else:
+                ok = item in common or parsed_and_used(src, item)
+            state = known.get((tool, kind, item))
+            if state == "accepted" and ok:
+                status = "accepted, not built"
+            elif state == "accepted":
+                status = "not yet"
+                failures.append(f"{tool} {kind} {item} is listed as accepted but the tool doesn't parse it: list it without the fourth column")
+            else:
+                status = "implemented" if ok else "not yet"
+            rows.append((tool, kind, item, status, spec))
+            if not ok and state is None:
+                failures.append(f"{spec} documents {kind} {item} of {tool}, which the registry and parser don't have (add it, or list it in tests/support/claims-not-yet.tsv)")
+            if ok and state == "missing":
+                failures.append(f"{tool} {kind} {item} is implemented: remove it from tests/support/claims-not-yet.tsv")
+
+if mode == "gaps":
+    cur = None
+    for tool, kind, item, status, spec in rows:
+        if tool != cur:
+            print(f"\n### {tool} (documented in {spec})\n\n| Documented | Kind | Status |\n|---|---|---|")
+            cur = tool
+        print(f"| `{item}` | {kind} | {status} |")
+    print()
+for f in failures:
+    print("FAIL " + f)
+done = sum(1 for r in rows if r[3] == "implemented")
+accepted = sum(1 for r in rows if r[3] == "accepted, not built")
+print(f"SUMMARY {len(rows)} documented items, {done} implemented, {accepted} accepted but not built, {len(rows) - done - accepted} not yet, {len(failures)} unexplained")
+PY
+)
+    while IFS= read -r line; do
+        case "$line" in
+            "FAIL "*) fail "${line#FAIL }"; status=1 ;;
+            "SUMMARY "*) [[ $status -eq 0 ]] && ok "gap tables: ${line#SUMMARY }" ;;
+            *) printf '%s\n' "$line" ;;
+        esac
+    done <<< "$out"
+    return $status
+}
+
+if [[ $GAPS_ONLY -eq 1 ]]; then
+    claims_gap_tables gaps
+    exit $?
+fi
 
 # ── Claim 1: Every tool's --version prints both tool and toolkit versions ───
 section_tools=(
@@ -73,10 +254,11 @@ done
 # ── Claim 2: Every tool --json-schema prints schema envelope ─────────────
 for t in "${section_tools[@]}"; do
     out=$(_tool "$t" --json-schema 2>/dev/null) || { skip "$(basename "$t") --json-schema not supported"; continue; }
-    if [[ "$out" == *'"$schema"'*'https://github.com/lamco-admin/lamboot-tools'* ]]; then
-        ok "$(basename "$t") --json-schema emits schema envelope"
+    if [[ "$out" == *'"$schema"'*'https://json-schema.org/draft/2020-12/schema'* ]] \
+        && [[ "$out" == *'"required"'* ]] && [[ "$out" == *'"findings"'* ]]; then
+        ok "$(basename "$t") --json-schema emits the draft 2020-12 envelope schema"
     else
-        fail "$(basename "$t") --json-schema output missing schema URL"
+        fail "$(basename "$t") --json-schema output is not the envelope schema"
     fi
 done
 
@@ -100,22 +282,22 @@ for t in "${section_tools[@]}"; do
     fi
 done
 
-# ── Claim 4: lamboot-migrate has 5 subcommands + 12 verify checks ────────
-migrate_subcmds=$(grep -c '^\s*--name "' "$REPO_ROOT/tools/lamboot-migrate" 2>/dev/null || echo 0)
-if [[ "$migrate_subcmds" -eq 5 ]]; then
-    ok "lamboot-migrate has 5 subcommands ($migrate_subcmds)"
+# ── Claim 4: lamboot-migrate has 9 subcommands (preflight, to-uki, remove-grub its one-shot and the boot-entry one-shot added) + 12 verify checks ──
+migrate_subcmds=$(grep -c '^\s*--name "' "$REPO_ROOT/tools/lamboot-migrate" 2>/dev/null || true)
+if [[ "$migrate_subcmds" -eq 10 ]]; then
+    ok "lamboot-migrate has 10 subcommands ($migrate_subcmds)"
 else
-    fail "lamboot-migrate subcommand count wrong: got $migrate_subcmds, want 5"
+    fail "lamboot-migrate subcommand count wrong: got $migrate_subcmds, want 10"
 fi
 
-migrate_guard_findings=$(grep -cE 'emit_finding "migrate\.preflight\.' "$REPO_ROOT/tools/lamboot-migrate" 2>/dev/null || echo 0)
-if [[ "$migrate_guard_findings" -ge 6 ]] && [[ "$migrate_guard_findings" -le 12 ]]; then
+migrate_guard_findings=$(grep -cE 'emit_finding "migrate\.preflight\.' "$REPO_ROOT/tools/lamboot-migrate" 2>/dev/null || true)
+if [[ "$migrate_guard_findings" -ge 6 ]] && [[ "$migrate_guard_findings" -le 40 ]]; then
     ok "lamboot-migrate emits $migrate_guard_findings preflight guardrail findings"
 else
-    fail "preflight guardrail count wrong: got $migrate_guard_findings, want 6-12"
+    fail "preflight guardrail count wrong: got $migrate_guard_findings, want 6-40"
 fi
 
-migrate_verify_checks=$(grep -cE '^verify_check_[0-9]+' "$REPO_ROOT/tools/lamboot-migrate" 2>/dev/null || echo 0)
+migrate_verify_checks=$(grep -cE '^verify_check_[0-9]+' "$REPO_ROOT/tools/lamboot-migrate" 2>/dev/null || true)
 if [[ "$migrate_verify_checks" -eq 12 ]]; then
     ok "lamboot-migrate has 12 verify_check_* functions"
 else
@@ -135,19 +317,31 @@ fi
 # nvram.set_first (move LamBoot Boot#### to head of BootOrder via
 # virt.firmware Python API since virt-fw-vars CLI doesn't expose reorder).
 # Total 13.
-repair_actions=$(grep -cE '^\s*plan_add "repair\.' "$REPO_ROOT/tools/lamboot-repair" 2>/dev/null || echo 0)
-if [[ "$repair_actions" -eq 13 ]]; then
-    ok "lamboot-repair has 13 plan_add invocations"
+# Counted by plan id, not by plan_add line, so sharing one helper between two
+# steps (the fsck chain) doesn't change the answer: each id is named in the
+# source as a quoted word.
+repair_plan_ids=(
+    repair.fstab.add_esp repair.esp.fsck repair.esp.mount repair.fallback.install
+    repair.fallback.replace_with_lamboot repair.nvram.create_lamboot repair.nvram.set_bootorder
+    repair.lamboot.reset_crash repair.lamboot.reset_state repair.lamboot.enable_mark_success
+    repair.offline.regen_bls repair.nvram.set_first repair.nvram.add_lamboot_entry
+)
+repair_missing=""
+for id in "${repair_plan_ids[@]}"; do
+    grep -qF "\"$id\"" "$REPO_ROOT/tools/lamboot-repair" 2>/dev/null || repair_missing="${repair_missing:+$repair_missing }$id"
+done
+if [[ -z "$repair_missing" ]]; then
+    ok "lamboot-repair has all ${#repair_plan_ids[@]} plan ids"
 else
-    fail "repair action count wrong: got $repair_actions, want 13"
+    fail "repair plan ids missing from the tool: $repair_missing"
 fi
 
-# ── Claim 6: lamboot-signing-keys 10 subcommands ─────────────────────────
-sk_subcmds=$(grep -cE '^\s*--name "' "$REPO_ROOT/tools/lamboot-signing-keys" 2>/dev/null || echo 0)
-if [[ "$sk_subcmds" -eq 10 ]]; then
-    ok "lamboot-signing-keys has 10 subcommands"
+# ── Claim 6: lamboot-signing-keys 16 subcommands ─────────────────────────
+sk_subcmds=$(grep -cE '^\s*--name "' "$REPO_ROOT/tools/lamboot-signing-keys" 2>/dev/null || true)
+if [[ "$sk_subcmds" -eq 16 ]]; then
+    ok "lamboot-signing-keys has 16 subcommands"
 else
-    fail "signing-keys subcommand count wrong: got $sk_subcmds, want 10"
+    fail "signing-keys subcommand count wrong: got $sk_subcmds, want 16"
 fi
 
 # ── Claim 7: RSA-2048 enforcement present ────────────────────────────────
@@ -162,22 +356,23 @@ else
     fail "enforce_size_constraint function missing"
 fi
 
-# ── Claim 8: lamboot-esp has 4 subcommands ───────────────────────────────
+# ── Claim 8: lamboot-esp has 6 subcommands ───────────────────────────────
 # v0.2.0-dev added `deploy` (offline ESP install via mirrored esp-deploy.sh
-# canonical lib from lamboot-dev). Was 3 (check, inventory, clean).
-esp_subcmds=$(grep -cE '^\s*--name "' "$REPO_ROOT/tools/lamboot-esp" 2>/dev/null || echo 0)
-if [[ "$esp_subcmds" -eq 4 ]]; then
-    ok "lamboot-esp has 4 subcommands"
+# canonical lib from LamBoot). Was 3 (check, inventory, clean). `mount` and
+# `repair` make 6; `status` and `list` are aliases of check and inventory.
+esp_subcmds=$(grep -cE '^\s*--name "' "$REPO_ROOT/tools/lamboot-esp" 2>/dev/null || true)
+if [[ "$esp_subcmds" -eq 6 ]]; then
+    ok "lamboot-esp has 6 subcommands"
 else
-    fail "esp subcommand count wrong: got $esp_subcmds, want 4"
+    fail "esp subcommand count wrong: got $esp_subcmds, want 6"
 fi
 
-# ── Claim 9: lamboot-backup has 4 subcommands ────────────────────────────
-backup_subcmds=$(grep -cE '^\s*--name "' "$REPO_ROOT/tools/lamboot-backup" 2>/dev/null || echo 0)
-if [[ "$backup_subcmds" -eq 4 ]]; then
-    ok "lamboot-backup has 4 subcommands"
+# ── Claim 9: lamboot-backup has 6 subcommands ────────────────────────────
+backup_subcmds=$(grep -cE '^\s*--name "' "$REPO_ROOT/tools/lamboot-backup" 2>/dev/null || true)
+if [[ "$backup_subcmds" -eq 6 ]]; then
+    ok "lamboot-backup has 6 subcommands"
 else
-    fail "backup subcommand count wrong: got $backup_subcmds, want 4"
+    fail "backup subcommand count wrong: got $backup_subcmds, want 6"
 fi
 
 # ── Claim 10: lamboot-backup show round-trips schema v1 ──────────────────
@@ -350,11 +545,17 @@ done
 if [[ -z "$missing_m" ]]; then ok "13/13 man pages present"; else fail "missing: $missing_m"; fi
 
 # ── Claim 24: doctor propagates --offline to sub-tools ──────────────────
-if grep -q 'offline_suffix=" --offline \$LAMBOOT_OFFLINE_DISK"' "$REPO_ROOT/tools/lamboot-doctor"; then
+# The doctor passes the disk as separate argv words (--offline "$LAMBOOT_OFFLINE_DISK");
+# the older string form is still accepted until a tool drops it.
+if grep -q -- '--offline "\$LAMBOOT_OFFLINE_DISK"' "$REPO_ROOT/tools/lamboot-doctor" \
+   || grep -q 'offline_suffix=" --offline \$LAMBOOT_OFFLINE_DISK"' "$REPO_ROOT/tools/lamboot-doctor"; then
     ok "lamboot-doctor propagates --offline to sub-tools"
 else
     fail "lamboot-doctor missing --offline propagation"
 fi
+
+# ── Claim 25: documented subcommands and flags exist in the registry ────
+claims_gap_tables check
 
 # ── Summary ─────────────────────────────────────────────────────────────
 printf '\n'

@@ -1,8 +1,7 @@
-.\" lamboot-backup(1) — auto-generated from help registry
-.\" Source: tools/lamboot-backup
-.\" Generated: 2026-12-02T15:07:54Z
-.\" DO NOT EDIT — regenerate via `make man` or `scripts/registry-to-man`.
-.TH "LAMBOOT-BACKUP" "1" "2026-12-02" "lamboot-backup 0.7.2" "lamboot-tools"
+.\" lamboot-backup(1): auto-generated from help registry
+.\" Source: the help registry of lamboot-backup
+.\" DO NOT EDIT: regenerate via `make man` or `scripts/registry-to-man`.
+.TH "LAMBOOT-BACKUP" "1" "2026-12-27" "lamboot-backup 0.8.0" "lamboot-tools"
 .SH NAME
 lamboot-backup \- part of the lamboot-tools suite
 .SH SYNOPSIS
@@ -21,7 +20,7 @@ at runtime.
 .SH SUBCOMMANDS
 .SS save
 .PP
-.I Snapshot current NVRAM state to a JSON file
+.I Snapshot the NVRAM boot configuration to a label or a file
 .PP
 .B Category:
 Backup
@@ -33,7 +32,7 @@ stable
 .PP
 .RS 4
 .nf
-lamboot\-backup save [FILE] [\-\-force] [\-\-vars\-file OVMF_VARS.fd] [\-\-offline DISK]
+lamboot\-backup save [LABEL|PATH] [\-\-output PATH] [\-\-force] [\-\-vars\-file OVMF_VARS.fd] [\-\-backup\-dir DIR]
 .fi
 .RE
 .PP
@@ -41,58 +40,87 @@ lamboot\-backup save [FILE] [\-\-force] [\-\-vars\-file OVMF_VARS.fd] [\-\-offli
 .PP
 .RS 4
 .TP
-.B FILE
-Output path (default: /var/backups/lamboot\-backup\-<run_id>.json)
+.B LABEL
+A name for the snapshot (letters, digits, dot, dash, underscore); it is saved as STORE/LABEL.json and an existing label exits 4
+.TP
+.B PATH
+A word with a slash or ending in .json is a file path instead
+.TP
+.B \-\-output PATH
+Write to PATH explicitly
 .TP
 .B \-\-force
-Overwrite existing FILE
+Overwrite an existing label or file
 .TP
 .B \-\-vars\-file PATH
-Read NVRAM from an OVMF_VARS.fd file (offline mode); requires virt\-fw\-vars
+Read the NVRAM from an OVMF_VARS.fd file (the offline form); needs virt\-fw\-vars
+.TP
+.B \-\-backup\-dir DIR
+Use DIR as the store
 .TP
 .B \-\-offline DISK
-Also mount DISK to capture LamBoot state files living on the ESP/root (optional; combine with \-\-vars\-file)
+With \-\-esp\-only, save the files of the ESP inside a stopped VM\(aqs disk image (attached read\-only); a VM\(aqs NVRAM is \-\-vars\-file
+.TP
+.B \-\-include\-esp
+Also save the EFI System Partition\(aqs files in a backup directory next to the snapshot (manifest of every file with its size, mode and SHA\-256, read back and compared)
+.TP
+.B \-\-esp\-only
+Save only the ESP, no NVRAM; LABEL names the backup directory
+.TP
+.B \-\-include\-disk
+Also save a gzip of the raw ESP partition (read it from an unmounted or read\-only ESP)
+.TP
+.B \-\-esp PATH
+The ESP\(aqs mount point (found by its mount point when you leave it out)
+.TP
+.B \-\-esp\-device PATH
+The ESP\(aqs partition device for \-\-include\-disk (the device mounted at the ESP when you leave it out)
+.TP
+.B \-\-encrypt\-to RECIPIENT
+Encrypt the ESP archive to an age or gpg recipient (age:RECIPIENT or gpg:RECIPIENT); refused when neither program is installed
 .RE
 .PP
 .B EXAMPLES
 .PP
 .RS 4
 .nf
+sudo lamboot\-backup save pre\-migration
+sudo lamboot\-backup save pre\-repair \-\-include\-esp
+sudo lamboot\-backup save esp\-copy \-\-esp\-only \-\-encrypt\-to age:age1qyq...
 sudo lamboot\-backup save
-sudo lamboot\-backup save /tmp/before\-migration.json
-lamboot\-backup save snap.json \-\-vars\-file /var/lib/vz/images/201/vm\-201\-disk\-0.fd
-lamboot\-backup save snap.json \-\-vars\-file /path/OVMF_VARS.fd \-\-offline /dev/pve/vm\-201\-disk\-1
+lamboot\-backup save /tmp/before\-migration.json
+lamboot\-backup save vm201 \-\-vars\-file /var/lib/vz/images/201/vm\-201\-disk\-0.fd
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Reads NVRAM via efibootmgr (online) or virt\-fw\-vars (offline via \-\-vars\-file). Never writes NVRAM; read\-only. LamBoot\-specific NVRAM vars (LamBootState, LamBootCrashCount) captured when present. Output is schema\-v1 JSON identical whether source is online or offline.
+Reads the NVRAM through efibootmgr (online) or virt\-fw\-vars (offline) and doesn\(aqt write it. With no argument the snapshot is saved in the store as RUN_ID.json. The store is /var/backups/lamboot, or the directory \-\-backup\-dir names. Writing the system store needs root; a PATH doesn\(aqt.
 .RE
 .PP
 .B OFFLINE:
 Yes \- supports \fB\-\-offline\fR \fIDISK\fR
 .br
 .B PRIVILEGE:
-Runs unprivileged
+Requires root only when it writes the system store, /var/backups/lamboot (a PATH or a \-\-backup\-dir you own needs none)
 .PP
 .B SEE ALSO
 .PP
 .RS 4
-restore, show, list
+restore,show,list,verify
 .RE
 .PP
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-backup/
 .UE
 .RE
 .PP
 .SS restore
 .PP
-.I Apply a snapshot (boot order + timeout) to NVRAM
+.I Put a snapshot back (the boot order, the timeout and, with \-\-include\-entries, the entries)
 .PP
 .B Category:
 Backup
@@ -104,7 +132,7 @@ stable
 .PP
 .RS 4
 .nf
-lamboot\-backup restore FILE [\-\-force] [\-\-include\-entries] [\-\-vars\-file OVMF_VARS.fd]
+lamboot\-backup restore ID|LABEL|PATH [\-\-include\-entries] [\-\-dry\-run] [\-\-yes|\-\-force] [\-\-vars\-file OVMF_VARS.fd]
 .fi
 .RE
 .PP
@@ -112,33 +140,64 @@ lamboot\-backup restore FILE [\-\-force] [\-\-include\-entries] [\-\-vars\-file 
 .PP
 .RS 4
 .TP
-.B FILE
-Snapshot JSON to restore from
-.TP
-.B \-\-force
-Skip interactive confirmation
+.B ID
+A run id, a label or a path to a snapshot
 .TP
 .B \-\-include\-entries
-Also attempt to re\-create missing entries (experimental)
+Recreate boot entries that were deleted, with their options, under their original numbers where those are free
+.TP
+.B \-\-force
+Answer the confirmation, as in 0.9.2 (like \-\-yes); with \-\-include\-disk it overrides a PARTUUID mismatch instead. It doesn\(aqt let an empty boot order through
+.TP
+.B \-\-yes
+Answer the confirmation, so a script needs no stdin (\-\-auto alone doesn\(aqt)
 .TP
 .B \-\-vars\-file PATH
-Write NVRAM to an OVMF_VARS.fd file (offline mode); requires virt\-fw\-vars
+Write an OVMF_VARS.fd file (the offline form); needs virt\-fw\-vars
+.TP
+.B \-\-include\-esp
+Also restore the ESP\(aqs files from the backup directory of the same snapshot; the current ESP is saved first
+.TP
+.B \-\-esp\-only
+Restore only the ESP files
+.TP
+.B \-\-offline DISK
+With \-\-esp\-only, restore the files onto the ESP inside a stopped VM\(aqs disk image (attached read\-write for the ESP only, the current files saved first); a VM\(aqs NVRAM is \-\-vars\-file
+.TP
+.B \-\-include\-disk
+Restore the raw partition image instead of the files (needs \-\-esp\-device, an unmounted partition of the same size)
+.TP
+.B \-\-esp PATH
+The ESP\(aqs mount point
+.TP
+.B \-\-esp\-device PATH
+The partition to write the raw image to
+.TP
+.B \-\-identity FILE
+The age identity file for an encrypted ESP archive
+.TP
+.B \-\-prune
+Remove ESP files the snapshot doesn\(aqt have (they are kept by default)
 .RE
 .PP
 .B EXAMPLES
 .PP
 .RS 4
 .nf
-sudo lamboot\-backup restore /tmp/before\-migration.json
-sudo lamboot\-backup restore \-\-dry\-run snapshot.json
-lamboot\-backup restore snap.json \-\-vars\-file /var/lib/vz/images/201/vm\-201\-disk\-0.fd
+sudo lamboot\-backup restore pre\-migration
+sudo lamboot\-backup restore pre\-repair \-\-include\-esp \-\-dry\-run
+sudo lamboot\-backup restore pre\-migration \-\-dry\-run
+sudo lamboot\-backup restore pre\-migration \-\-include\-entries
+sudo lamboot\-backup restore pre\-migration \-\-yes
+sudo lamboot\-backup restore /var/backups/lamboot/pre\-migration.json \-\-force
+lamboot\-backup restore vm201 \-\-vars\-file /var/lib/vz/images/201/vm\-201\-disk\-0.fd
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Restores BootOrder + Timeout (+ entries with \-\-include\-entries). Writes NVRAM via efibootmgr (online) or virt\-fw\-vars (offline via \-\-vars\-file). Requires root for online write.
+Saves the current state first (a label named pre\-restore\-RUN_ID and a backup directory) so a restore can be undone. The prompt wants the word restore typed (overwrite for a raw ESP image) unless \-\-yes or \-\-force answers it (\-\-force as in 0.9.2, except for a raw ESP image where it overrides a PARTUUID mismatch and \-\-yes is the answer), so a script needs no stdin; \-\-auto alone doesn\(aqt. \-\-force and \-\-yes don\(aqt let an empty boot order through. Exit codes: 0 restored, 2 restored but some entries from the snapshot can\(aqt come back, 3 nothing to change, 4 refused before any write (empty order, bad checksum), 5 not confirmed (no \-\-yes or \-\-force, and the word wasn\(aqt typed), 6 not applicable, 7 not root, 8 another run holds the lock. Entries that no longer exist are reported and aren\(aqt an error. Without \-\-include\-entries the order of the entries that still exist is restored and the exit code is 2. An entry counts as the saved one when its partition, loader path and options agree, whatever its number; entries in the order now that the saved one doesn\(aq\\\(aq\(aqt have stay, behind it. A restore that would leave the boot order empty is refused with exit 4 before anything is written. \-\-dry\-run says what would be done and writes nothing. Entries the firmware created itself can\(aqt be recreated; the firmware rebuilds them.
 .RE
 .PP
 .B OFFLINE:
@@ -150,19 +209,19 @@ Requires root (sudo)
 .B SEE ALSO
 .PP
 .RS 4
-save, show
+save,show,verify
 .RE
 .PP
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-backup/
 .UE
 .RE
 .PP
 .SS show
 .PP
-.I Display snapshot contents (human or \-\-json)
+.I Display a snapshot (human or \-\-json)
 .PP
 .B Category:
 Backup
@@ -174,7 +233,7 @@ stable
 .PP
 .RS 4
 .nf
-lamboot\-backup show FILE [\-\-json]
+lamboot\-backup show ID|LABEL|PATH [\-\-json] [\-\-backup\-dir DIR]
 .fi
 .RE
 .PP
@@ -182,23 +241,23 @@ lamboot\-backup show FILE [\-\-json]
 .PP
 .RS 4
 .TP
-.B FILE
-Snapshot JSON to display
+.B ID
+A run id, a label or a path
 .RE
 .PP
 .B EXAMPLES
 .PP
 .RS 4
 .nf
-lamboot\-backup show /var/backups/lamboot\-backup\-2026\-04\-22...json
-lamboot\-backup show snap.json \-\-json
+lamboot\-backup show pre\-migration
+lamboot\-backup show /var/backups/lamboot/pre\-migration.json \-\-json
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Read\-only; runs unprivileged. With \-\-json, passes through the snapshot file verbatim (validated against schema v1).
+Read\-only. With \-\-json the snapshot is passed through byte for byte.
 .RE
 .PP
 .B OFFLINE:
@@ -210,19 +269,19 @@ Runs unprivileged
 .B SEE ALSO
 .PP
 .RS 4
-save, list
+save,list
 .RE
 .PP
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-backup/
 .UE
 .RE
 .PP
 .SS list
 .PP
-.I List snapshots in /var/backups/
+.I List the backups in the store
 .PP
 .B Category:
 Backup
@@ -234,7 +293,7 @@ stable
 .PP
 .RS 4
 .nf
-lamboot\-backup list [\-\-json]
+lamboot\-backup list [\-\-json] [\-\-backup\-dir DIR]
 .fi
 .RE
 .PP
@@ -243,15 +302,15 @@ lamboot\-backup list [\-\-json]
 .RS 4
 .nf
 lamboot\-backup list
-lamboot\-backup list \-\-json 
- jq .
+lamboot\-backup list \-\-backup\-dir /mnt/var/backups/lamboot/
+lamboot\-backup list \-\-json
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Enumerates /var/backups/lamboot\-backup\-*.json sorted by timestamp (newest first).
+Lists the label snapshots in the store, the per\-run backup directories of every lamboot tool (/var/backups/lamboot\-TOOL\-RUNID) and the legacy /var/backups/lamboot\-backup\-RUNID.json files, newest first, with the id, label, date, tool, whether it verifies. As root on live media, without \-\-backup\-dir, it also lists the copies of to\-uefi backups on converted disks, which it mounts read\-only to read.
 .RE
 .PP
 .B OFFLINE:
@@ -263,58 +322,289 @@ Runs unprivileged
 .B SEE ALSO
 .PP
 .RS 4
-save, show
+save,show,verify
 .RE
 .PP
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-backup/
 .UE
 .RE
 .PP
+.SS verify
+.PP
+.I Check that a snapshot or a backup directory is intact
+.PP
+.B Category:
+Backup
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-backup verify ID|LABEL|PATH [\-\-backup\-dir DIR]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B ID
+A run id, a label or a path
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-backup verify pre\-migration
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+A snapshot carries its own SHA\-256, so a changed byte fails. A backup directory is checked against its manifest, SUCCESS.flag and SHA256SUMS. Exit 0 intact, 2 a checksum doesn\(aqt match, 4 the structure is invalid. A snapshot from lamboot\-backup 0.9.2 or earlier has no checksum, so only its structure is checked, and the result says so.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+save,list
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-backup/
+.UE
+.RE
+.PP
+.SS delete
+.PP
+.I Delete a backup from the store
+.PP
+.B Category:
+Backup
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-backup delete ID|LABEL [\-\-force] [\-\-backup\-dir DIR]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B ID
+A run id or a label; a path is refused
+.TP
+.B \-\-force
+Allow deleting the newest successful backup of a tool
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-backup delete pre\-migration
+sudo lamboot\-backup delete pre\-migration \-\-yes
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Only items inside the store are deleted. The prompt wants the word delete typed unless \-\-yes answers it; \-\-force doesn\(aqt, it only lifts the newest\-backup protection. The newest successful backup directory of each tool is protected unless \-\-force. Every deletion is recorded in delete.log in the store.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+list,verify
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-backup/
+.UE
+.RE
+.PP
+.SH OPTIONS
+Each option is listed once. A subcommand's own entry above shows the options it takes.
+.TP
+.B \-\-output PATH
+Write to PATH explicitly
+.TP
+.B \-\-force
+Overwrite an existing label or file
+.br
+Taken by: save, restore, delete.
+.TP
+.B \-\-vars\-file PATH
+Read the NVRAM from an OVMF_VARS.fd file (the offline form); needs virt\-fw\-vars
+.br
+Taken by: save, restore.
+.TP
+.B \-\-backup\-dir DIR
+Use DIR as the store
+.TP
+.B \-\-offline DISK
+With \-\-esp\-only, save the files of the ESP inside a stopped VM\(aqs disk image (attached read\-only); a VM\(aqs NVRAM is \-\-vars\-file
+.br
+Taken by: save, restore.
+.TP
+.B \-\-include\-esp
+Also save the EFI System Partition\(aqs files in a backup directory next to the snapshot (manifest of every file with its size, mode and SHA\-256, read back and compared)
+.br
+Taken by: save, restore.
+.TP
+.B \-\-esp\-only
+Save only the ESP, no NVRAM; LABEL names the backup directory
+.br
+Taken by: save, restore.
+.TP
+.B \-\-include\-disk
+Also save a gzip of the raw ESP partition (read it from an unmounted or read\-only ESP)
+.br
+Taken by: save, restore.
+.TP
+.B \-\-esp PATH
+The ESP\(aqs mount point (found by its mount point when you leave it out)
+.br
+Taken by: save, restore.
+.TP
+.B \-\-esp\-device PATH
+The ESP\(aqs partition device for \-\-include\-disk (the device mounted at the ESP when you leave it out)
+.br
+Taken by: save, restore.
+.TP
+.B \-\-encrypt\-to RECIPIENT
+Encrypt the ESP archive to an age or gpg recipient (age:RECIPIENT or gpg:RECIPIENT); refused when neither program is installed
+.TP
+.B \-\-include\-entries
+Recreate boot entries that were deleted, with their options, under their original numbers where those are free
+.TP
+.B \-\-yes
+Answer the confirmation, so a script needs no stdin (\-\-auto alone doesn\(aqt)
+.TP
+.B \-\-identity FILE
+The age identity file for an encrypted ESP archive
+.TP
+.B \-\-prune
+Remove ESP files the snapshot doesn\(aqt have (they are kept by default)
+.SH EXAMPLES
+.SS save
+.nf
+sudo lamboot\-backup save pre\-migration
+sudo lamboot\-backup save pre\-repair \-\-include\-esp
+sudo lamboot\-backup save esp\-copy \-\-esp\-only \-\-encrypt\-to age:age1qyq...
+sudo lamboot\-backup save
+lamboot\-backup save /tmp/before\-migration.json
+lamboot\-backup save vm201 \-\-vars\-file /var/lib/vz/images/201/vm\-201\-disk\-0.fd
+.fi
+.SS restore
+.nf
+sudo lamboot\-backup restore pre\-migration
+sudo lamboot\-backup restore pre\-repair \-\-include\-esp \-\-dry\-run
+sudo lamboot\-backup restore pre\-migration \-\-dry\-run
+sudo lamboot\-backup restore pre\-migration \-\-include\-entries
+sudo lamboot\-backup restore pre\-migration \-\-yes
+sudo lamboot\-backup restore /var/backups/lamboot/pre\-migration.json \-\-force
+lamboot\-backup restore vm201 \-\-vars\-file /var/lib/vz/images/201/vm\-201\-disk\-0.fd
+.fi
+.SS show
+.nf
+lamboot\-backup show pre\-migration
+lamboot\-backup show /var/backups/lamboot/pre\-migration.json \-\-json
+.fi
+.SS list
+.nf
+lamboot\-backup list
+lamboot\-backup list \-\-backup\-dir /mnt/var/backups/lamboot/
+lamboot\-backup list \-\-json
+.fi
+.SS verify
+.nf
+lamboot\-backup verify pre\-migration
+.fi
+.SS delete
+.nf
+sudo lamboot\-backup delete pre\-migration
+sudo lamboot\-backup delete pre\-migration \-\-yes
+.fi
 .SH GLOBAL FLAGS
 Every subcommand accepts these universal flags (documented in
 .BR lamboot-tools (7)):
 .TP
-.BR \-\-help ", " \-h
-Show inline help
+.B \-\-help, \-h
+Show this help
 .TP
 .B \-\-version
-Print tool and toolkit version
+Print tool + toolkit version
 .TP
 .B \-\-json
-Emit unified JSON output (schema v1)
+Emit unified JSON output
 .TP
-.B \-\-json-schema
+.B \-\-json\-schema
 Print the JSON schema this tool emits
 .TP
-.BR \-\-verbose ", " \-v
-Informational output beyond the default
+.B \-\-verbose, \-v
+Informational output beyond default
 .TP
-.BR \-\-quiet ", " \-q
+.B \-\-quiet, \-q
 Only warnings and errors
 .TP
-.B \-\-no-color
-Disable ANSI color (auto on non-TTY)
+.B \-\-no\-color
+Disable ANSI color (auto on non\-TTY)
 .TP
-.B \-\-dry-run
+.B \-\-dry\-run
 Print planned actions without executing
 .TP
-.BR \-\-yes ", " \-y
-Answer yes to interactive prompts
-.TP
-.B \-\-force
-Skip safety checks (per-subcommand semantics)
+.B \-\-yes, \-y
+Answer the confirmation of the operation you named
 .TP
 .B \-\-auto
-Non-interactive full automation (implies \fB\-\-yes\fR)
+Run routine steps unattended; it doesn\(aqt answer that confirmation unless the command says so
 .TP
-.BI \-\-offline " DISK"
-Operate on an unmounted disk or image
+.B \-\-force
+Answer routine questions (see each command for what else it does)
 .TP
-.B \-\-suggest-next-command
-Print the recommended follow-up command
+.B \-\-offline DISK
+Operate on an unmounted disk or image, where a command has an offline form. A VM\(aqs disk needs the VM off, on every node of a cluster
+.TP
+.B \-\-backup\-dir DIR
+Where backups go, for commands that make one
+.TP
+.B \-\-with\-remediation
+Show the full remediation of each finding
+.TP
+.B \-\-suggest\-next\-command
+Print the recommended follow\-up command (changes nothing)
 .SH EXIT STATUS
 .TP
 .B 0
@@ -340,6 +630,12 @@ Operation does not apply to this system
 .TP
 .B 7
 Required tool or capability is missing
+.TP
+.B 8
+Another lamboot run holds the lock
+.TP
+.B 127
+The shared library couldn't be loaded
 .SH FILES
 .TP
 .I /usr/lib/lamboot-tools/lamboot-toolkit-lib.sh

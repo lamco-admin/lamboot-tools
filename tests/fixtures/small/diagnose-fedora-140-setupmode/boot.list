@@ -1,0 +1,4 @@
+boot/initramfs-7.2.11-300.fc45.x86_64.img
+boot/vmlinuz-7.2.11-300.fc45.x86_64
+boot/vmlinuz-0-rescue-5ee4f40c1034406fbd6d610e8299eeba
+boot/initramfs-0-rescue-5ee4f40c1034406fbd6d610e8299eeba.img

@@ -12,16 +12,16 @@ setup() {
 }
 
 teardown() {
-    [ -n "${TMP_FILE:-}" ] && [ -f "$TMP_FILE" ] && rm -f "$TMP_FILE"
+    [ -z "${TMP_FILE:-}" ] || rm -f "$TMP_FILE"
 }
 
 require_jq() {
-    command -v jq >/dev/null 2>&1 || skip "jq not installed"
+    lbt_need jq
 }
 
 require_efi() {
     [ -d /sys/firmware/efi ] || skip "not running on UEFI"
-    command -v efibootmgr >/dev/null 2>&1 || skip "efibootmgr not installed"
+    lbt_need efibootmgr
 }
 
 @test "backup --version prints tool + toolkit version" {
@@ -31,20 +31,19 @@ require_efi() {
     [[ "$output" == *"lamboot-tools"* ]]
 }
 
-@test "backup help lists all four subcommands" {
+@test "backup help lists all six subcommands" {
     run "$TOOL" help
     [ "$status" -eq 0 ]
-    [[ "$output" == *"save"* ]]
-    [[ "$output" == *"restore"* ]]
-    [[ "$output" == *"show"* ]]
-    [[ "$output" == *"list"* ]]
+    for sub in save restore show list verify delete; do
+        [[ "$output" == *"$sub"* ]]
+    done
 }
 
 @test "backup help save shows detail" {
     run "$TOOL" help save
     [ "$status" -eq 0 ]
     [[ "$output" == *"SYNTAX"* ]]
-    [[ "$output" == *"FILE"* ]]
+    [[ "$output" == *"LABEL"* ]]
 }
 
 @test "backup help restore shows detail" {
@@ -109,9 +108,12 @@ require_efi() {
 
 @test "backup save --dry-run does not write file" {
     require_efi
+    # a dry run now reports an existing file as the real run would (exit 4),
+    # so the test names a path that doesn't exist yet
+    rm -f "$TMP_FILE"
     run "$TOOL" save --dry-run "$TMP_FILE"
     [ "$status" -eq 0 ]
-    [ ! -f "$TMP_FILE" ] || [ ! -s "$TMP_FILE" ]
+    [ ! -e "$TMP_FILE" ]
 }
 
 @test "backup save refuses to overwrite without --force" {
@@ -192,4 +194,11 @@ require_efi() {
     local shown
     shown=$(printf '%s\n' "$output" | grep -cE '^[[:space:]]+Boot[0-9A-Fa-f]{4}')
     [ "$shown" -eq "$expected_count" ]
+}
+
+@test "the registry says save needs root only for the system store" {
+    run env LAMBOOT_LIB_DIR="$BATS_TEST_DIRNAME/../lib" "$TOOL" --dump-registry
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.subcommands[] | select(.name == "save") | .requires_root == false and (.requires_root_when | test("/var/backups/lamboot"))' >/dev/null
+    echo "$output" | jq -e '.subcommands[] | select(.name == "restore") | .requires_root == true' >/dev/null
 }

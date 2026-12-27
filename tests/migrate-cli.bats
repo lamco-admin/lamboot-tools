@@ -14,7 +14,7 @@ setup() {
 }
 
 require_jq() {
-    command -v jq >/dev/null 2>&1 || skip "jq not installed"
+    lbt_need jq
 }
 
 @test "migrate --version prints tool + toolkit version" {
@@ -118,16 +118,17 @@ require_jq() {
 
 @test "migrate verify runs unprivileged (read-only)" {
     run "$TOOL" verify
-    # Exit is 0 (all pass) or 2 (partial — expected on dev machines that aren't
-    # in post-migration state). Must not be prerequisite_missing or error.
-    [ "$status" -eq 0 ] || [ "$status" -eq 2 ]
+    # 0 (all pass), 2 (a check failed: expected on dev machines that aren't in
+    # post-migration state) or 7 (checks that need root or a tool couldn't be
+    # evaluated, which is not a pass). Never 1: that would be a crash.
+    [ "$status" -eq 0 ] || [ "$status" -eq 2 ] || [ "$status" -eq 7 ]
 }
 
 @test "migrate verify --json produces findings for 11 checks" {
     require_jq
     run --separate-stderr "$TOOL" verify --json
-    # Status may be 0 or 2
-    [ "$status" -eq 0 ] || [ "$status" -eq 2 ]
+    # Status may be 0, 2, or 7 (checks that couldn't be evaluated without root)
+    [ "$status" -eq 0 ] || [ "$status" -eq 2 ] || [ "$status" -eq 7 ]
     local count
     count=$(echo "$output" | jq '.findings | length')
     # Allow for skipped checks that consolidate, but expect close to 11

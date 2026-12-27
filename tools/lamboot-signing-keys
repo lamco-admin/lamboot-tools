@@ -2,7 +2,7 @@
 # lamboot-signing-keys — Secure Boot key lifecycle helper
 #
 # Dual-mode per founder decision Q1=Scope3: covers both release-engineering
-# (lamboot-dev/KEY-GENERATION.md procedures) and user-facing Secure Boot key
+# (LamBoot's key generation procedures) and user-facing Secure Boot key
 # management (mokutil/OVMF vars/sbsign wrappers).
 #
 # RSA-2048 enforcement on db / MOK-bound keys per Debian bug #1013320.
@@ -10,21 +10,70 @@
 #
 # Part of the lamboot-tools suite (SPEC-LAMBOOT-TOOLKIT-V1.md §3.1).
 
+# The library runs as root, so it is loaded only from a directory no other user
+# can write to (a hostile LAMBOOT_LIB_DIR under sudo -E would be code execution
+# as root). The function below is the same text as lamboot_path_trusted in
+# lib/lamboot-toolkit-lib.sh; tests/lib-trust.bats fails when the two differ.
+lamboot_path_trusted() {
+    local p="${1:-}" mode="${2:-}" real cur st owner perms
+    [[ -n "$p" ]] || return 1
+    if [[ -z "$mode" ]]; then
+        if [[ $EUID -eq 0 ]]; then mode=strict; else mode=lenient; fi
+    fi
+    real=$(realpath -e -- "$p" 2>/dev/null) || return 1
+    cur="$real"
+    while :; do
+        st=$(stat -c '%u %a' -- "$cur" 2>/dev/null) || return 1
+        owner=${st% *}
+        perms=$(( 8#${st#* } ))
+        if [[ "$mode" == strict ]]; then
+            [[ "$owner" == 0 ]] || return 1
+        else
+            [[ "$owner" == 0 || "$owner" == "$EUID" ]] || return 1
+        fi
+        if (( perms & 2 )) || { [[ "$mode" == strict ]] && (( perms & 16 )); }; then
+            if [[ "$cur" == "$real" ]] || (( ! (perms & 512) )); then
+                return 1
+            fi
+        fi
+        [[ "$cur" == / ]] && break
+        cur=$(dirname -- "$cur")
+    done
+    return 0
+}
+
+lamboot_require_trusted_lib_dir() {
+    if ! lamboot_path_trusted "$1"; then
+        printf '%s: refusing to load the library from %s: the directory or a file in it is missing or writable by other users\n' "${0##*/}" "$1" >&2
+        return 1
+    fi
+}
+
+_lamboot_lib_dir="${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}"
+if [[ ! -r "$_lamboot_lib_dir/lamboot-toolkit-lib.sh" ]]; then
+    echo "${0##*/}: can't load lamboot-toolkit-lib.sh from $_lamboot_lib_dir; the installation is incomplete" >&2
+    exit 127
+fi
+lamboot_require_trusted_lib_dir "$_lamboot_lib_dir" || exit 7
 # shellcheck source=../lib/lamboot-toolkit-lib.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-lib.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-lib.sh"
 # shellcheck source=../lib/lamboot-toolkit-help.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-help.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-help.sh"
+# Without the library the functions below don't exist, and argument parsing
+# would spin forever on "command not found".
+declare -F die >/dev/null || { echo "${0##*/}: can't load lamboot-toolkit-lib.sh from ${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}; the installation is incomplete" >&2; exit 127; }
 
 LAMBOOT_TOOL_NAME="lamboot-signing-keys"
-LAMBOOT_TOOL_VERSION="0.7.2"
-
-readonly DOC_BASE="https://github.com/lamco-admin/lamboot-tools"
+LAMBOOT_TOOL_VERSION="0.8.0"
 
 OPT_SUBCOMMAND=""
 OPT_MODE="auto"
 OPT_TYPE="db"
 OPT_SIZE=""
 OPT_CN=""
+OPT_CN_PREFIX=""
+OPT_TEMPLATE=""
+OPT_VARS_FILE=""
 OPT_DAYS=""
 OPT_OUTPUT=""
 OPT_OUTPUT_DIR=""
@@ -41,6 +90,18 @@ OPT_OLD_KEY=""           # rotate: existing key being retired
 OPT_OLD_CERT=""          # rotate: existing cert being retired
 OPT_PARENT_KEY=""        # rotate: parent key used to cross-sign new cert
 OPT_PARENT_CERT=""       # rotate: parent cert used to cross-sign new cert
+OPT_ORG=""               # --org: the subject's O=
+SK_EMBEDDED=0            # 1 when another subcommand runs do_generate as a step
+OPT_SET=0                # generate --set: the whole PK, KEK, db set
+OPT_KEYS_DIR=""          # export, backup, restore-backup: where the keys are
+OPT_EXPORT_TYPE=""       # export --type (empty means all)
+OPT_FORMAT=""            # export --format
+OPT_SETUP_MODE=0         # enroll --setup-mode (not built; refused)
+OPT_COMPONENT=""         # sbat-bump --component
+OPT_LEVEL_OUT=""         # sbat-bump --level-out
+OPT_REASON=""            # sbat-bump --reason
+OPT_ENGINE=""            # --engine NAME (pass-through to sbsign)
+OPT_KEY_URI=""           # --key-uri URI (the engine's name for the key)
 
 # ── Help registry ────────────────────────────────────────────────────────
 
@@ -49,27 +110,34 @@ _register_subcommands() {
         --name "generate" \
         --category "Keys" \
         --summary "Generate a signing keypair + cert" \
-        --syntax "lamboot-signing-keys generate [--type db|kek|pk] [--size N] [--cn NAME] [--days N] [--output PREFIX]" \
-        --arg "--type db|kek|pk:Key role (default: db)" \
-        --arg "--size N:RSA key size (default: 2048 for db, 4096 for pk/kek)" \
+        --syntax "lamboot-signing-keys generate [--type db|kek|pk] [--size 2048|4096] [--cn NAME] [--org NAME] [--days N] [--output PREFIX | --output-dir DIR] [--passphrase SOURCE] [--mode user|release-eng] [--force-4096] [--set]" \
+        --arg "--type NAME:Key role: db, kek or pk (default: db)" \
+        --arg "--size N:RSA key size, 2048 or 4096 (default: 2048 for db, 4096 for pk/kek)" \
         --arg "--cn NAME:Subject CommonName" \
         --arg "--days N:Validity (default: 1095 for db, 3650 for pk/kek)" \
+        --arg "--org NAME:The subject's organization (O=); the CommonName stays --cn" \
         --arg "--output PREFIX:Output prefix; produces PREFIX.key + PREFIX.crt + PREFIX.der (default: ./<type>)" \
-        --arg "--force-4096:Override RSA-2048 constraint for db (dangerous; shim freezes per Debian #1013320)" \
+        --arg "--output-dir DIR:Put TYPE.key, TYPE.crt and TYPE.der in DIR (refused when DIR is open to group or others: a key directory is 0700, for example /etc/lamboot/keys)" \
+        --arg "--set:Generate the whole PK, KEK and db set (the same as generate-hierarchy; the files are PK.key, PK.crt, PK.der, KEK.* and db.*)" \
+        --arg "--force-4096:Override RSA-2048 constraint for db and MOK enrollment (dangerous; shim freezes per Debian #1013320)" \
+        --arg "--passphrase SOURCE:How the key's passphrase is supplied: prompt (default; needs a terminal on standard input, and --yes or --auto refuse it), file:PATH, fd:N or env:VAR (the weakest: visible in /proc/PID/environ). A literal passphrase is refused" \
+        --arg "--passphrase-file PATH:The same as --passphrase file:PATH" \
+        --arg "--mode NAME:user or release-eng. user keeps keys under ~/.local/share/lamboot/keys, release-eng under ./keys-gen; with no flag the subcommand decides and ./TYPE is the default" \
+        --arg "--force:Move existing key files aside with a timestamp instead of refusing (exit 4)" \
         --example "lamboot-signing-keys generate --type db --cn 'My db Key 2026'" \
+        --example "lamboot-signing-keys generate --type db --passphrase file:/root/db.pass" \
         --example "lamboot-signing-keys generate --type pk --output /tmp/mypk" \
-        --notes "RSA-2048 is enforced for db keys because Debian bug #1013320 causes shim to freeze verifying RSA-4096 MOK certs. RSA-4096 is safe for PK/KEK. Private key is 0600; cert is 0644." \
+        --notes "RSA-2048 is enforced for db keys because Debian bug #1013320 causes shim to freeze verifying RSA-4096 MOK certs. RSA-4096 is safe for PK/KEK. Private key is 0600 (AES-256 encrypted); cert is 0644. Refuses to overwrite existing .key, .crt or .der files (exit 4; --force renames them aside with a timestamp). The passphrase never appears on a command line." \
         --offline-capable "false" \
         --requires-root "false" \
         --see-also "inspect, mok-enroll, status" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "experimental"
 
     register_subcommand \
         --name "rotate" \
         --category "Keys" \
         --summary "Rotate a db/kek/pk keypair, cross-signing with the parent key" \
-        --syntax "lamboot-signing-keys rotate TYPE --old-key K --old-cert C [--new-cn NAME] [--parent-key K --parent-cert C] [--output-dir DIR]" \
+        --syntax "lamboot-signing-keys rotate TYPE --old-key K --old-cert C [--new-cn NAME] [--parent-key K --parent-cert C] [--output-dir DIR] [--passphrase SOURCE]" \
         --arg "TYPE:db | kek | pk" \
         --arg "--old-key PATH:Existing private key being rotated" \
         --arg "--old-cert PATH:Existing cert being rotated" \
@@ -77,57 +145,57 @@ _register_subcommands() {
         --arg "--parent-key PATH:Parent private key for cross-sign (KEK for db rotation, PK for KEK rotation). Optional; if absent, rotation produces a self-signed new cert and emits a warning." \
         --arg "--parent-cert PATH:Parent cert for cross-sign (must match --parent-key)" \
         --arg "--output-dir DIR:Rotation artifacts directory (default: ./rotation-TYPE-YYYYMMDD-HHMMSS)" \
-        --example "sudo lamboot-signing-keys rotate db --old-key keys/db.key --old-cert keys/db.crt --parent-key keys/kek.key --parent-cert keys/kek.crt" \
-        --example "sudo lamboot-signing-keys rotate kek --old-key keys/kek.key --old-cert keys/kek.crt --parent-key keys/pk.key --parent-cert keys/pk.crt" \
-        --example "sudo lamboot-signing-keys rotate pk --old-key keys/pk.key --old-cert keys/pk.crt" \
-        --notes "Generates a new keypair with the same RSA size + validity defaults as generate, then cross-signs the new cert with the parent key (db←KEK, KEK←PK, PK←self). Produces a timestamped rotation directory containing old + new keypairs, a transition manifest, and re-enrollment instructions. Both old and new keys remain valid during the transition window; stragglers can be re-signed with either old or new db until distribution completes. See KEY-GENERATION.md §6.1." \
+        --example "lamboot-signing-keys rotate db --old-key keys/db.key --old-cert keys/db.crt --parent-key keys/kek.key --parent-cert keys/kek.crt" \
+        --example "lamboot-signing-keys rotate kek --old-key keys/kek.key --old-cert keys/kek.crt --parent-key keys/pk.key --parent-cert keys/pk.crt" \
+        --example "lamboot-signing-keys rotate pk --old-key keys/pk.key --old-cert keys/pk.crt" \
+        --notes "Generates a new keypair with the same RSA size + validity defaults as generate, then cross-signs the new cert with the parent key (db←KEK, KEK←PK, PK←self). Produces a timestamped rotation directory containing old + new keypairs, a transition manifest, and re-enrollment instructions. Both old and new keys remain valid during the transition window; stragglers can be re-signed with either old or new db until distribution completes. See KEY-GENERATION.md §6.1. Needs no root: it only writes the rotation directory. --passphrase protects the new key; an encrypted old or parent key asks for its passphrase on the terminal." \
         --offline-capable "false" \
         --requires-root "false" \
         --see-also "generate, generate-hierarchy, mok-enroll" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "experimental"
 
     register_subcommand \
         --name "inspect" \
         --category "Keys" \
         --summary "Display cert subject, algorithm, key size, validity" \
-        --syntax "lamboot-signing-keys inspect KEYFILE_OR_CERT [--json]" \
+        --syntax "lamboot-signing-keys inspect KEYFILE_OR_CERT [--passphrase SOURCE] [--json]" \
         --arg "KEYFILE_OR_CERT:Path to .key, .crt, .der, or .pem" \
+        --arg "--passphrase SOURCE:Read the size of an encrypted private key: file:PATH, fd:N or env:VAR (without it the key is reported as encrypted)" \
         --example "lamboot-signing-keys inspect /etc/keys/db.crt" \
         --example "lamboot-signing-keys inspect myKey.der --json" \
-        --notes "Parses via openssl. Warns on RSA-4096 leaf certs, expiring certs (<90 days), or inconsistent CA flags." \
+        --notes "Parses via openssl. Warns on RSA-4096 leaf certs, expiring certs (<90 days), and inconsistent CA flags (CA:TRUE without keyCertSign, or keyCertSign on a CA:FALSE cert). An expired certificate is an error finding and exits 2. An encrypted private key is recognized; --passphrase SOURCE reads its size." \
         --offline-capable "false" \
         --requires-root "false" \
         --see-also "generate" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "experimental"
 
     register_subcommand \
         --name "status" \
         --category "Keys" \
-        --summary "Show current Secure Boot state + enrolled certs" \
-        --syntax "lamboot-signing-keys status [--json]" \
+        --summary "Show current Secure Boot state, firmware key databases and MOK certs" \
+        --syntax "lamboot-signing-keys status [--cert CERT] [--offline DISK [--vars-file FILE]] [--json]" \
+        --arg "--cert CERT:Also say whether this certificate is enrolled in MOK, staged for the next boot, or neither, from mokutil's lists (the check after the MokManager reboot; reading them may need root)" \
+        --arg "--offline DISK:Read the state of an unmounted disk or image: its ESP binaries' signatures and, with --vars-file, its variable store (needs root)" \
+        --arg "--vars-file FILE:The guest's OVMF_VARS image, for PK, KEK, db, dbx and Setup Mode facts (with --offline)" \
         --example "lamboot-signing-keys status" \
         --example "sudo lamboot-signing-keys status" \
-        --notes "Reads /sys/firmware/efi/efivars/{SecureBoot,SetupMode,AuditMode}-*. Runs mokutil --list-enrolled if available." \
-        --offline-capable "false" \
+        --notes "Reads /sys/firmware/efi/efivars/{SecureBoot,SetupMode,AuditMode}-* and the PK, KEK, db and dbx signature lists, with each certificate's subject and end date, a count of hashes, and which Microsoft 2023 certificates are present. Counts the MOK list with mokutil if available (an empty list is normal when the machine booted without shim). Shows the effective --mode as the tool mode, apart from the firmware mode. With --offline it reads the disk's ESP and the --vars-file image instead and touches nothing of the running host's firmware." \
+        --offline-capable "true" \
         --requires-root "false" \
         --see-also "mok-list, mok-enroll" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "experimental"
 
     register_subcommand \
         --name "mok-enroll" \
         --category "User MOK" \
         --summary "Stage a cert for MOK enrollment (user-mode)" \
-        --syntax "lamboot-signing-keys mok-enroll CERT" \
+        --syntax "lamboot-signing-keys mok-enroll CERT [--force-4096]" \
         --arg "CERT:Path to cert to enroll (.der or .crt)" \
         --example "sudo lamboot-signing-keys mok-enroll /etc/keys/db.der" \
-        --notes "Wraps mokutil --import. Prompts for one-time enrollment password. Reboot required to complete via MokManager." \
+        --notes "Wraps mokutil --import. Reads the certificate in DER or PEM form and refuses anything shim's MOK database can't take (RSA above 2048, a non-RSA key, or a file that isn't a certificate) with exit 4 unless --force-4096. Prompts for one-time enrollment password. Reboot required to complete via MokManager." \
         --offline-capable "false" \
         --requires-root "true" \
         --see-also "mok-list, mok-delete, generate" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "experimental"
 
     register_subcommand \
@@ -140,7 +208,6 @@ _register_subcommands() {
         --offline-capable "false" \
         --requires-root "false" \
         --see-also "mok-enroll" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "experimental"
 
     register_subcommand \
@@ -150,47 +217,54 @@ _register_subcommands() {
         --syntax "lamboot-signing-keys mok-delete CERT" \
         --arg "CERT:Path to cert to remove from MOK" \
         --example "sudo lamboot-signing-keys mok-delete /etc/keys/db.der" \
-        --notes "Wraps mokutil --delete. Reboot required." \
+        --notes "Wraps mokutil --delete. Asks before it stages anything: --yes answers (--auto and --force alone don't), or type the word delete. mokutil then asks for its own one-time password. Reboot required." \
         --offline-capable "false" \
         --requires-root "true" \
         --see-also "mok-enroll" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "experimental"
 
     register_subcommand \
         --name "ovmf-vars" \
         --category "OVMF" \
         --summary "Build OVMF_VARS.fd with cert pre-enrolled in db" \
-        --syntax "lamboot-signing-keys ovmf-vars OUTPUT.fd --cert CERT" \
+        --syntax "lamboot-signing-keys ovmf-vars OUTPUT.fd --cert CERT [--template FILE]" \
         --arg "OUTPUT.fd:Output OVMF vars file" \
-        --arg "--cert PATH:Certificate to embed in db" \
+        --arg "--cert PATH:Certificate to embed in db (DER or PEM)" \
+        --arg "--template FILE:OVMF_VARS template (default: the first stock template found)" \
         --example "sudo lamboot-signing-keys ovmf-vars OVMF_VARS_custom.fd --cert /etc/keys/db.crt" \
-        --notes "Wraps virt-fw-vars. Consumes stock OVMF_VARS_4M.ms.fd template. Used for Proxmox Config 4 per OVMF-VARS-PROXMOX.md." \
+        --notes "Wraps virt-fw-vars --add-db OWNER_GUID CERT (owner 4c414d42-4f4f-5400-0000-000000000001). Consumes stock OVMF_VARS_4M.ms.fd template. The output is built under a temporary name, read back, and renamed, so a failure never leaves a stock template that looks finished. Use it to give a Proxmox VM a db that already trusts the certificate that signs LamBoot." \
         --offline-capable "false" \
         --requires-root "false" \
         --see-also "generate, lamboot-pve-ovmf-vars" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "experimental"
 
     register_subcommand \
         --name "generate-hierarchy" \
         --category "Release Eng" \
         --summary "Generate full PK + KEK + db hierarchy (Scope 1)" \
-        --syntax "lamboot-signing-keys generate-hierarchy [--output-dir DIR] [--cn-prefix NAME]" \
+        --syntax "lamboot-signing-keys generate-hierarchy [--output-dir DIR] [--cn-prefix NAME] [--org NAME] [--passphrase SOURCE]" \
         --arg "--output-dir DIR:Output directory (default: ./keys-gen/)" \
+        --arg "--cn-prefix NAME:Prefix of the three subject names (default: LamBoot)" \
+        --arg "--org NAME:The subjects' organization (O=)" \
+        --arg "--passphrase SOURCE:prompt (asks three times, the default; needs a terminal on standard input, and --yes or --auto refuse it), file:DIR/ (reads pk.pass, kek.pass and db.pass, each mode 0600) or fd:N (three lines: PK, KEK, db). env:VAR holds one passphrase and is refused here" \
+        --arg "--passphrase-file DIR/:The same as --passphrase file:DIR/" \
+        --arg "--force:Move existing PK, KEK and db files aside with a timestamp instead of refusing (exit 4)" \
         --example "lamboot-signing-keys generate-hierarchy --output-dir ./keys-gen/" \
-        --notes "Produces PK (RSA 4096, CA:TRUE, 10y), KEK (RSA 4096, CA:TRUE, 10y), db (RSA 2048, CA:FALSE, codeSigning, 3y) per ~/lamboot-dev/docs/KEY-GENERATION.md §3. Prompts for three passphrases." \
+        --notes "Produces PK (RSA 4096, CA:TRUE, 10y), KEK (RSA 4096, CA:TRUE, 10y), db (RSA 2048, CA:FALSE, codeSigning, 3y) as the release-engineering hierarchy. Takes three distinct passphrases. Refuses to run when any of PK, KEK or db already has a .key, .crt or .der in the directory (exit 4, naming the files; --force renames them aside with a timestamp)." \
         --offline-capable "false" \
         --requires-root "false" \
         --see-also "generate, sign-binary" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "experimental"
 
     register_subcommand \
         --name "sign-binary" \
         --category "Release Eng" \
         --summary "Sign a binary (Scope 1)" \
-        --syntax "lamboot-signing-keys sign-binary BINARY --key KEY --cert CERT [--output OUT] [--sbat CSV|--sbat-file PATH|--no-sbat]" \
+        --syntax "lamboot-signing-keys sign-binary BINARY --key KEY --cert CERT [--output OUT] [--passphrase SOURCE] [--sbat CSV|--sbat-file PATH|--no-sbat] [--engine NAME --key-uri URI]" \
+        --arg "--passphrase SOURCE:Unlock an encrypted key without a terminal: prompt (default; needs a terminal on standard input, and --yes or --auto refuse it), file:PATH, fd:N or env:VAR. The key is decrypted into a private directory that is shredded on every exit" \
+        --arg "--passphrase-file PATH:The same as --passphrase file:PATH" \
+        --arg "--engine NAME:Hand sbsign an OpenSSL engine (a token) and --key-uri URI instead of --key. Passed through as sbsign --engine NAME --key URI; no vendor-specific code, not lab-verified" \
+        --arg "--key-uri URI:The engine's name for the key, used with --engine in place of --key" \
         --arg "BINARY:File to sign" \
         --arg "--key PATH:Private key" \
         --arg "--cert PATH:Cert" \
@@ -199,29 +273,432 @@ _register_subcommands() {
         --arg "--no-sbat:Skip SBAT section injection (NOT recommended — shim may refuse to chain unsigned SBAT binaries)" \
         --example "lamboot-signing-keys sign-binary dist/lambootx64.efi --key keys/db.key --cert keys/db.crt" \
         --example "lamboot-signing-keys sign-binary dist/lambootx64.efi --key keys/db.key --cert keys/db.crt --sbat-file /etc/lamboot/sbat.csv" \
-        --notes "Injects a .sbat PE section before sbsign if not present. Resolution order: --sbat-file > --sbat > /etc/lamboot/sbat.csv > built-in default. Uses objcopy --add-section .sbat=PATH with appropriate flags. SBAT format per https://github.com/rhboot/shim/blob/main/SBAT.md. Pass --no-sbat to skip injection entirely (e.g. when binary already has .sbat)." \
+        --notes "An unencrypted key must be mode 0600 or 0400 or the run is refused (exit 4). A binary that already has a .sbat section with a lower generation than the --sbat-file or --sbat data asks for is refused (exit 4): rebuild it first. Injects a .sbat PE section before sbsign if not present. Resolution order: --sbat-file > --sbat > /etc/lamboot/sbat.csv > built-in default. Uses objcopy --add-section .sbat=PATH with appropriate flags. SBAT format per https://github.com/rhboot/shim/blob/main/SBAT.md. Pass --no-sbat to skip injection entirely (e.g. when binary already has .sbat). Signs into a temporary file and renames it; the file it replaces is backed up first. An encrypted key is decrypted only into a private directory (0700, removed and shredded on every exit), never next to the key." \
         --offline-capable "false" \
         --requires-root "false" \
         --see-also "generate-hierarchy, lamboot-uki-build" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
+        --maturity "experimental"
+
+    register_subcommand \
+        --name "export" \
+        --alias "export-for-firmware" \
+        --category "Keys" \
+        --summary "Write the public side of a key set for a firmware setup screen" \
+        --syntax "lamboot-signing-keys export [--keys-dir DIR] [--output-dir DIR] [--type db|kek|pk|all] [--format der,pem,esl,auth|all]" \
+        --arg "--keys-dir DIR:Where PK.crt, KEK.crt and db.crt are (default ./keys-gen)" \
+        --arg "--dir DIR:The same as --keys-dir" \
+        --arg "--output-dir DIR:Where the export goes (default ./lamboot-export)" \
+        --arg "--type NAME:db, kek, pk or all (default all)" \
+        --arg "--format LIST:der, pem, esl (a signature list, through virt-fw-sigdb) and auth (a signed variable update, through efitools), comma-separated or all (default der,pem,esl)" \
+        --arg "--force:Move an existing file of the export aside with a timestamp instead of refusing" \
+        --example "lamboot-signing-keys export --keys-dir /etc/lamboot/keys --output-dir /media/usb/lamboot" \
+        --notes "Public material only: no private key is ever written, and the finished directory is scanned for one before the command succeeds. SHA256SUMS lists every file and the certificate fingerprints are in the JSON. A signed .auth file is signed by the key above it in the chain (PK signs PK and KEK, KEK signs db); when that key is missing the command says which. No firmware variable is touched: load the files through the firmware's own setup screen. Existing files are never overwritten without --force." \
+        --offline-capable "false" \
+        --requires-root "false" \
+        --see-also "generate-hierarchy, ovmf-vars" \
+        --maturity "experimental"
+
+    register_subcommand \
+        --name "enroll" \
+        --category "User MOK" \
+        --summary "Enroll a certificate as a Machine Owner Key (the same as mok-enroll)" \
+        --syntax "lamboot-signing-keys enroll CERT [--force-4096]" \
+        --arg "CERT:Path to the certificate (.der or .crt)" \
+        --arg "--setup-mode:Enroll PK, KEK and db in firmware Setup Mode. Not built: planned for 0.12.0, and asking for it is refused with exit 6" \
+        --example "sudo lamboot-signing-keys enroll /etc/lamboot/keys/db.der" \
+        --notes "Without --setup-mode this is mok-enroll with the same checks and the same one-time password prompt. It writes no firmware variable of its own: shim's MokManager does the enrollment after the reboot." \
+        --offline-capable "false" \
+        --requires-root "true" \
+        --see-also "mok-enroll, mok-enrollment-wizard, export" \
+        --maturity "experimental"
+
+    register_subcommand \
+        --name "backup" \
+        --category "Keys" \
+        --summary "Copy a key directory into an encrypted archive" \
+        --syntax "lamboot-signing-keys backup --output FILE [--keys-dir DIR] [--passphrase SOURCE]" \
+        --arg "--output FILE:The archive to write (never overwritten; mode 0600; a .sha256 file goes next to it)" \
+        --arg "--keys-dir DIR:The key directory (default ./keys-gen)" \
+        --arg "--passphrase SOURCE:prompt (asks twice; needs a terminal on standard input, and --yes or --auto refuse it), file:PATH, fd:N or env:VAR; it reaches gpg only as a file in the private directory" \
+        --arg "--passphrase-file PATH:The same as --passphrase file:PATH" \
+        --arg "--dir DIR:The same as --keys-dir" \
+        --example "lamboot-signing-keys backup --keys-dir /etc/lamboot/keys --output /media/usb/keys.tar.gpg --passphrase file:/root/backup.pass" \
+        --notes "A tar of the directory, encrypted with gpg's symmetric AES-256. The PK ties a machine to its keys, so a copy kept apart from the machine and its passphrase is what recovers it." \
+        --offline-capable "false" \
+        --requires-root "false" \
+        --see-also "restore-backup" \
+        --maturity "experimental"
+
+    register_subcommand \
+        --name "restore-backup" \
+        --category "Keys" \
+        --summary "Restore a key directory from an encrypted archive" \
+        --syntax "lamboot-signing-keys restore-backup ARCHIVE --keys-dir DIR [--passphrase SOURCE] [--force]" \
+        --arg "ARCHIVE:The archive made by backup" \
+        --arg "--keys-dir DIR:Where the keys go (created 0700)" \
+        --arg "--dir DIR:The same as --keys-dir" \
+        --arg "--passphrase SOURCE:The archive's passphrase: prompt (needs a terminal on standard input, and --yes or --auto refuse it), file:PATH, fd:N or env:VAR" \
+        --arg "--passphrase-file PATH:The same as --passphrase file:PATH" \
+        --arg "--force:Move each existing file aside with a timestamp instead of refusing (exit 4)" \
+        --example "lamboot-signing-keys restore-backup keys.tar.gpg --keys-dir /etc/lamboot/keys" \
+        --notes "Refuses to overwrite an existing file (exit 4) unless --force, which moves each aside with a timestamp. A wrong passphrase is exit 1. An archive entry that leaves the directory is refused." \
+        --offline-capable "false" \
+        --requires-root "false" \
+        --see-also "backup" \
+        --maturity "experimental"
+
+    register_subcommand \
+        --name "sbat-bump" \
+        --category "Release Eng" \
+        --summary "Raise the generation of an SBAT component and write shim's revocation text" \
+        --syntax "lamboot-signing-keys sbat-bump --sbat-file sbat.csv [--component NAME] [--reason TEXT] [--level-out FILE]" \
+        --arg "--sbat-file PATH:The project's sbat.csv" \
+        --arg "--component NAME:Only this component (default: every component but the sbat header)" \
+        --arg "--reason TEXT:Why the generation is raised; it is shown in the finding the command prints" \
+        --arg "--level-out FILE:Write the revocation text here (default: standard output)" \
+        --example "lamboot-signing-keys sbat-bump --sbat-file sbat.csv --reason 'CVE-2026-0001' --level-out sbat-level.csv" \
+        --notes "Increments the generation column in place (the file is backed up first) and writes the text shim's SbatPolicy takes: sbat,1,DATE then one COMPONENT,GENERATION line each. A file operation: no firmware variable is touched." \
+        --offline-capable "false" \
+        --requires-root "false" \
+        --see-also "sign-binary" \
+        --maturity "experimental"
+
+    register_subcommand \
+        --name "mok-enrollment-wizard" \
+        --category "User MOK" \
+        --summary "A guided MOK enrollment: key, import, what MokManager shows, confirmation" \
+        --syntax "lamboot-signing-keys mok-enrollment-wizard [--cert CERT] [--yes]" \
+        --arg "--cert CERT:The certificate (default: the user-mode db.der; the wizard offers to generate one)" \
+        --arg "--yes:Generate the key without asking when there is none; the new key's passphrase then needs --passphrase file:PATH, fd:N or env:VAR, because nothing is asked on a terminal" \
+        --example "sudo lamboot-signing-keys mok-enrollment-wizard" \
+        --notes "Finds or makes the certificate, stages mokutil --import (mokutil asks for the one-time password itself; this tool never sees it and it is never on a command line), prints exactly what MokManager shows at the next boot and what to choose, and when run again after the reboot confirms the certificate is enrolled." \
+        --offline-capable "false" \
+        --requires-root "true" \
+        --see-also "mok-enroll, mok-list, status" \
         --maturity "experimental"
 }
 
-# ── Remediation helper ───────────────────────────────────────────────────
 
-_remediation_json() {
-    local id="$1" summary="$2" cmd="${3:-}"
-    local doc="${DOC_BASE}/${id//.//}"
-    local cmd_field="\"\""
-    [[ -n "$cmd" ]] && cmd_field="\"$(json_escape "$cmd")\""
-    printf '{"summary":"%s","command":%s,"doc_url":"%s"}' \
-        "$(json_escape "$summary")" "$cmd_field" "$doc"
+# ── Passphrase sources (SPEC-LAMBOOT-SIGNING-KEYS: --passphrase SOURCE) ───
+#
+# SOURCE is prompt (the default; asked on the terminal, never echoed),
+# file:PATH (a regular file you own, mode 0600 or 0400, no symlink, first
+# line), fd:N (a line read from descriptor N, for CI pipes) or env:VAR (the
+# weakest: the value is visible to the same user and root in
+# /proc/PID/environ; only the variable's name is on the command line).
+# Anything else, a literal passphrase included, is refused without being
+# echoed. A secret reaches openssl only as -passin/-passout file:PATH or
+# env:VAR, never as a value, and every copy this tool makes lives in a private
+# directory (0700, the library's session directory under /run or
+# $XDG_RUNTIME_DIR) that is shredded and removed on every exit path.
+
+PASS_DIR=""
+PASS_ARG=""           # openssl -passin/-passout value for the secret just resolved
+declare -A PASS_ARGS=()   # the same, by role (pk, kek, db, key), resolved before anything is written
+UNLOCKED_KEY=""       # path of a decrypted copy of a key, inside PASS_DIR
+
+_pass_cleanup() {
+    [[ -n "$PASS_DIR" && -d "$PASS_DIR" ]] || return 0
+    find "$PASS_DIR" -type f -exec shred -u -- {} + 2>/dev/null || true
+    return 0
+}
+
+# A passphrase copy and a decrypted key belong in memory: the library's tmpfs
+# directory is asked for first. Where there is none (a non-root run without a
+# runtime directory, or one on disk) the private session directory is used and
+# the warning says the key touches a disk-backed filesystem for the length of
+# the run, then is shredded.
+_pass_dir_ready() {
+    [[ -n "$PASS_DIR" ]] && return 0
+    if ! make_temp_dir PASS_DIR passphrase tmpfs 2>/dev/null; then
+        warn "no directory in memory (tmpfs) is available, so the passphrase and any decrypted key are kept in a private directory that is not in memory; it is shredded and removed on exit"
+        make_temp_dir PASS_DIR passphrase || die "can't create a private directory for the passphrase"
+    fi
+    lamboot_on_exit _pass_cleanup
+}
+
+_pass_validate_source() {
+    local src="$1"
+    case "$src" in
+        prompt) return 0 ;;
+        file:?*) return 0 ;;
+        fd:*)  [[ "${src#fd:}" =~ ^[0-9]+$ ]] && return 0 ;;
+        env:*) [[ "${src#env:}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && return 0 ;;
+    esac
+    die_usage "--passphrase takes prompt, file:PATH, fd:N or env:VAR. A passphrase itself is never accepted on the command line, where it would show in ps, /proc and shell history"
+}
+
+# _pass_file_problem PATH: print why PATH can't hold a passphrase, nothing when it can.
+_pass_file_problem() {
+    local f="$1" st
+    [[ -e "$f" ]] || { printf "doesn't exist"; return; }
+    [[ ! -L "$f" ]] || { printf 'is a symlink'; return; }
+    [[ -f "$f" ]] || { printf 'is not a regular file'; return; }
+    st=$(stat -c '%u %a' -- "$f" 2>/dev/null) || { printf "can't be read"; return; }
+    [[ "${st% *}" == "$EUID" ]] || { printf 'is not owned by you'; return; }
+    (( (8#${st#* } & 077) == 0 )) || { printf 'is readable by others (use mode 0600 or 0400)'; return; }
+}
+
+# _pass_require_terminal WHAT: the prompt is for a person at a terminal. When
+# standard input isn't one, or --yes or --auto asked for an unattended run, a
+# read from /dev/tty would block on whatever terminal the script was started
+# from (a cron job from a login shell, a pipeline), so /dev/tty is never opened
+# and the run ends with the way out instead.
+_pass_require_terminal() {
+    local what="$1" why=""
+    if (( LAMBOOT_YES || LAMBOOT_AUTO )); then
+        why="--yes or --auto asked for an unattended run"
+    elif [[ ! -t 0 ]]; then
+        why="standard input isn't a terminal"
+    elif ! { [[ -r /dev/tty && -w /dev/tty ]] && { : < /dev/tty; } 2>/dev/null; }; then
+        why="there is no controlling terminal"
+    fi
+    [[ -z "$why" ]] || die_prerequisite "no terminal to ask for $what ($why); use --passphrase file:PATH, fd:N or env:VAR"
+}
+
+# _pass_resolve ROLE NEW: set PASS_ARG for the secret that protects the ROLE
+# key (pk, kek, db or key), from OPT_PASSPHRASE_SRC. NEW=1 asks twice on a prompt.
+_pass_resolve() {
+    local role="$1" new="${2:-0}" src="$OPT_PASSPHRASE_SRC" path why n line confirm
+    case "$src" in
+        env:*)
+            local var="${src#env:}"
+            [[ -n "${!var:-}" ]] || die_unsafe "the environment variable $var is empty or unset"
+            PASS_ARG="env:$var"
+            ;;
+        file:*)
+            path="${src#file:}"
+            if [[ "$path" == */ ]]; then
+                path="${path}${role}.pass"
+            fi
+            why=$(_pass_file_problem "$path")
+            [[ -z "$why" ]] || die_unsafe "passphrase file $(terminal_safe "$path") $why"
+            [[ -s "$path" ]] || die_unsafe "passphrase file $(terminal_safe "$path") is empty"
+            PASS_ARG="file:$path"
+            ;;
+        fd:*)
+            n="${src#fd:}"
+            _pass_dir_ready
+            { IFS= read -r -u "$n" line; } 2>/dev/null || [[ -n "${line:-}" ]] \
+                || die_unsafe "nothing could be read from file descriptor $n"
+            [[ -n "$line" ]] || die_unsafe "the line read from file descriptor $n is empty"
+            (umask 077; printf '%s\n' "$line" > "$PASS_DIR/$role.pass")
+            PASS_ARG="file:$PASS_DIR/$role.pass"
+            line=""
+            ;;
+        prompt)
+            _pass_require_terminal "the $role passphrase"
+            _pass_dir_ready
+            IFS= read -rs -p "Passphrase for the $role key: " line < /dev/tty 2>/dev/tty; printf '\n' >&2
+            [[ -n "$line" ]] || die_unsafe "an empty passphrase is refused"
+            if (( new )); then
+                IFS= read -rs -p "Again: " confirm < /dev/tty 2>/dev/tty; printf '\n' >&2
+                [[ "$line" == "$confirm" ]] || die_unsafe "the two passphrases differ"
+                confirm=""
+            fi
+            (umask 077; printf '%s\n' "$line" > "$PASS_DIR/$role.pass")
+            PASS_ARG="file:$PASS_DIR/$role.pass"
+            line=""
+            ;;
+    esac
+    PASS_ARGS[$role]="$PASS_ARG"
+}
+
+_key_is_encrypted() {
+    head -n 5 -- "$1" 2>/dev/null | grep -q 'ENCRYPTED'
+}
+
+# _unlock_key KEY: UNLOCKED_KEY becomes the path of a decrypted copy of KEY in
+# the private directory (the key as is when it isn't encrypted). The copy is
+# shredded on every exit path.
+_unlock_key() {
+    local key="$1"
+    if ! _key_is_encrypted "$key"; then
+        UNLOCKED_KEY="$key"
+        return 0
+    fi
+    _pass_dir_ready
+    _pass_resolve key 0
+    UNLOCKED_KEY="$PASS_DIR/$$.key"
+    (umask 077; openssl pkey -in "$key" -passin "$PASS_ARG" -out "$UNLOCKED_KEY" 2>/dev/null) \
+        || { rm -f -- "$UNLOCKED_KEY"; UNLOCKED_KEY=""; die_unsafe "$(terminal_safe "$key") couldn't be decrypted with that passphrase"; }
+}
+
+# _unencrypted_key_check KEY: an unencrypted key is acceptable for unattended
+# signing only when nobody else can read it. Prints the trade-off.
+_unencrypted_key_check() {
+    local key="$1" mode
+    _key_is_encrypted "$key" && return 0
+    mode=$(stat -c %a -- "$key" 2>/dev/null) || return 0
+    if (( (8#$mode & 077) != 0 )); then
+        emit_finding "keys.sign.key_readable" "signing_keys" "error" "fail" \
+            "The unencrypted signing key can be read by other users" \
+            "$(terminal_safe "$key") is mode $mode. An unencrypted key must be mode 0600 or 0400, in a directory only its owner can enter; anyone who can read it can sign as you." \
+            "{\"mode\":\"$mode\"}" "$(remediation_json "keys.sign.key_readable" "Restrict the key" "chmod 0600 $key")"
+        lamboot_finish_report "$EXIT_UNSAFE"
+    fi
+    info "$(terminal_safe "$key") isn't encrypted: signing needs no passphrase, and the key's protection is its file mode and directory alone."
+}
+
+# ── Subject names that are safe inside an openssl config ─────────────────
+
+_validate_cn() {
+    local cn="$1" what="${2:---cn}"
+    if [[ -z "$cn" || ${#cn} -gt 64 || "$cn" == *[[:cntrl:]]* || "$cn" == *'$'* || "$cn" == *'\'* || "$cn" == *'"'* ]]; then
+        die_usage "$what must be 1 to 64 printable characters without \$, \\ or double quotes"
+    fi
+}
+
+# ── Mode (SPEC: --mode user|release-eng, implicit by subcommand) ─────────
+
+_effective_mode() {
+    case "$OPT_MODE" in
+        user|release-eng) printf '%s' "$OPT_MODE" ;;
+        *)
+            case "$OPT_SUBCOMMAND" in
+                generate-hierarchy|sign-binary|rotate|sbat-bump) printf 'release-eng' ;;
+                *) printf 'user' ;;
+            esac
+            ;;
+    esac
+}
+
+# Release engineering works with a project's own PK, KEK and db and signs
+# binaries; user mode manages one person's MOK-bound keys.
+_check_mode_allows() {
+    local sub="$1"
+    case "$OPT_MODE" in
+        auto|user|release-eng) ;;
+        *) die_usage "--mode must be user or release-eng (got: $(terminal_safe "$OPT_MODE"))" ;;
+    esac
+    if [[ "$OPT_MODE" == "user" ]]; then
+        case "$sub" in
+            generate-hierarchy|sign-binary|rotate|sbat-bump)
+                die_unsafe "$sub is a release-engineering command; run it with --mode release-eng (or without --mode)" ;;
+        esac
+    fi
+}
+
+# _key_dir_check DIR: a directory that already holds (or will hold) private
+# keys is refused when group or others can open it. A directory that doesn't
+# exist yet is created 0700 by the caller.
+_key_dir_check() {
+    local key_dir="$1" mode
+    [[ -e "$key_dir" ]] || return 0
+    [[ -d "$key_dir" ]] || die_unsafe "$(terminal_safe "$key_dir") isn't a directory"
+    mode=$(stat -c %a -- "$key_dir" 2>/dev/null) || return 0
+    if (( (8#$mode & 077) != 0 )); then
+        emit_finding "keys.dir.too_open" "signing_keys" "error" "fail" \
+            "The key directory is open to other users" \
+            "$(terminal_safe "$key_dir") is mode $mode. Private keys go in a directory only their owner can enter (chmod 0700)." \
+            "{\"mode\":\"$mode\"}" "$(remediation_json "keys.dir.too_open" "Make the directory private" "chmod 0700 $key_dir")"
+        lamboot_finish_report "$EXIT_UNSAFE"
+    fi
+}
+
+# ── Key files that must never be overwritten ─────────────────────────────
+
+# _refuse_existing PREFIX...: exit 4 naming every PREFIX.key/.crt/.der that
+# exists. With --force each is renamed aside with a timestamp instead of
+# being overwritten, so no key is ever lost.
+_guard_existing_keys() {
+    local prefix ext existing=() f stamp
+    for prefix in "$@"; do
+        for ext in key crt der; do
+            f="$prefix.$ext"
+            [[ -e "$f" || -L "$f" ]] && existing+=("$f")
+        done
+    done
+    [[ ${#existing[@]} -gt 0 ]] || return 0
+    if [[ $LAMBOOT_FORCE -eq 0 ]]; then
+        local list="" e
+        for e in "${existing[@]}"; do list+="${list:+, }$(terminal_safe "$e")"; done
+        emit_finding "keys.exists.refused" "signing_keys" "error" "fail" \
+            "Refusing to overwrite existing key files" \
+            "These already exist: $list. A lost PK or KEK can't sign its successors." \
+            '{}' \
+            "$(remediation_json "keys.exists.refused" \
+                "Choose another --output-dir or --output, or move the old files away; --force renames them aside first")"
+        lamboot_finish_report "$EXIT_UNSAFE"
+    fi
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    for f in "${existing[@]}"; do
+        mv -- "$f" "$f.$stamp" || die "can't move $(terminal_safe "$f") aside"
+        warn "moved the existing $(terminal_safe "$f") to $(terminal_safe "$f").$stamp"
+    done
+}
+
+# _generate_keypair TYPE SIZE CN DAYS PREFIX ROLE: one encrypted RSA key, its
+# self-signed certificate and the DER form. Never prompts through openssl; the
+# passphrase comes from _pass_resolve. Removes what it made when a step fails.
+_generate_keypair() {
+    local type="$1" size="$2" cn="$3" days="$4" prefix="$5" role="$6"
+    local is_ca eku="" basic_constraints key_usage="digitalSignature" cnf
+    case "$type" in
+        pk|kek)
+            is_ca="TRUE"
+            basic_constraints="critical, CA:TRUE"
+            key_usage="critical, digitalSignature, keyCertSign"
+            ;;
+        db|leaf)
+            is_ca="FALSE"
+            basic_constraints="critical, CA:FALSE"
+            eku="codeSigning"
+            key_usage="critical, digitalSignature"
+            ;;
+    esac
+
+    make_temp_file cnf signing-cnf || die "can't create a private temporary file"
+    cat > "$cnf" <<CNF
+[ req ]
+default_bits       = $size
+default_md         = sha256
+prompt             = no
+encrypt_key        = yes
+distinguished_name = req_dn
+x509_extensions    = v3_ext
+
+[ req_dn ]
+$([[ -n "$OPT_ORG" ]] && printf 'O = %s\n' "$OPT_ORG")CN = $cn
+
+[ v3_ext ]
+basicConstraints = $basic_constraints
+keyUsage = $key_usage
+$([[ -n "$eku" ]] && printf 'extendedKeyUsage = %s' "$eku")
+subjectKeyIdentifier = hash
+$([[ "$is_ca" == "TRUE" ]] && printf 'authorityKeyIdentifier = keyid:always')
+CNF
+
+    local pass="${PASS_ARGS[$role]:-}"
+    [[ -n "$pass" ]] || die "internal error: no passphrase was resolved for the $role key"
+    local fail=""
+    (umask 077; lamboot_run openssl genrsa -aes256 -passout "$pass" -out "${prefix}.key" "$size" 2>/dev/null) || fail="openssl genrsa failed"
+    if [[ -z "$fail" ]]; then
+        chmod 0600 "${prefix}.key"
+        lamboot_run openssl req -new -x509 -sha256 -days "$days" -key "${prefix}.key" -passin "$pass" \
+            -out "${prefix}.crt" -config "$cnf" || fail="openssl req failed"
+    fi
+    if [[ -z "$fail" ]]; then
+        chmod 0644 "${prefix}.crt"
+        lamboot_run openssl x509 -in "${prefix}.crt" -outform DER -out "${prefix}.der" || fail="openssl x509 DER conversion failed"
+        chmod 0644 "${prefix}.der" 2>/dev/null || true
+    fi
+    if [[ -n "$fail" ]]; then
+        rm -f -- "${prefix}.key" "${prefix}.crt" "${prefix}.der"
+        die "$fail"
+    fi
 }
 
 # ── Size constraint enforcement (Debian #1013320) ────────────────────────
 
 enforce_size_constraint() {
     local type="$1" size="$2"
+
+    [[ "$size" =~ ^[0-9]+$ ]] || die_usage "--size must be a number (2048 or 4096)"
+    case "$size" in
+        2048|4096) ;;
+        *) die_usage "--size must be 2048 or 4096 (got $size); anything smaller than 2048 is too weak and 3072 isn't a size shim or the firmware is tested with" ;;
+    esac
 
     if [[ "$size" == "4096" ]]; then
         case "$type" in
@@ -231,11 +708,10 @@ enforce_size_constraint() {
                         "Refusing RSA-4096 for $type key" \
                         "Debian bug #1013320 causes shim to freeze verifying RSA-4096 MOK certs. Use --force-4096 to override (dangerous)." \
                         "{\"type\":\"$type\",\"size\":${size}}" \
-                        "$(_remediation_json "keys.rsa4096_refused" \
+                        "$(remediation_json "keys.rsa4096_refused" \
                             "Use RSA-2048 (default) instead" \
                             "lamboot-signing-keys generate --type $type --size 2048")"
-                    emit_json "$EXIT_UNSAFE"
-                    exit "$EXIT_UNSAFE"
+                    lamboot_finish_report "$EXIT_UNSAFE"
                 else
                     warn "RSA-4096 for db key: accepted via --force-4096 (risks shim freeze per Debian #1013320)"
                     emit_finding "keys.rsa4096_override" "signing_keys" "warning" "warn" \
@@ -247,6 +723,13 @@ enforce_size_constraint() {
                 ;;
         esac
     fi
+}
+
+_validate_type() {
+    case "$1" in
+        db|kek|pk) ;;
+        *) die_usage "--type must be db, kek or pk (got: $(terminal_safe "$1"))" ;;
+    esac
 }
 
 # Resolve effective key size given --type + --size
@@ -265,9 +748,11 @@ resolve_size() {
 
 # Resolve effective validity
 resolve_days() {
-    local type="$1"
+    local type="$1" days
     if [[ -n "$OPT_DAYS" ]]; then
-        printf '%s' "$OPT_DAYS"
+        days="$OPT_DAYS"
+        [[ "$days" =~ ^[0-9]+$ ]] && (( days >= 1 )) || die_usage "--days must be a positive number"
+        printf '%s' "$days"
         return
     fi
     case "$type" in
@@ -280,13 +765,29 @@ resolve_days() {
 # ── Subcommand: generate ─────────────────────────────────────────────────
 
 do_generate() {
+    if [[ $OPT_SET -eq 1 ]]; then
+        do_generate_hierarchy
+        return
+    fi
     local type="$OPT_TYPE"
     local size cn days prefix
+    [[ -z "$OPT_ORG" ]] || _validate_cn "$OPT_ORG" --org
 
-    size=$(resolve_size "$type")
-    days=$(resolve_days "$type")
+    _validate_type "$type"
+    size=$(resolve_size "$type") || exit $?
+    days=$(resolve_days "$type") || exit $?
     cn="${OPT_CN:-LamBoot-tools-generated $type Key}"
-    prefix="${OPT_OUTPUT:-./$type}"
+    _validate_cn "$cn"
+    if [[ -n "$OPT_OUTPUT_DIR" ]]; then
+        prefix="${OPT_OUTPUT:-$OPT_OUTPUT_DIR/$type}"
+        _key_dir_check "$(dirname -- "$prefix")"
+    else
+        case "$(_effective_mode)/$OPT_MODE" in
+            release-eng/release-eng) prefix="${OPT_OUTPUT:-./keys-gen/$type}" ;;
+            user/user)               prefix="${OPT_OUTPUT:-${XDG_DATA_HOME:-$HOME/.local/share}/lamboot/keys/$type}" ;;
+            *)                       prefix="${OPT_OUTPUT:-./$type}" ;;
+        esac
+    fi
 
     # Safety check runs first: RSA-4096 refusal for db/leaf keys must fire
     # even in environments without openssl installed, since it's a hard
@@ -295,27 +796,7 @@ do_generate() {
 
     local outdir
     outdir=$(dirname "$prefix")
-    [[ -d "$outdir" ]] || { mkdir -p "$outdir" || die "cannot create $outdir"; }
-
-    # Refuse to overwrite unless --force
-    if [[ -f "${prefix}.key" ]] && [[ $LAMBOOT_FORCE -eq 0 ]]; then
-        die "key file exists: ${prefix}.key (use --force to overwrite)"
-    fi
-
-    local is_ca eku="" basic_constraints key_usage="digitalSignature"
-    case "$type" in
-        pk|kek)
-            is_ca="TRUE"
-            basic_constraints="critical, CA:TRUE"
-            key_usage="critical, digitalSignature, keyCertSign"
-            ;;
-        db|leaf)
-            is_ca="FALSE"
-            basic_constraints="critical, CA:FALSE"
-            eku="codeSigning"
-            key_usage="critical, digitalSignature"
-            ;;
-    esac
+    _guard_existing_keys "$prefix"
 
     info "Generating $type key: RSA-$size, CN='$cn', $days-day validity"
 
@@ -323,60 +804,21 @@ do_generate() {
         info "DRY-RUN: would write ${prefix}.{key,crt,der}"
         record_action "keys.generate.dry_run" "$prefix" "ok" "false" \
             "{\"type\":\"$type\",\"size\":$size,\"cn\":\"$(json_escape "$cn")\"}" "null"
-        emit_json "$EXIT_OK"
-        exit "$EXIT_OK"
+        lamboot_finish_report "$EXIT_OK"
     fi
 
     # Real generation requires openssl; dry-run bailed above, safety refusal
     # ran first, so if we reach here we're actually going to mutate the disk.
     require_tool openssl "install openssl (should be ubiquitous)"
+    acquire_run_lock "lamboot-signing-keys generate"
+    _pass_resolve "$type" 1
+    [[ -d "$outdir" ]] || { (umask 077; mkdir -p -- "$outdir") || die "cannot create $outdir"; }
 
-    # Build OpenSSL config
-    local cnf
-    cnf=$(mktemp -t lamboot-signing-cnf.XXXXXX)
-    cat > "$cnf" <<EOF
-[ req ]
-default_bits       = $size
-default_md         = sha256
-prompt             = no
-encrypt_key        = yes
-distinguished_name = req_dn
-x509_extensions    = v3_ext
-
-[ req_dn ]
-CN = $cn
-
-[ v3_ext ]
-basicConstraints = $basic_constraints
-keyUsage = $key_usage
-$([[ -n "$eku" ]] && printf 'extendedKeyUsage = %s' "$eku")
-subjectKeyIdentifier = hash
-$([[ "$is_ca" == "TRUE" ]] && printf 'authorityKeyIdentifier = keyid:always')
-EOF
-
-    # Generate private key (AES-256 encrypted)
-    lamboot_run openssl genrsa -aes256 -out "${prefix}.key" "$size" \
-        || { rm -f "$cnf"; die "openssl genrsa failed"; }
-
-    chmod 0600 "${prefix}.key"
-
-    # Generate self-signed cert
-    lamboot_run openssl req -new -x509 -sha256 -days "$days" \
-        -key "${prefix}.key" -out "${prefix}.crt" -config "$cnf" \
-        || { rm -f "$cnf"; die "openssl req failed"; }
-
-    chmod 0644 "${prefix}.crt"
-
-    # Produce DER form for firmware enrollment
-    lamboot_run openssl x509 -in "${prefix}.crt" -outform DER -out "${prefix}.der" \
-        || { rm -f "$cnf"; die "openssl x509 DER conversion failed"; }
-
-    chmod 0644 "${prefix}.der"
-
-    rm -f "$cnf"
+    _generate_keypair "$type" "$size" "$cn" "$days" "$prefix" "$type"
 
     local subj
-    subj=$(openssl x509 -in "${prefix}.crt" -noout -subject 2>/dev/null | sed 's/^subject= *//')
+    subj=$(openssl x509 -in "${prefix}.crt" -noout -subject 2>/dev/null) || subj=""
+    subj="${subj#subject=}"; subj="${subj# }"
 
     emit_finding "keys.generate.complete" "signing_keys" "info" "pass" \
         "Generated $type keypair at $prefix" \
@@ -389,14 +831,13 @@ EOF
     success "Generated ${prefix}.key (0600), ${prefix}.crt (0644), ${prefix}.der (0644)"
     success "Subject: $subj"
 
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+    # The wizard generates a key as one of its steps and goes on afterward.
+    [[ $SK_EMBEDDED -eq 0 ]] || return 0
+    lamboot_finish_report "$EXIT_OK"
 }
 
-# ── Subcommand: inspect ──────────────────────────────────────────────────
-
 do_inspect() {
-    [[ -n "$OPT_INPUT" ]] || die "inspect requires file path as first positional argument"
+    [[ -n "$OPT_INPUT" ]] || die_usage "inspect requires file path as first positional argument"
     [[ -f "$OPT_INPUT" ]] || die "file not found: $OPT_INPUT"
 
     require_tool openssl "install openssl"
@@ -417,9 +858,21 @@ do_inspect() {
 
     if [[ -z "$cert_text" ]]; then
         # Might be a private key
-        if openssl rsa -in "$file" -noout -check 2>/dev/null; then
+        local keyfile="$file"
+        if _key_is_encrypted "$file"; then
+            if [[ "$OPT_PASSPHRASE_SRC" == "prompt" ]]; then
+                emit_finding "keys.inspect.encrypted_private_key" "signing_keys" "info" "pass" \
+                    "Encrypted private key" \
+                    "The key's size and type can't be read without its passphrase. Run again with --passphrase file:PATH, fd:N or env:VAR to read them." \
+                    "{\"file\":\"$(json_escape "$file")\",\"encrypted\":true}" '{}'
+                lamboot_finish_report "$EXIT_OK"
+            fi
+            _unlock_key "$file"
+            keyfile="$UNLOCKED_KEY"
+        fi
+        if openssl rsa -in "$keyfile" -noout -check >/dev/null 2>&1; then
             local keysize
-            keysize=$(openssl rsa -in "$file" -noout -text 2>/dev/null | grep -oE 'Private-Key: \([0-9]+ bit' | grep -oE '[0-9]+' | head -1)
+            keysize=$(openssl rsa -in "$keyfile" -noout -text 2>/dev/null | grep -oE 'Private-Key: \([0-9]+ bit' | grep -oE '[0-9]+' | head -1)
             [[ -z "$keysize" ]] && keysize=0
             emit_finding "keys.inspect.private_key" "signing_keys" "info" "pass" \
                 "Private RSA key, ${keysize} bit" "" \
@@ -429,12 +882,11 @@ do_inspect() {
                     "RSA-4096 key — not safe for MOK-enrolled use" \
                     "If this key signs binaries loaded via shim, shim will freeze (Debian #1013320)." \
                     "{\"size\":4096}" \
-                    "$(_remediation_json "keys.inspect.private_key_size_warn" \
+                    "$(remediation_json "keys.inspect.private_key_size_warn" \
                         "Use RSA-2048 for MOK-bound keys" \
                         "lamboot-signing-keys generate --type db --size 2048")"
             fi
-            emit_json "$EXIT_OK"
-            exit "$EXIT_OK"
+            lamboot_finish_report "$(lamboot_findings_exit_code)"
         fi
         die "unrecognized file format: $file"
     fi
@@ -486,13 +938,36 @@ do_inspect() {
         "Extended Key Usage: $eku_text" "" \
         "{\"eku\":\"$(json_escape "$eku_text")\"}" '{}'
 
+    # Warning: the CA flag and the key-usage bits disagree
+    local ku_text
+    ku_text=$(printf '%s\n' "$cert_text" | grep -A1 'X509v3 Key Usage' | tail -n 1)
+    if [[ -n "$ku_text" && "$ku_text" != *"X509v3 Key Usage"* ]]; then
+        if [[ "$ca_flag" == "TRUE" && "$ku_text" != *"Certificate Sign"* ]]; then
+            emit_finding "keys.inspect.ca_flag_inconsistent" "signing_keys" "warning" "warn" \
+                "CA:TRUE without the Certificate Sign key usage" \
+                "A CA certificate can't sign certificates without keyCertSign; firmware or shim may reject what it issues." \
+                "{\"ca\":true,\"key_usage\":\"$(json_escape "$ku_text")\"}" \
+                "$(remediation_json "keys.inspect.ca_flag_inconsistent" \
+                    "Regenerate the certificate with keyCertSign" \
+                    "lamboot-signing-keys generate --type kek")"
+        elif [[ "$ca_flag" == "FALSE" && "$ku_text" == *"Certificate Sign"* ]]; then
+            emit_finding "keys.inspect.ca_flag_inconsistent" "signing_keys" "warning" "warn" \
+                "Certificate Sign key usage on a CA:FALSE certificate" \
+                "The certificate says it can sign certificates but isn't a CA." \
+                "{\"ca\":false,\"key_usage\":\"$(json_escape "$ku_text")\"}" \
+                "$(remediation_json "keys.inspect.ca_flag_inconsistent" \
+                    "Regenerate the certificate without keyCertSign" \
+                    "lamboot-signing-keys generate --type db")"
+        fi
+    fi
+
     # Warning: RSA 4096 leaf cert (MOK hazard)
     if [[ "$key_size" == "4096" ]] && [[ "$ca_flag" == "FALSE" ]]; then
         emit_finding "keys.inspect.rsa4096_leaf_warn" "signing_keys" "warning" "warn" \
             "RSA-4096 leaf cert — hazardous for MOK" \
             "If enrolled in MOK, shim may freeze when verifying binaries signed by this cert (Debian #1013320)." \
             "{\"key_size\":4096}" \
-            "$(_remediation_json "keys.inspect.rsa4096_leaf_warn" \
+            "$(remediation_json "keys.inspect.rsa4096_leaf_warn" \
                 "Regenerate at RSA-2048" \
                 "lamboot-signing-keys generate --type db --size 2048")"
     fi
@@ -509,7 +984,7 @@ do_inspect() {
                     "Certificate has EXPIRED" \
                     "Expired $(( -days_left )) days ago." \
                     "{\"days_past_expiry\":$((-days_left))}" \
-                    "$(_remediation_json "keys.inspect.expired" \
+                    "$(remediation_json "keys.inspect.expired" \
                         "Rotate the key" \
                         "lamboot-signing-keys generate --type db")"
             elif [[ "$days_left" -lt 90 ]]; then
@@ -517,73 +992,213 @@ do_inspect() {
                     "Certificate expires in $days_left days" \
                     "Rotate before expiry to avoid boot disruption." \
                     "{\"days_until_expiry\":$days_left}" \
-                    "$(_remediation_json "keys.inspect.expiring_soon" \
+                    "$(remediation_json "keys.inspect.expiring_soon" \
                         "Plan key rotation" \
                         "lamboot-signing-keys generate --type db")"
             fi
         fi
     fi
 
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+    # An expired certificate is an error finding, and the exit says so.
+    lamboot_finish_report "$(lamboot_findings_exit_code)"
 }
+
 
 # ── Subcommand: status ───────────────────────────────────────────────────
 
+# _status_offline: the same questions asked of an unmounted disk. The variable
+# store comes from --vars-file (an OVMF_VARS image), the binaries from the
+# disk's ESP; nothing of the running host's firmware is read.
+_status_offline() {
+    local vars="$OPT_VARS_FILE" f n_signed=0 n_unsigned=0 shown=0 text
+    emit_finding "keys.status.mode" "signing_keys" "info" "pass" \
+        "Tool mode: $(_effective_mode)" "" "{\"mode\":\"$(_effective_mode)\"}" '{}'
+    if [[ -n "$vars" ]]; then
+        [[ -f "$vars" ]] || die "--vars-file $(terminal_safe "$vars"): no such file"
+        source_lib_file lamboot-varstore.sh || exit 7
+        varstore_require
+        text=$(varstore_print "$vars") || die_unsafe "$(terminal_safe "$vars") isn't a variable store virt-fw-vars can read"
+        local name
+        for name in PK KEK db dbx; do
+            if printf '%s\n' "$text" | grep -Eq "^${name}[[:space:]]*:"; then
+                emit_finding "keys.status.var_$name" "signing_keys" "info" "pass" \
+                    "$name is present in the variable store" "" "{\"variable\":\"$name\",\"present\":true}" '{}'
+            else
+                emit_finding "keys.status.var_$name" "signing_keys" "info" "pass" \
+                    "$name is absent from the variable store" "" "{\"variable\":\"$name\",\"present\":false}" '{}'
+            fi
+        done
+        if ! printf '%s\n' "$text" | grep -Eq '^PK[[:space:]]*:'; then
+            emit_finding "keys.status.setup_mode" "signing_keys" "info" "pass" \
+                "No PK is enrolled: the image boots in Setup Mode" "" '{"setup_mode":true}' '{}'
+        fi
+    else
+        emit_finding "keys.status.no_vars_file" "signing_keys" "info" "skip" \
+            "No --vars-file given" "Variable-store facts (PK, KEK, db, dbx, Setup Mode) need the guest's OVMF_VARS image." '{}' '{}'
+    fi
+
+    if [[ -n "$LAMBOOT_OFFLINE_ESP" ]] && command -v sbverify >/dev/null 2>&1; then
+        while IFS= read -r -d '' f; do
+            (( shown >= 200 )) && break
+            shown=$((shown + 1))
+            if sbverify --list "$f" 2>/dev/null | grep -q 'signature'; then n_signed=$((n_signed + 1)); else n_unsigned=$((n_unsigned + 1)); fi
+        done < <(find "$LAMBOOT_OFFLINE_ESP/EFI" -type f -iname '*.efi' -print0 2>/dev/null | sort -z)
+        emit_finding "keys.status.esp_signatures" "signing_keys" "info" "pass" \
+            "ESP binaries: $n_signed signed, $n_unsigned unsigned" "" \
+            "{\"signed\":$n_signed,\"unsigned\":$n_unsigned}" '{}'
+    elif [[ -n "$LAMBOOT_OFFLINE_ESP" ]]; then
+        emit_finding "keys.status.esp_signatures" "signing_keys" "info" "skip" \
+            "sbverify isn't installed, so the ESP binaries' signatures weren't read" "" '{}' '{}'
+    fi
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# _esl_entries FILE: one line per signature in a firmware variable file (a
+# 4-byte attribute word, then EFI_SIGNATURE_LISTs): "x509 OFFSET LENGTH" for a
+# certificate and "hash 1" for any other kind (a SHA-256 hash in dbx, say). Only
+# od and a portable awk are used.
+_esl_entries() {
+    od -An -v -tu1 -- "$1" 2>/dev/null | awk '
+        function u32(o) { return b[o] + b[o+1] * 256 + b[o+2] * 65536 + b[o+3] * 16777216 }
+        { for (i = 1; i <= NF; i++) b[n++] = $i + 0 }
+        END {
+            split("161 89 192 165 228 148 167 74 135 181 171 21 92 43 240 114", x509, " ")
+            pos = 4
+            while (pos + 28 <= n) {
+                lsize = u32(pos + 16); hsize = u32(pos + 20); ssize = u32(pos + 24)
+                if (lsize < 28 || pos + lsize > n) break
+                ok = 1
+                for (i = 0; i < 16; i++) if (b[pos + i] != x509[i + 1]) ok = 0
+                sig = pos + 28 + hsize
+                while (ssize > 16 && sig + ssize <= pos + lsize) {
+                    if (ok) print "x509", sig + 16, ssize - 16; else print "hash", 1
+                    sig += ssize
+                }
+                pos += lsize
+            }
+        }'
+}
+
+# _status_firmware_databases: PK, KEK, db and dbx as the running firmware holds
+# them, read from the efivars files (a non-root test run may point
+# LAMBOOT_EFIVARS_DIR at a directory). Each gets the keys.status.var_NAME finding
+# with its certificates (subject and end date) and a count of hashes, then the
+# Microsoft 2023 facts that lamboot-diagnose's secure_boot.ms_2023 reads.
+_status_firmware_databases() {
+    local dir name guid f kind off len n mdir sub end certs hashes texts
+    local db_names=() kek_names=()
+    dir=$(_lamboot_efivars_dir)
+    [[ -d "$dir" ]] || return 0
+    command -v openssl >/dev/null 2>&1 || return 0
+    make_temp_dir mdir status-db || return 0
+    for name in PK KEK db dbx; do
+        case "$name" in PK|KEK) guid=8be4df61-93ca-11d2-aa0d-00e098032b8c ;; *) guid=d719b2cb-3d3a-4596-a3bc-dad00e67656f ;; esac
+        f="$dir/$name-$guid"
+        if [[ ! -e "$f" ]]; then
+            emit_finding "keys.status.var_$name" "signing_keys" "info" "pass" \
+                "$name isn't set in the firmware" "" "{\"variable\":\"$name\",\"present\":false,\"certificates\":[],\"hashes\":0}" '{}'
+            continue
+        fi
+        if [[ ! -r "$f" ]]; then
+            emit_finding "keys.status.var_$name" "signing_keys" "info" "skip" \
+                "$name couldn't be read" "$(terminal_safe "$f") isn't readable by this user; run as root." "{\"variable\":\"$name\"}" '{}'
+            continue
+        fi
+        certs=""; texts=""; hashes=0; n=0
+        while read -r kind off len; do
+            if [[ "$kind" == hash ]]; then hashes=$((hashes + 1)); continue; fi
+            n=$((n + 1))
+            lamboot_efivar_stream "$f" "$off" "$len" > "$mdir/$name$n.der" || continue
+            sub=$(openssl x509 -inform DER -in "$mdir/$name$n.der" -noout -subject -nameopt RFC2253 2>/dev/null) || continue
+            sub=${sub#subject=}; sub=${sub#subject= }
+            end=$(openssl x509 -inform DER -in "$mdir/$name$n.der" -noout -enddate 2>/dev/null) || end=""
+            end=${end#notAfter=}
+            certs+="${certs:+,}{\"subject\":\"$(json_escape "$sub")\",\"not_after\":\"$(json_escape "$end")\"}"
+            texts+="${texts:+; }$sub (until $end)"
+            case "$name" in db) db_names+=("$sub") ;; KEK) kek_names+=("$sub") ;; esac
+        done < <(_esl_entries "$f")
+        emit_finding "keys.status.var_$name" "signing_keys" "info" "pass" \
+            "$name holds $n certificate(s) and $hashes hash(es)" \
+            "$([[ "$n" -gt 0 ]] && printf 'Subjects: %s' "$(terminal_safe "$texts")")" \
+            "{\"variable\":\"$name\",\"present\":true,\"certificates\":[${certs}],\"hashes\":$hashes}" '{}'
+    done
+    local db11=false db23=false win23=false kek11=false kek23=false s
+    for s in "${db_names[@]+"${db_names[@]}"}"; do
+        [[ "$s" == *"CN=Microsoft Corporation UEFI CA 2011"* || "$s" == *"CN=Microsoft Windows Production PCA 2011"* ]] && db11=true
+        [[ "$s" == *"CN=Microsoft UEFI CA 2023"* ]] && db23=true
+        [[ "$s" == *"CN=Windows UEFI CA 2023"* ]] && win23=true
+    done
+    for s in "${kek_names[@]+"${kek_names[@]}"}"; do
+        [[ "$s" == *"CN=Microsoft Corporation KEK CA 2011"* ]] && kek11=true
+        [[ "$s" == *"CN=Microsoft Corporation KEK 2K CA 2023"* ]] && kek23=true
+    done
+    emit_finding "keys.status.ms_2023" "signing_keys" "info" "pass" \
+        "Microsoft 2023 certificates: db $([[ $db23 == true ]] && printf present || printf absent), KEK $([[ $kek23 == true ]] && printf present || printf absent)" \
+        "The Microsoft UEFI CA 2023 in db, the Windows UEFI CA 2023 in db and the KEK 2K CA 2023 in KEK, as the firmware holds them now." \
+        "{\"db_2011\":$db11,\"db_2023\":$db23,\"windows_2023\":$win23,\"kek_2011\":$kek11,\"kek_2023\":$kek23}" '{}'
+}
+
 do_status() {
-    # Secure Boot state
-    local sb_var="/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
-    local sm_var="/sys/firmware/efi/efivars/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+    if [[ -n "$LAMBOOT_OFFLINE_DISK" ]]; then
+        offline_target_check "$LAMBOOT_OFFLINE_DISK"
+        local offline_mode=ro
+        (( LAMBOOT_DRY_RUN )) && offline_mode=inspect
+        offline_setup "$LAMBOOT_OFFLINE_DISK" "$offline_mode"
+        _status_offline
+    fi
 
-    [[ $LAMBOOT_JSON -eq 0 ]] && printf '\nSecure Boot Status\n==================\n' >&2
+    local sb sm am
+    sb=$(lamboot_efivar_global_u8 SecureBoot) || sb=""
+    sm=$(lamboot_efivar_global_u8 SetupMode) || sm=""
+    am=$(lamboot_efivar_global_u8 AuditMode) || am=""
 
-    if [[ ! -d /sys/firmware/efi ]]; then
+    emit_finding "keys.status.mode" "signing_keys" "info" "pass" \
+        "Tool mode: $(_effective_mode)" "" "{\"mode\":\"$(_effective_mode)\"}" '{}'
+
+    if [[ ! -d /sys/firmware/efi && -z "$sb$sm$am" ]]; then
         emit_finding "keys.status.not_uefi" "signing_keys" "info" "skip" \
             "System is in BIOS mode" "No Secure Boot state available." "{}" '{}'
-        [[ $LAMBOOT_JSON -eq 0 ]] && printf '  System is in BIOS mode\n' >&2
     else
-        if [[ -r "$sb_var" ]]; then
-            local sb_val
-            sb_val=$(od -An -t u1 -j4 -N1 "$sb_var" 2>/dev/null | tr -d ' ' || printf '0')
+        if [[ -n "$sb" ]]; then
             local state="disabled"
-            [[ "$sb_val" == "1" ]] && state="enabled"
+            [[ "$sb" == "1" ]] && state="enabled"
             emit_finding "keys.status.secure_boot" "signing_keys" "info" "pass" \
                 "Secure Boot: $state" "" \
-                "{\"enabled\":$([[ "$sb_val" == "1" ]] && printf 'true' || printf 'false')}" '{}'
-            [[ $LAMBOOT_JSON -eq 0 ]] && printf '  Secure Boot: %s\n' "$state" >&2
+                "{\"enabled\":$([[ "$sb" == "1" ]] && printf 'true' || printf 'false')}" '{}'
         fi
 
-        if [[ -r "$sm_var" ]]; then
-            local sm_val
-            sm_val=$(od -An -t u1 -j4 -N1 "$sm_var" 2>/dev/null | tr -d ' ' || printf '0')
-            local mode="normal"
-            [[ "$sm_val" == "1" ]] && mode="Setup Mode"
+        if [[ -n "$sm" ]]; then
+            local mode_title="Firmware mode: User Mode (setup mode is off)"
+            [[ "$sm" == "1" ]] && mode_title="Firmware mode: Setup Mode (no Platform Key is enrolled)"
             emit_finding "keys.status.setup_mode" "signing_keys" "info" "pass" \
-                "Mode: $mode" "" \
-                "{\"setup_mode\":$([[ "$sm_val" == "1" ]] && printf 'true' || printf 'false')}" '{}'
-            [[ $LAMBOOT_JSON -eq 0 ]] && printf '  Mode: %s\n' "$mode" >&2
+                "$mode_title" "" \
+                "{\"setup_mode\":$([[ "$sm" == "1" ]] && printf 'true' || printf 'false')}" '{}'
+        fi
+
+        if [[ -n "$am" ]]; then
+            emit_finding "keys.status.audit_mode" "signing_keys" "info" "pass" \
+                "Audit Mode: $([[ "$am" == "1" ]] && printf 'on' || printf 'off')" "" \
+                "{\"audit_mode\":$([[ "$am" == "1" ]] && printf 'true' || printf 'false')}" '{}'
         fi
     fi
+
+    _status_firmware_databases
 
     # MOK enrolled count
     if command -v mokutil >/dev/null 2>&1; then
         local mok_count
-        mok_count=$(mokutil --list-enrolled 2>/dev/null | grep -c 'SHA1 Fingerprint' || true)
-        mok_count="${mok_count:-0}"
-        [[ "$mok_count" =~ ^[0-9]+$ ]] || mok_count=0
-
+        mok_count=$(count_matches 'SHA1 Fingerprint' <(mokutil --list-enrolled 2>/dev/null))
         emit_finding "keys.status.mok_count" "signing_keys" "info" "pass" \
-            "MOK-enrolled certs: $mok_count" "" \
+            "MOK-enrolled certs: $mok_count" \
+            "$([[ "$mok_count" -eq 0 ]] && printf "The MOK list is shim's variable (MokListRT); it holds nothing when the machine booted without shim, for instance a UKI the firmware started itself.")" \
             "{\"count\":$mok_count}" '{}'
-        [[ $LAMBOOT_JSON -eq 0 ]] && printf '  MOK certs:   %d enrolled\n' "$mok_count" >&2
     else
         emit_finding "keys.status.mokutil_missing" "signing_keys" "info" "skip" \
             "mokutil not available" \
             "MOK operations require shim-mokutil package." "{}" \
-            "$(_remediation_json "keys.status.mokutil_missing" \
+            "$(remediation_json "keys.status.mokutil_missing" \
                 "Install mokutil" \
                 "sudo apt install mokutil || sudo dnf install mokutil")"
-        [[ $LAMBOOT_JSON -eq 0 ]] && printf '  MOK:         mokutil not installed\n' >&2
     fi
 
     # Pending imports
@@ -594,64 +1209,158 @@ do_status() {
             emit_finding "keys.status.pending_mok" "signing_keys" "warning" "warn" \
                 "MOK imports pending" \
                 "Reboot to complete enrollment via MokManager." "{}" \
-                "$(_remediation_json "keys.status.pending_mok" \
+                "$(remediation_json "keys.status.pending_mok" \
                     "Reboot to process pending MOK imports" \
                     "sudo reboot")"
-            [[ $LAMBOOT_JSON -eq 0 ]] && printf '  ⚠ MOK imports pending — reboot to complete\n' >&2
         fi
     fi
 
-    [[ $LAMBOOT_JSON -eq 0 ]] && printf '\n' >&2
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+    if [[ -n "$OPT_CERT" ]]; then
+        [[ -f "$OPT_CERT" ]] || die "cert file not found: $(terminal_safe "$OPT_CERT")"
+        local enrolled_rc=0
+        _mok_is_enrolled "$OPT_CERT" || enrolled_rc=$?
+        case "$enrolled_rc" in
+            0) emit_finding "keys.status.cert_enrolled" "signing_keys" "info" "pass" \
+                   "The certificate is enrolled in MOK" "$(terminal_safe "$OPT_CERT") is in the MOK list." \
+                   "{\"cert\":\"$(json_escape "$OPT_CERT")\",\"enrolled\":true}" '{}' ;;
+            1) emit_finding "keys.status.cert_not_enrolled" "signing_keys" "warning" "warn" \
+                   "The certificate is not enrolled in MOK" "$(terminal_safe "$OPT_CERT") isn't in the MOK list (yet): stage it with mok-enroll and finish in MokManager." \
+                   "{\"cert\":\"$(json_escape "$OPT_CERT")\",\"enrolled\":false}" \
+                   "$(remediation_json "keys.status.cert_not_enrolled" "Stage the enrollment" "sudo lamboot-signing-keys mok-enrollment-wizard --cert $OPT_CERT")" ;;
+            3) emit_finding "keys.status.cert_staged" "signing_keys" "info" "pass" \
+                   "The certificate is staged for the next boot" "$(terminal_safe "$OPT_CERT") is waiting in MokManager: restart and finish the enrollment there." \
+                   "{\"cert\":\"$(json_escape "$OPT_CERT")\",\"enrolled\":false,\"staged\":true}" \
+                   "$(remediation_json "keys.status.cert_staged" "Restart to finish the enrollment" "sudo reboot")" ;;
+            *) emit_finding "keys.status.cert_unknown" "signing_keys" "info" "skip" \
+                   "Whether the certificate is enrolled couldn't be read" "mokutil is missing, needs root, or didn't answer." '{}' '{}' ;;
+        esac
+    fi
+
+    lamboot_finish_report "$EXIT_OK"
 }
 
 # ── Subcommand: mok-enroll ───────────────────────────────────────────────
 
+# _cert_key_info FILE: print "ALGORITHM BITS" of a certificate in DER or PEM
+# form (RSA 2048, id-ecPublicKey 256, ...). Exit 1 and no output when FILE
+# isn't a certificate either way.
+_cert_key_info() {
+    local file="$1" text algo bits
+    text=$(openssl x509 -in "$file" -inform DER -noout -text 2>/dev/null) \
+        || text=$(openssl x509 -in "$file" -inform PEM -noout -text 2>/dev/null) \
+        || return 1
+    [[ -n "$text" ]] || return 1
+    algo=$(printf '%s\n' "$text" | grep -oE 'Public Key Algorithm: [A-Za-z0-9_-]+' | head -n 1)
+    algo="${algo#Public Key Algorithm: }"
+    bits=$(printf '%s\n' "$text" | grep -oE 'Public-Key: \([0-9]+ bit' | grep -oE '[0-9]+' | head -n 1)
+    [[ -n "$algo" && -n "$bits" ]] || return 1
+    [[ "$algo" == rsaEncryption ]] && algo=RSA
+    printf '%s %s' "$algo" "$bits"
+}
+
+# _mok_check_cert CERT: judge the certificate as shim's MOK database would.
+# A file that isn't a certificate is refused; it never passes as "probably 2048".
+MOK_ALGO=""; MOK_BITS=0
+_mok_check_cert() {
+    local cert="$1" info
+    info=$(_cert_key_info "$cert") \
+        || die_unsafe "$(terminal_safe "$cert") isn't a certificate openssl can read (DER or PEM)"
+    MOK_ALGO="${info% *}"; MOK_BITS="${info#* }"
+
+    if [[ "$MOK_ALGO" != RSA || "$MOK_BITS" -gt 2048 ]] && [[ $OPT_FORCE_4096 -eq 0 ]]; then
+        emit_finding "keys.mok_enroll.rsa4096_refused" "signing_keys" "critical" "fail" \
+            "Refusing to enroll a $MOK_ALGO-$MOK_BITS cert in MOK" \
+            "Shim's MOK database takes RSA-2048 (RSA-4096 freezes shim, Debian bug #1013320). Use --force-4096 if you're sure." \
+            "{\"algorithm\":\"$(json_escape "$MOK_ALGO")\",\"bits\":$MOK_BITS}" \
+            "$(remediation_json "keys.mok_enroll.rsa4096_refused" \
+                "Generate an RSA-2048 cert instead" \
+                "lamboot-signing-keys generate --type db --size 2048")"
+        lamboot_finish_report "$EXIT_UNSAFE"
+    fi
+}
+
+# _mok_der CERT: sets MOK_DER to the certificate in DER form, the only one
+# mokutil reads; `generate` writes the .crt beside it in PEM.
+MOK_DER=""
+_mok_der() {
+    MOK_DER="$1"
+    openssl x509 -in "$1" -inform DER -noout >/dev/null 2>&1 && return 0
+    make_temp_file MOK_DER mok-der || die "can't make a temporary file for the DER form of $(terminal_safe "$1")"
+    openssl x509 -in "$1" -inform PEM -outform DER -out "$MOK_DER" 2>/dev/null \
+        || die_unsafe "$(terminal_safe "$1") isn't a certificate openssl can read (DER or PEM)"
+}
+
+# _mokutil_says CERT-DER: mokutil's own words about a certificate it left alone.
+_mokutil_says() {
+    local out
+    out=$(mokutil --test-key "$1" 2>&1 </dev/null) || true
+    out="${out%%$'\n'*}"
+    printf '%s' "${out//"$1"/the certificate}"
+}
+
+# _mok_import CERT: stage it, then look in mokutil's lists, because mokutil
+# skips what it has nothing to do with and still exits 0. 0 staged (or the lists
+# can't be read), 3 already enrolled, 1 nothing staged.
+_mok_import() {
+    local rc=0
+    _mok_der "$1"
+    # The password prompts stay off standard output, where --json writes.
+    lamboot_run mokutil --import "$MOK_DER" >&2 || die "mokutil --import failed"
+    _mok_is_enrolled "$MOK_DER" || rc=$?
+    case "$rc" in
+        0) return 3 ;;
+        1) return 1 ;;
+    esac
+    return 0
+}
+
+# _mok_nothing_staged CERT STATE: end a run that left nothing for MokManager.
+_mok_nothing_staged() {
+    local why
+    if (( $2 == 3 )); then why="it is enrolled already"; else why=$(_mokutil_says "$MOK_DER"); fi
+    emit_finding "keys.mok_enroll.nothing_staged" "signing_keys" "info" "pass" \
+        "Nothing was staged for $1" "mokutil left it alone: $(terminal_safe "${why:-it is not among the pending imports}"). There is nothing to confirm in MokManager." \
+        "{\"cert\":\"$(json_escape "$1")\"}" '{}'
+    record_action "keys.mok.enroll_nothing" "$1" "ok" "false" '{}' "null"
+    lamboot_finish_report "$EXIT_NOOP"
+}
+
 do_mok_enroll() {
     require_root
     require_tool mokutil "install shim-mokutil (Debian/Ubuntu) or mokutil (Fedora)"
+    require_tool openssl "install openssl"
 
-    [[ -n "$OPT_INPUT" ]] || die "mok-enroll requires CERT path as first positional argument"
+    [[ -n "$OPT_INPUT" ]] || die_usage "mok-enroll requires CERT path as first positional argument"
     [[ -f "$OPT_INPUT" ]] || die "cert file not found: $OPT_INPUT"
+    _mok_check_cert "$OPT_INPUT"
+    local algo="$MOK_ALGO" bits="$MOK_BITS"
 
-    # Check key size constraint
-    local key_size
-    key_size=$(openssl x509 -in "$OPT_INPUT" -inform DER -noout -text 2>/dev/null \
-        || openssl x509 -in "$OPT_INPUT" -noout -text 2>/dev/null \
-        | grep -oE 'Public-Key: \([0-9]+ bit' | grep -oE '[0-9]+' | head -1)
-    key_size="${key_size:-2048}"
-
-    if [[ "$key_size" == "4096" ]] && [[ $OPT_FORCE_4096 -eq 0 ]]; then
-        emit_finding "keys.mok_enroll.rsa4096_refused" "signing_keys" "critical" "fail" \
-            "Refusing to enroll RSA-4096 cert in MOK" \
-            "Debian bug #1013320 causes shim to freeze. Use --force-4096 if you're sure." "{}" \
-            "$(_remediation_json "keys.mok_enroll.rsa4096_refused" \
-                "Generate an RSA-2048 cert instead" \
-                "lamboot-signing-keys generate --type db --size 2048")"
-        emit_json "$EXIT_UNSAFE"
-        exit "$EXIT_UNSAFE"
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        info "DRY-RUN: would stage MOK enrollment of $OPT_INPUT ($algo-$bits)"
+        record_action "keys.mok.enroll_dry_run" "$OPT_INPUT" "ok" "false" '{}' "null"
+        lamboot_finish_report "$EXIT_OK"
     fi
 
+    acquire_run_lock "lamboot-signing-keys mok-enroll"
     info "Staging MOK enrollment: $OPT_INPUT"
     info "You will be prompted for a one-time enrollment password."
     info "After reboot, enter this password in MokManager to complete enrollment."
 
-    lamboot_run mokutil --import "$OPT_INPUT" \
-        || die "mokutil --import failed"
+    local state=0
+    _mok_import "$OPT_INPUT" || state=$?
+    (( state == 0 )) || _mok_nothing_staged "$OPT_INPUT" "$state"
 
     emit_finding "keys.mok_enroll.staged" "signing_keys" "info" "pass" \
         "MOK enrollment staged for $OPT_INPUT" \
         "Reboot to complete via MokManager UI." \
         "{\"cert\":\"$(json_escape "$OPT_INPUT")\"}" \
-        "$(_remediation_json "keys.mok_enroll.staged" \
+        "$(remediation_json "keys.mok_enroll.staged" \
             "Reboot to complete enrollment" \
             "sudo reboot")"
     record_action "keys.mok.enroll_staged" "$OPT_INPUT" "ok" "true" '{}' "null"
 
     success "Enrollment staged — reboot to complete"
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+    lamboot_finish_report "$EXIT_OK"
 }
 
 # ── Subcommand: mok-list ─────────────────────────────────────────────────
@@ -665,17 +1374,15 @@ do_mok_list() {
     if [[ -z "$output" ]] || [[ "$output" == *"No MOK"* ]]; then
         emit_finding "keys.mok_list.empty" "signing_keys" "info" "pass" \
             "No MOK-enrolled certs" "" "{}" '{}'
-        emit_json "$EXIT_OK"
-        exit "$EXIT_OK"
+        lamboot_finish_report "$EXIT_OK"
     fi
 
     # Parse per-cert blocks — look for "SHA1 Fingerprint" and "subject=" lines
-    local count=0
+    local count=0 line subj
     while IFS= read -r line; do
         if [[ "$line" == *"Subject:"* ]]; then
             count=$((count + 1))
-            local subj
-            subj=$(printf '%s' "$line" | sed 's/^[[:space:]]*Subject: *//')
+            subj="${line#*Subject:}"; subj="${subj# }"
             emit_finding "keys.mok_list.cert" "signing_keys" "info" "pass" \
                 "MOK cert: $subj" "" \
                 "{\"subject\":\"$(json_escape "$subj")\"}" '{}'
@@ -686,27 +1393,57 @@ do_mok_list() {
         "$count MOK-enrolled cert(s)" "" \
         "{\"count\":$count}" '{}'
 
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+    lamboot_finish_report "$EXIT_OK"
 }
 
 # ── Subcommand: mok-delete ───────────────────────────────────────────────
 
 do_mok_delete() {
     require_root
-    require_tool mokutil
+    require_tool mokutil "install shim-mokutil (Debian/Ubuntu) or mokutil (Fedora)"
 
-    [[ -n "$OPT_INPUT" ]] || die "mok-delete requires CERT path as first positional argument"
+    [[ -n "$OPT_INPUT" ]] || die_usage "mok-delete requires CERT path as first positional argument"
     [[ -f "$OPT_INPUT" ]] || die "cert file not found: $OPT_INPUT"
 
-    if ! confirm "STAGE MOK DELETION of $OPT_INPUT" "yes"; then
-        emit_json "$EXIT_ABORT"
-        exit "$EXIT_ABORT"
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        info "DRY-RUN: would stage MOK deletion of $OPT_INPUT"
+        record_action "keys.mok.delete_dry_run" "$OPT_INPUT" "ok" "false" '{}' "null"
+        lamboot_finish_report "$EXIT_OK"
     fi
 
-    lamboot_run mokutil --delete "$OPT_INPUT" \
+    local rc=0
+    confirm_explicit "STAGE MOK DELETION of $OPT_INPUT: the certificate stops being trusted after the next reboot's MokManager step." "delete" || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        record_action "keys.mok.delete_declined" "$OPT_INPUT" "abort" "false" '{}' "null"
+        lamboot_finish_report "$EXIT_ABORT"
+    fi
+    acquire_run_lock "lamboot-signing-keys mok-delete"
+
+    local prints=() pending state=0
+    _mok_der "$OPT_INPUT"
+    mapfile -t prints < <(_mok_fingerprints "$MOK_DER")
+    # Asked first: mokutil exits 0 when there is nothing to delete, and lists
+    # no pending deletions as no output at all.
+    _mok_is_enrolled "$MOK_DER" || state=$?
+    if (( state == 1 )); then
+        emit_finding "keys.mok_delete.nothing_staged" "signing_keys" "info" "pass" \
+            "Nothing was staged for $OPT_INPUT" "It is neither in the MOK list nor waiting to be enrolled. There is nothing to confirm in MokManager." \
+            "{\"cert\":\"$(json_escape "$OPT_INPUT")\"}" '{}'
+        record_action "keys.mok.delete_nothing" "$OPT_INPUT" "ok" "false" '{}' "null"
+        lamboot_finish_report "$EXIT_NOOP"
+    fi
+
+    lamboot_run mokutil --delete "$MOK_DER" >&2 \
         || die "mokutil --delete failed"
 
+    pending=$(mokutil --list-new 2>&1 </dev/null) || true
+    if (( state == 3 )) && ! _mok_list_has "$pending" "${prints[@]}"; then
+        emit_finding "keys.mok_delete.withdrawn" "signing_keys" "info" "pass" \
+            "The pending enrollment of $OPT_INPUT was withdrawn" "It wasn't enrolled yet, so there is nothing to confirm in MokManager." \
+            "{\"cert\":\"$(json_escape "$OPT_INPUT")\"}" '{}'
+        record_action "keys.mok.import_withdrawn" "$OPT_INPUT" "ok" "true" '{}' "null"
+        lamboot_finish_report "$EXIT_OK"
+    fi
     emit_finding "keys.mok_delete.staged" "signing_keys" "info" "pass" \
         "MOK deletion staged for $OPT_INPUT" \
         "Reboot to complete via MokManager UI." \
@@ -714,51 +1451,85 @@ do_mok_delete() {
     record_action "keys.mok.delete_staged" "$OPT_INPUT" "ok" "true" '{}' "null"
 
     success "Deletion staged — reboot to complete"
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+    lamboot_finish_report "$EXIT_OK"
 }
 
 # ── Subcommand: ovmf-vars ────────────────────────────────────────────────
 
+# The owner GUID LamBoot's own OVMF builder gives its db entry.
+LAMBOOT_DB_OWNER_GUID="4c414d42-4f4f-5400-0000-000000000001"
+
 do_ovmf_vars() {
-    [[ -n "$OPT_OUTPUT" ]] || die "ovmf-vars requires OUTPUT.fd as first positional argument"
-    [[ -n "$OPT_CERT" ]] || die "ovmf-vars requires --cert PATH"
+    [[ -n "$OPT_OUTPUT" ]] || die_usage "ovmf-vars requires OUTPUT.fd as first positional argument"
+    [[ -n "$OPT_CERT" ]] || die_usage "ovmf-vars requires --cert PATH"
     [[ -f "$OPT_CERT" ]] || die "cert file not found: $OPT_CERT"
 
     require_tool virt-fw-vars "install virt-firmware (pip install virt-firmware)"
+    require_tool openssl "install openssl"
 
     # Find stock OVMF VARS template
-    local tpl=""
-    for candidate in \
-        /usr/share/OVMF/OVMF_VARS_4M.ms.fd \
-        /usr/share/edk2/ovmf/OVMF_VARS.fd \
-        /usr/share/qemu/OVMF_VARS.fd; do
-        if [[ -f "$candidate" ]]; then
-            tpl="$candidate"
-            break
-        fi
-    done
+    local tpl="$OPT_TEMPLATE" candidate
+    if [[ -n "$tpl" ]]; then
+        [[ -f "$tpl" ]] || die "--template $(terminal_safe "$tpl"): no such file"
+    else
+        for candidate in \
+            /usr/share/OVMF/OVMF_VARS_4M.ms.fd \
+            /usr/share/edk2/ovmf/OVMF_VARS.fd \
+            /usr/share/qemu/OVMF_VARS.fd; do
+            if [[ -f "$candidate" ]]; then
+                tpl="$candidate"
+                break
+            fi
+        done
+    fi
 
-    [[ -n "$tpl" ]] || die_prerequisite "OVMF_VARS template not found; install ovmf package"
+    [[ -n "$tpl" ]] || die_prerequisite "OVMF_VARS template not found; install ovmf package or name one with --template"
     verbose "using OVMF VARS template: $tpl"
 
-    lamboot_run cp "$tpl" "$OPT_OUTPUT" || die "cannot copy template to $OPT_OUTPUT"
+    # virt-fw-vars reads the certificate as PEM; --cert may be DER (.der).
+    local pem
+    make_temp_file pem ovmf-cert || die "can't create a private temporary file"
+    if openssl x509 -in "$OPT_CERT" -inform PEM -out "$pem" 2>/dev/null; then :
+    elif openssl x509 -in "$OPT_CERT" -inform DER -out "$pem" 2>/dev/null; then :
+    else die_unsafe "$(terminal_safe "$OPT_CERT") isn't a certificate openssl can read (DER or PEM)"
+    fi
 
-    # Append our cert to db
-    lamboot_run virt-fw-vars --input "$OPT_OUTPUT" --output "$OPT_OUTPUT" --add-db "$OPT_CERT" \
-        || die "virt-fw-vars --add-db failed"
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        info "DRY-RUN: would build $OPT_OUTPUT from $tpl with $OPT_CERT added to db (owner $LAMBOOT_DB_OWNER_GUID)"
+        record_action "keys.ovmf.dry_run" "$OPT_OUTPUT" "ok" "false" '{}' "null"
+        lamboot_finish_report "$EXIT_OK"
+    fi
+
+    acquire_run_lock "lamboot-signing-keys ovmf-vars"
+    if [[ -e "$OPT_OUTPUT" || -L "$OPT_OUTPUT" ]]; then
+        backup_before_mutation signing-keys "$(realpath -m -- "$OPT_OUTPUT")"
+    fi
+
+    # The library builds the store under a temporary name next to OUTPUT and
+    # renames it only when the result parses, so a failure never leaves a stock
+    # template that looks like a finished file.
+    [[ -d "$(dirname -- "$OPT_OUTPUT")" ]] || die "the directory for the output doesn't exist: $(terminal_safe "$(dirname -- "$OPT_OUTPUT")")"
+    source_lib_file lamboot-varstore.sh || exit 7
+    varstore_add_db "$tpl" "$LAMBOOT_DB_OWNER_GUID" "$pem" "$OPT_OUTPUT" \
+        || die "couldn't build $(terminal_safe "$OPT_OUTPUT"); it was not changed"
 
     emit_finding "keys.ovmf_vars.built" "signing_keys" "info" "pass" \
         "OVMF_VARS built with cert pre-enrolled" \
         "Output: $OPT_OUTPUT, cert: $OPT_CERT" \
-        "{\"output\":\"$(json_escape "$OPT_OUTPUT")\",\"cert\":\"$(json_escape "$OPT_CERT")\",\"template\":\"$(json_escape "$tpl")\"}" \
+        "{\"output\":\"$(json_escape "$OPT_OUTPUT")\",\"cert\":\"$(json_escape "$OPT_CERT")\",\"template\":\"$(json_escape "$tpl")\",\"owner_guid\":\"$LAMBOOT_DB_OWNER_GUID\"}" \
         '{}'
     record_action "keys.ovmf.build" "$OPT_OUTPUT" "ok" "false" \
-        "{\"cert\":\"$(json_escape "$OPT_CERT")\"}" "null"
+        "{\"cert\":\"$(json_escape "$OPT_CERT")\"}" "$LAMBOOT_BACKUP_REF"
 
     success "Built $OPT_OUTPUT with cert pre-enrolled"
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# The temporary output of a command that renames it into place; removed on any exit.
+SK_TMP_OUT=""
+_sk_cleanup_tmp() {
+    [[ -n "$SK_TMP_OUT" && -e "$SK_TMP_OUT" ]] && rm -f -- "$SK_TMP_OUT"
+    return 0
 }
 
 # ── Subcommand: generate-hierarchy (Scope 1) ─────────────────────────────
@@ -767,111 +1538,54 @@ do_generate_hierarchy() {
     require_tool openssl
 
     local outdir="${OPT_OUTPUT_DIR:-./keys-gen}"
-    local cn_prefix="${OPT_CN:-LamBoot}"
+    local cn_prefix="${OPT_CN_PREFIX:-LamBoot}"
+    _validate_cn "$cn_prefix" --cn-prefix
+    if [[ "$OPT_PASSPHRASE_SRC" == env:* ]]; then
+        die_usage "generate-hierarchy needs three distinct passphrases; use prompt (asks three times), file:DIR/ (pk.pass, kek.pass, db.pass) or fd:N (three lines, in that order). env:VAR holds only one"
+    fi
 
-    mkdir -p "$outdir" || die "cannot create $outdir"
-    chmod 0700 "$outdir"
+    # Nothing is written, and nothing is asked, until every target is known to
+    # be free: a second run into the same directory is a refusal naming the
+    # files, never a new PK over an enrolled one.
+    [[ -z "$OPT_ORG" ]] || _validate_cn "$OPT_ORG" --org
+    _key_dir_check "$outdir"
+    _guard_existing_keys "$outdir/PK" "$outdir/KEK" "$outdir/db"
 
     info "Generating full PK + KEK + db hierarchy in $outdir"
-    info "You will be prompted for THREE distinct passphrases."
+    info "Three distinct passphrases protect the keys (source: ${OPT_PASSPHRASE_SRC%%:*})."
 
     if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
         info "DRY-RUN: would generate PK (RSA 4096), KEK (RSA 4096), db (RSA 2048) in $outdir"
-        emit_json "$EXIT_OK"
-        exit "$EXIT_OK"
+        lamboot_finish_report "$EXIT_OK"
     fi
 
-    # PK
-    local pk_prefix="$outdir/PK"
-    OPT_TYPE="pk" OPT_CN="${cn_prefix} Platform Key" OPT_OUTPUT="$pk_prefix" \
-        OPT_SIZE=4096 OPT_DAYS=3650 do_generate_inline
+    acquire_run_lock "lamboot-signing-keys generate-hierarchy"
+    _pass_resolve pk 1
+    _pass_resolve kek 1
+    _pass_resolve db 1
+    (umask 077; mkdir -p -- "$outdir") || die "cannot create $outdir"
+    chmod 0700 "$outdir"
 
-    # KEK
-    local kek_prefix="$outdir/KEK"
-    OPT_TYPE="kek" OPT_CN="${cn_prefix} Key Exchange Key" OPT_OUTPUT="$kek_prefix" \
-        OPT_SIZE=4096 OPT_DAYS=3650 do_generate_inline
-
-    # db
     local year
     year=$(date +%Y)
-    local db_prefix="$outdir/db"
-    OPT_TYPE="db" OPT_CN="${cn_prefix} Release Signing Key $year" OPT_OUTPUT="$db_prefix" \
-        OPT_SIZE=2048 OPT_DAYS=1095 do_generate_inline
+    _generate_keypair pk 4096 "${cn_prefix} Platform Key" 3650 "$outdir/PK" pk
+    record_action "keys.hierarchy.gen_pk" "$outdir/PK" "ok" "false" '{"type":"pk","size":4096}' "null"
+    _generate_keypair kek 4096 "${cn_prefix} Key Exchange Key" 3650 "$outdir/KEK" kek
+    record_action "keys.hierarchy.gen_kek" "$outdir/KEK" "ok" "false" '{"type":"kek","size":4096}' "null"
+    _generate_keypair db 2048 "${cn_prefix} Release Signing Key $year" 1095 "$outdir/db" db
+    record_action "keys.hierarchy.gen_db" "$outdir/db" "ok" "false" '{"type":"db","size":2048}' "null"
 
     emit_finding "keys.hierarchy.complete" "signing_keys" "info" "pass" \
         "Generated full PK/KEK/db hierarchy in $outdir" \
         "Store PK.key and KEK.key offline (USB + safe). Keep db.key on signing host (0600)." \
         "{\"output_dir\":\"$(json_escape "$outdir")\"}" \
-        "$(_remediation_json "keys.hierarchy.complete" \
-            "Read KEY-GENERATION.md §4 for offline storage discipline" \
-            "less ~/lamboot-dev/docs/KEY-GENERATION.md")"
+        "$(remediation_json "keys.hierarchy.complete" \
+            "Make an encrypted copy of the key directory for offline storage" \
+            "lamboot-signing-keys backup --keys-dir $outdir --output keys.tar.gpg")"
 
     success "Hierarchy generated in $outdir"
     success "IMPORTANT: Move PK.key and KEK.key to offline storage."
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
-}
-
-do_generate_inline() {
-    # Helper: inline version of do_generate that doesn't emit JSON / exit.
-    # Used by do_generate_hierarchy to chain three generations.
-    local type="$OPT_TYPE"
-    local size="$OPT_SIZE"
-    local cn="$OPT_CN"
-    local days="$OPT_DAYS"
-    local prefix="$OPT_OUTPUT"
-
-    enforce_size_constraint "$type" "$size"
-
-    local is_ca eku="" basic_constraints key_usage="digitalSignature"
-    case "$type" in
-        pk|kek)
-            is_ca="TRUE"
-            basic_constraints="critical, CA:TRUE"
-            key_usage="critical, digitalSignature, keyCertSign"
-            ;;
-        db|leaf)
-            is_ca="FALSE"
-            basic_constraints="critical, CA:FALSE"
-            eku="codeSigning"
-            key_usage="critical, digitalSignature"
-            ;;
-    esac
-
-    local cnf
-    cnf=$(mktemp -t lamboot-signing-cnf.XXXXXX)
-    cat > "$cnf" <<EOF
-[ req ]
-default_bits       = $size
-default_md         = sha256
-prompt             = no
-encrypt_key        = yes
-distinguished_name = req_dn
-x509_extensions    = v3_ext
-
-[ req_dn ]
-CN = $cn
-
-[ v3_ext ]
-basicConstraints = $basic_constraints
-keyUsage = $key_usage
-$([[ -n "$eku" ]] && printf 'extendedKeyUsage = %s' "$eku")
-subjectKeyIdentifier = hash
-$([[ "$is_ca" == "TRUE" ]] && printf 'authorityKeyIdentifier = keyid:always')
-EOF
-
-    info "Generating ${type}: RSA-${size}, $days days"
-    openssl genrsa -aes256 -out "${prefix}.key" "$size" || { rm -f "$cnf"; die "openssl genrsa failed"; }
-    chmod 0600 "${prefix}.key"
-    openssl req -new -x509 -sha256 -days "$days" -key "${prefix}.key" -out "${prefix}.crt" -config "$cnf" \
-        || { rm -f "$cnf"; die "openssl req failed"; }
-    chmod 0644 "${prefix}.crt"
-    openssl x509 -in "${prefix}.crt" -outform DER -out "${prefix}.der" || die "der conversion failed"
-    chmod 0644 "${prefix}.der"
-    rm -f "$cnf"
-
-    record_action "keys.hierarchy.gen_${type}" "$prefix" "ok" "false" \
-        "{\"type\":\"$type\",\"size\":$size}" "null"
+    lamboot_finish_report "$EXIT_OK"
 }
 
 # ── Subcommand: sign-binary ──────────────────────────────────────────────
@@ -931,7 +1645,7 @@ _inject_sbat_section() {
     # section automatically.
     local binary="$1" sbat_content="$2"
     local tmp_sbat
-    tmp_sbat=$(mktemp -t lamboot-signing-sbat.XXXXXX)
+    make_temp_file tmp_sbat signing-sbat || die "can't create a private temporary file"
     printf '%s' "$sbat_content" > "$tmp_sbat"
 
     # Ensure the CSV ends with a newline so objcopy doesn't truncate the last entry
@@ -939,23 +1653,16 @@ _inject_sbat_section() {
 
     require_tool objcopy "install binutils"
     require_tool objdump "install binutils"
-
-    # Compute the VMA for .sbat: highest existing section's (VMA + virtual
-    # size), rounded up to SectionAlignment. objdump -h prints, per
-    # section: Idx Name Size VMA LMA File-off Algn. We sum VMA+Size and
-    # take the max. SectionAlignment comes from `objdump -p` "SectionAlignment".
-    # Highest section's (VMA + virtual size). objdump -h lines for sections
-    # look like:  "  0 .text  00010000  0000000140001000  ..."
-    local max_end
-    max_end=$(objdump -h "$binary" | awk '
-        /^ *[0-9]+ +\./ {
-            size = strtonum("0x"$3)
-            vma  = strtonum("0x"$4)
-            end  = vma + size
-            if (end > max) max = end
-        }
-        END { printf "0x%x\n", max + 0 }
-    ')
+    # Compute the VMA for .sbat: highest existing section's (VMA + size),
+    # rounded up to SectionAlignment. `objdump -h` prints, per section:
+    # Idx Name Size VMA LMA File-off Algn, with Size and VMA in bare hex. The
+    # shell converts them, since strtonum() exists only in gawk.
+    local headers max_end=0 idx name size vma _rest
+    headers=$(objdump -h "$binary") || die "objdump can't read the sections of $binary"
+    while read -r idx name size vma _rest; do
+        [[ "$idx" =~ ^[0-9]+$ && "$name" == .* && "$size" =~ ^[0-9a-fA-F]+$ && "$vma" =~ ^[0-9a-fA-F]+$ ]] || continue
+        (( 16#$size + 16#$vma > max_end )) && max_end=$(( 16#$size + 16#$vma ))
+    done <<< "$headers"
 
     # SectionAlignment from PE optional header
     local sa
@@ -984,22 +1691,51 @@ _inject_sbat_section() {
 }
 
 do_sign_binary() {
-    [[ -n "$OPT_INPUT" ]] || die "sign-binary requires BINARY path as first positional argument"
+    [[ -n "$OPT_INPUT" ]] || die_usage "sign-binary requires BINARY path as first positional argument"
     [[ -f "$OPT_INPUT" ]] || die "binary not found: $OPT_INPUT"
-    [[ -n "$OPT_KEY" ]] || die "--key required"
-    [[ -n "$OPT_CERT" ]] || die "--cert required"
-    [[ -f "$OPT_KEY" ]] || die "key file not found: $OPT_KEY"
+    [[ -n "$OPT_KEY" || -n "$OPT_ENGINE" ]] || die_usage "--key required (or --engine NAME with --key-uri URI)"
+    [[ -n "$OPT_CERT" ]] || die_usage "--cert required"
+    if [[ -n "$OPT_ENGINE" ]]; then
+        [[ -n "$OPT_KEY_URI" ]] || die_usage "--engine needs --key-uri URI"
+        [[ -z "$OPT_KEY" ]] || die_usage "--key and --engine are two ways to name the key; give one"
+    else
+        [[ -z "$OPT_KEY_URI" ]] || die_usage "--key-uri needs --engine NAME"
+        [[ -f "$OPT_KEY" ]] || die "key file not found: $OPT_KEY"
+    fi
     [[ -f "$OPT_CERT" ]] || die "cert file not found: $OPT_CERT"
 
     require_tool sbsign "install sbsigntool (Debian/Ubuntu) or sbsigntools (Fedora)"
+    require_tool openssl "install openssl"
 
     local output="${OPT_OUTPUT:-$OPT_INPUT}"
+
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        info "DRY-RUN: would sign $OPT_INPUT → $output"
+        record_action "keys.sign.dry_run" "$output" "ok" "false" '{}' "null"
+        lamboot_finish_report "$EXIT_OK"
+    fi
+
+    acquire_run_lock "lamboot-signing-keys sign-binary"
+    if [[ -e "$output" || -L "$output" ]]; then
+        backup_before_mutation signing-keys "$(realpath -m -- "$output")"
+    fi
+
+    # An encrypted key is decrypted into the private directory (never next to
+    # the key); sbsign has no passphrase option of its own.
+    local sign_key
+    if [[ -n "$OPT_ENGINE" ]]; then
+        sign_key="$OPT_KEY_URI"
+    else
+        _unencrypted_key_check "$OPT_KEY"
+        _unlock_key "$OPT_KEY"
+        sign_key="$UNLOCKED_KEY"
+    fi
 
     # Work on a copy so we can inject SBAT without mutating the input until
     # sbsign succeeds. If output == input, we still stage the intermediate.
     local staging
-    staging=$(mktemp -t lamboot-signing-stage.XXXXXX)
-    cp "$OPT_INPUT" "$staging" || { rm -f "$staging"; die "cannot stage input for signing"; }
+    make_temp_file staging signing-stage || die "can't create a private temporary file"
+    cp "$OPT_INPUT" "$staging" || die "cannot stage input for signing"
 
     # SBAT injection phase.
     local sbat_action="skipped"
@@ -1008,6 +1744,16 @@ do_sign_binary() {
     elif _binary_has_sbat_section "$staging"; then
         sbat_action="preserved (already present)"
         verbose ".sbat section already present; not overwriting"
+        if [[ -n "$OPT_SBAT_FILE" || -n "$OPT_SBAT" ]]; then
+            _sbat_generation_problem "$staging" "$(_resolve_sbat_content)"
+            if [[ -n "$SBAT_PROBLEM" ]]; then
+                emit_finding "keys.sign_binary.sbat_generation_lower" "signing_keys" "error" "fail" \
+                    "The binary's SBAT generation is lower than the one asked for" "$SBAT_PROBLEM." \
+                    "{\"binary\":\"$(json_escape "$OPT_INPUT")\"}" \
+                    "$(remediation_json "keys.sign_binary.sbat_generation_lower" "Rebuild the binary with the new SBAT generation, then sign it")"
+                lamboot_finish_report "$EXIT_UNSAFE"
+            fi
+        fi
     else
         local sbat_content
         sbat_content=$(_resolve_sbat_content)
@@ -1015,76 +1761,605 @@ do_sign_binary() {
         sbat_action="injected"
     fi
 
-    # Signing phase.
-    lamboot_run sbsign --key "$OPT_KEY" --cert "$OPT_CERT" --output "$output" "$staging" \
-        || { rm -f "$staging"; die "sbsign failed"; }
-    rm -f "$staging"
+    # Signing phase: into a temporary file next to the output, renamed on success.
+    local out_dir out_tmp
+    out_dir=$(dirname -- "$output")
+    out_tmp="$out_dir/.$(basename -- "$output").lamboot-tmp.$$"
+    SK_TMP_OUT="$out_tmp"
+    lamboot_on_exit _sk_cleanup_tmp
+    local sbsign_args=()
+    [[ -z "$OPT_ENGINE" ]] || sbsign_args+=(--engine "$OPT_ENGINE")
+    sbsign "${sbsign_args[@]}" --key "$sign_key" --cert "$OPT_CERT" --output "$out_tmp" "$staging" \
+        || die "sbsign failed"
+    mv -f -- "$out_tmp" "$output" || die "can't move the signed file into place: $output"
+    SK_TMP_OUT=""
 
     emit_finding "keys.sign_binary.complete" "signing_keys" "info" "pass" \
         "Binary signed → $output (SBAT: $sbat_action)" "" \
         "{\"input\":\"$(json_escape "$OPT_INPUT")\",\"output\":\"$(json_escape "$output")\",\"sbat\":\"$sbat_action\"}" \
         '{}'
     record_action "keys.sign.binary" "$output" "ok" "false" \
-        "{\"cert\":\"$(json_escape "$OPT_CERT")\",\"sbat\":\"$sbat_action\"}" "null"
+        "{\"cert\":\"$(json_escape "$OPT_CERT")\",\"sbat\":\"$sbat_action\"}" "$LAMBOOT_BACKUP_REF"
 
     success "Signed → $output  (SBAT: $sbat_action)"
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# ── Subcommand: export ───────────────────────────────────────────────────
+#
+# The public side of a key set, for a firmware setup screen or a USB stick:
+# certificates in DER and PEM, signature lists (.esl) through virt-fw-sigdb,
+# and signed .auth files through efitools. It reads certificates only; a
+# private key is read for one thing, signing an .auth file, and the finished
+# directory is scanned so that no private key can be in it. No firmware
+# variable is written: the files are for a person to load through the
+# firmware's own interface.
+
+EXPORT_OWNER_GUID="4c414d42-4f4f-5400-0000-000000000001"
+
+# Both set an array instead of printing, so a bad value is a usage error of
+# the tool itself and not of a subshell.
+EXPORT_TYPES=(); EXPORT_FORMATS=()
+_export_selected_types() {
+    case "$OPT_EXPORT_TYPE" in
+        all|"") EXPORT_TYPES=(pk kek db) ;;
+        pk|kek|db) EXPORT_TYPES=("$OPT_EXPORT_TYPE") ;;
+        *) die_usage "--type for export takes db, kek, pk or all (got: $(terminal_safe "$OPT_EXPORT_TYPE"))" ;;
+    esac
+}
+
+_export_formats() {
+    local f="${OPT_FORMAT:-der,pem,esl}" one
+    [[ "$f" != all ]] || f="der,pem,esl,auth"
+    EXPORT_FORMATS=()
+    for one in ${f//,/ }; do
+        case "$one" in
+            der|pem|esl|auth) EXPORT_FORMATS+=("$one") ;;
+            *) die_usage "--format takes der, pem, esl, auth, a comma list of them, or all (got: $(terminal_safe "$one"))" ;;
+        esac
+    done
+}
+
+# _assert_public_only DIR: nothing in DIR holds the text of a private key.
+_assert_public_only() {
+    local hit
+    hit=$(grep -rIl -e 'PRIVATE KEY' -- "$1" 2>/dev/null | head -n 1 || true)
+    [[ -z "$hit" ]] || die_unsafe "internal check failed: $(terminal_safe "$hit") holds private key material, so the export was not kept"
+}
+
+do_export() {
+    require_tool openssl "install openssl"
+    local keys_dir="${OPT_KEYS_DIR:-./keys-gen}" out="${OPT_OUTPUT_DIR:-./lamboot-export}"
+    local types formats t f cert prefix name made=() stamp
+    _export_selected_types; _export_formats
+    types=("${EXPORT_TYPES[@]}"); formats=("${EXPORT_FORMATS[@]}")
+    [[ -d "$keys_dir" ]] || die "the key directory $(terminal_safe "$keys_dir") doesn't exist (name it with --keys-dir)"
+
+    for t in "${types[@]}"; do
+        cert="$keys_dir/${t^^}.crt"; [[ "$t" != db ]] || cert="$keys_dir/db.crt"
+        [[ -f "$cert" ]] || die "no certificate for $t: $(terminal_safe "$cert") is missing"
+        _cert_key_info "$cert" >/dev/null || die_unsafe "$(terminal_safe "$cert") isn't a certificate openssl can read"
+        grep -q 'PRIVATE KEY' -- "$cert" 2>/dev/null && die_unsafe "$(terminal_safe "$cert") holds a private key, not only a certificate"
+    done
+    for f in "${formats[@]}"; do
+        case "$f" in
+            esl)  require_tool virt-fw-sigdb "install virt-firmware (pip install virt-firmware) for the .esl form" ;;
+            auth) require_tool sign-efi-sig-list "install efitools for the signed .auth form" ;;
+        esac
+    done
+
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        info "DRY-RUN: would write ${formats[*]} for ${types[*]} into $out (public material only)"
+        lamboot_finish_report "$EXIT_OK"
+    fi
+
+    local existing=()
+    for t in "${types[@]}"; do
+        for f in "${formats[@]}"; do
+            name="${t^^}.$f"; [[ "$t" != db ]] || name="db.$f"
+            [[ -e "$out/$name" || -L "$out/$name" ]] && existing+=("$out/$name")
+        done
+    done
+    if [[ ${#existing[@]} -gt 0 ]]; then
+        [[ $LAMBOOT_FORCE -eq 1 ]] || die_unsafe "these already exist: ${existing[*]}; --force moves them aside"
+        stamp=$(date -u +%Y%m%dT%H%M%SZ)
+        for f in "${existing[@]}"; do mv -- "$f" "$f.$stamp" || die "can't move $(terminal_safe "$f") aside"; done
+    fi
+    (umask 022; mkdir -p -- "$out") || die "can't create $(terminal_safe "$out")"
+    local pem_tmp
+    make_temp_file pem_tmp export-pem || die "can't create a private temporary file"
+    for t in "${types[@]}"; do
+        prefix="${t^^}"; [[ "$t" != db ]] || prefix=db
+        cert="$keys_dir/$prefix.crt"
+        openssl x509 -in "$cert" -out "$pem_tmp" 2>/dev/null || openssl x509 -inform DER -in "$cert" -out "$pem_tmp" 2>/dev/null \
+            || die_unsafe "$(terminal_safe "$cert") isn't a certificate openssl can read"
+        for f in "${formats[@]}"; do
+            case "$f" in
+                pem) cp -- "$pem_tmp" "$out/$prefix.pem" ;;
+                der) openssl x509 -in "$pem_tmp" -outform DER -out "$out/$prefix.der" ;;
+                esl) virt-fw-sigdb --add-cert "$EXPORT_OWNER_GUID" "$pem_tmp" -o "$out/$prefix.esl" >/dev/null 2>&1 \
+                        || die "virt-fw-sigdb failed for $prefix" ;;
+                auth) _export_auth "$t" "$prefix" "$keys_dir" "$out" "$pem_tmp" ;;
+            esac
+            made+=("$prefix.$f")
+        done
+    done
+    chmod 0644 "$out"/* 2>/dev/null || true
+    _assert_public_only "$out"
+    (cd -- "$out" && sha256sum -- "${made[@]}" > SHA256SUMS) || die "can't write the manifest"
+    chmod 0644 "$out/SHA256SUMS"
+
+    local fps="" sep=""
+    for t in "${types[@]}"; do
+        prefix="${t^^}"; [[ "$t" != db ]] || prefix=db
+        local fp
+        fp=$(openssl x509 -in "$keys_dir/$prefix.crt" -noout -fingerprint -sha256 2>/dev/null || openssl x509 -inform DER -in "$keys_dir/$prefix.crt" -noout -fingerprint -sha256 2>/dev/null)
+        fps+="${sep}{\"type\":\"$t\",\"sha256\":\"$(json_escape "${fp#*=}")\"}"; sep=","
+    done
+    emit_finding "keys.export.complete" "signing_keys" "info" "pass" \
+        "Exported ${made[*]} to $out" \
+        "Public material only. SHA256SUMS lists every file; certificate fingerprints are in the finding's context." \
+        "{\"output_dir\":\"$(json_escape "$out")\",\"files\":${#made[@]},\"certificates\":[${fps}]}" '{}'
+    success "Exported ${#made[@]} file(s) to $out (public certificates only)"
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# _export_auth TYPE PREFIX KEYS_DIR OUT PEM: a signed .auth file for the
+# variable of TYPE, signed by the key above it in the chain (PK signs PK and
+# KEK, KEK signs db). The signing key is unlocked into the private directory
+# and shredded afterward. When that key is missing the command says which.
+_export_auth() {
+    local type="$1" prefix="$2" keys_dir="$3" out="$4" pem="$5" signer var esl
+    case "$type" in
+        pk) signer=PK; var=PK ;;
+        kek) signer=PK; var=KEK ;;
+        db) signer=KEK; var=db ;;
+    esac
+    [[ -f "$keys_dir/$signer.key" && -f "$keys_dir/$signer.crt" ]] \
+        || die_unsafe "can't sign $prefix.auth: $signer.key and $signer.crt must be in $(terminal_safe "$keys_dir")"
+    esl="$out/$prefix.esl"
+    if [[ ! -f "$esl" ]]; then
+        virt-fw-sigdb --add-cert "$EXPORT_OWNER_GUID" "$pem" -o "$esl.tmp" >/dev/null 2>&1 || die "virt-fw-sigdb failed for $prefix"
+        mv -- "$esl.tmp" "$esl"; EXPORT_TEMP_ESL=1
+    fi
+    _unlock_key "$keys_dir/$signer.key"
+    sign-efi-sig-list -k "$UNLOCKED_KEY" -c "$keys_dir/$signer.crt" "$var" "$esl" "$out/$prefix.auth" >/dev/null 2>&1 \
+        || die "sign-efi-sig-list failed for $prefix.auth"
+    [[ "${EXPORT_TEMP_ESL:-0}" -eq 0 ]] || { rm -f -- "$esl"; EXPORT_TEMP_ESL=0; }
+}
+
+# ── Subcommand: enroll ───────────────────────────────────────────────────
+#
+# The MOK path under the name the site uses. Enrolling PK, KEK and db in
+# firmware Setup Mode is a different, larger feature; it isn't in this
+# release, and asking for it says so rather than doing something else.
+
+do_enroll() {
+    if [[ $OPT_SETUP_MODE -eq 1 ]]; then
+        emit_finding "keys.enroll.setup_mode_not_built" "signing_keys" "error" "fail" \
+            "enroll --setup-mode isn't built yet" \
+            "Enrolling PK, KEK and db in Setup Mode is planned for 0.12.0. Meanwhile 'export' writes the certificates for the firmware's own setup screen, and 'ovmf-vars' builds a VM's variable store with a certificate in db." \
+            '{}' "$(remediation_json "keys.enroll.setup_mode_not_built" \
+                "Use export for a firmware setup screen, ovmf-vars for a VM, or mok-enroll for a shim chain" "lamboot-signing-keys export")"
+        lamboot_finish_report "$EXIT_NOT_APPLICABLE"
+    fi
+    do_mok_enroll
+}
+
+# ── Subcommand: backup and restore-backup ────────────────────────────────
+#
+# Keys can't be regenerated (the PK ties the machine), so the key directory
+# can be copied into an archive encrypted with a passphrase. gpg symmetric
+# encryption, AES-256; the passphrase reaches gpg only as a file in the
+# private directory (the same sources as the keys: prompt, file:, fd:, env:).
+
+_backup_passfile() {
+    # BACKUP_PASSFILE gets a path gpg can read the passphrase from.
+    local new="$1"
+    _gpg_agent_watch
+    _pass_dir_ready
+    _pass_resolve backup "$new"
+    case "$PASS_ARG" in
+        file:*) BACKUP_PASSFILE="${PASS_ARG#file:}" ;;
+        env:*)
+            BACKUP_PASSFILE="$PASS_DIR/backup.env.pass"
+            local var="${PASS_ARG#env:}"
+            (umask 077; printf '%s\n' "${!var}" > "$BACKUP_PASSFILE") ;;
+    esac
+}
+BACKUP_PASSFILE=""
+
+# gpg starts a gpg-agent for its home directory and leaves it running. One that
+# wasn't there before this run started is stopped when the run ends, on every
+# exit path (the library runs the registered functions on error and on a signal);
+# an agent the person already had is left alone. gpg keeps its files where it did.
+GPG_AGENT_WAS_RUNNING=1
+_gpg_agent_stop() {
+    (( GPG_AGENT_WAS_RUNNING )) && return 0
+    command -v gpgconf >/dev/null 2>&1 || return 0
+    gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+    return 0
+}
+_gpg_agent_watch() {
+    command -v gpg-connect-agent >/dev/null 2>&1 || return 0
+    # The exit status says nothing: gpg 2.4 exits 0 with no agent too. Only an
+    # agent answers with a data line.
+    local reply
+    reply=$(gpg-connect-agent --no-autostart 'GETINFO pid' /bye 2>/dev/null) || true
+    [[ "$reply" == "D "* ]] && return 0
+    GPG_AGENT_WAS_RUNNING=0
+    lamboot_on_exit _gpg_agent_stop
+}
+
+_gpg_symmetric() {
+    gpg --batch --yes --quiet --no-tty --pinentry-mode loopback --passphrase-file "$BACKUP_PASSFILE" "$@"
+}
+
+do_backup() {
+    require_tool gpg "install gnupg"
+    require_tool tar "install tar"
+    local dir="${OPT_KEYS_DIR:-./keys-gen}" out="$OPT_OUTPUT" tarball tmp
+    [[ -n "$out" ]] || die_usage "backup requires --output FILE"
+    [[ -d "$dir" ]] || die "the key directory $(terminal_safe "$dir") doesn't exist (name it with --keys-dir)"
+    [[ ! -e "$out" && ! -L "$out" ]] || die_unsafe "$(terminal_safe "$out") exists; a backup is never overwritten (move it away first)"
+    [[ -d "$(dirname -- "$out")" ]] || die "the directory for the archive doesn't exist: $(terminal_safe "$(dirname -- "$out")")"
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        info "DRY-RUN: would write an encrypted archive of $dir to $out"
+        lamboot_finish_report "$EXIT_OK"
+    fi
+    acquire_run_lock "lamboot-signing-keys backup"
+    _backup_passfile 1
+    make_temp_file tarball backup-tar || die "can't create a private temporary file"
+    tar -C "$dir" -cf "$tarball" . || die "tar failed"
+    tmp="$out.part.$$"
+    SK_TMP_OUT="$tmp"
+    lamboot_on_exit _sk_cleanup_tmp
+    (umask 077; _gpg_symmetric --symmetric --cipher-algo AES256 --output "$tmp" "$tarball") || die "gpg couldn't encrypt the archive"
+    [[ -s "$tmp" ]] || die "gpg wrote an empty archive"
+    chmod 0600 "$tmp"
+    mv -- "$tmp" "$out" || die "can't move the archive into place"
+    SK_TMP_OUT=""
+    (cd -- "$(dirname -- "$out")" && sha256sum -- "$(basename -- "$out")" > "$(basename -- "$out").sha256") || die "can't write the checksum"
+    emit_finding "keys.backup.complete" "signing_keys" "info" "pass" \
+        "Key directory backed up to $out" \
+        "Encrypted with AES-256 (gpg, symmetric); mode 0600; the sha256 is next to it. Keep the passphrase apart from the archive." \
+        "{\"archive\":\"$(json_escape "$out")\"}" '{}'
+    record_action "keys.backup" "$out" "ok" "false" '{}' "null"
+    success "Wrote $out (0600) and $out.sha256"
+    lamboot_finish_report "$EXIT_OK"
+}
+
+do_restore_backup() {
+    require_tool gpg "install gnupg"
+    require_tool tar "install tar"
+    local archive="$OPT_INPUT" dir="${OPT_KEYS_DIR:-}" tarball listing bad stamp f existing=()
+    [[ -n "$archive" ]] || die_usage "restore-backup requires the archive path as first positional argument"
+    [[ -n "$dir" ]] || die_usage "restore-backup requires --keys-dir DIR (where the keys go)"
+    [[ -f "$archive" ]] || die "archive not found: $(terminal_safe "$archive")"
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        info "DRY-RUN: would decrypt $archive into $dir (refusing to overwrite existing keys)"
+        lamboot_finish_report "$EXIT_OK"
+    fi
+    acquire_run_lock "lamboot-signing-keys restore-backup"
+    _backup_passfile 0
+    make_temp_file tarball restore-tar || die "can't create a private temporary file"
+    (umask 077; _gpg_symmetric --decrypt --output "$tarball" "$archive" 2>/dev/null) \
+        || die "gpg couldn't decrypt $(terminal_safe "$archive") (wrong passphrase, or not a backup of this tool)"
+    listing=$(tar -tf "$tarball" 2>/dev/null) || die "the decrypted archive isn't a tar file"
+    bad=$(printf '%s\n' "$listing" | grep -E '(^/|(^|/)\.\.(/|$))' | head -n 1 || true)
+    [[ -z "$bad" ]] || die_unsafe "the archive holds a path that leaves the key directory: $(terminal_safe "$bad")"
+    while IFS= read -r f; do
+        [[ -n "$f" && "$f" != ./ && "$f" != . ]] || continue
+        [[ -e "$dir/$f" && ! -d "$dir/$f" ]] && existing+=("$dir/$f")
+    done <<< "$listing"
+    if [[ ${#existing[@]} -gt 0 ]]; then
+        [[ $LAMBOOT_FORCE -eq 1 ]] || die_unsafe "restoring would overwrite: ${existing[*]}. --force moves them aside first"
+        stamp=$(date -u +%Y%m%dT%H%M%SZ)
+        for f in "${existing[@]}"; do mv -- "$f" "$f.$stamp" || die "can't move $(terminal_safe "$f") aside"; done
+    fi
+    (umask 077; mkdir -p -- "$dir") || die "can't create $(terminal_safe "$dir")"
+    chmod 0700 "$dir"
+    tar -C "$dir" -xf "$tarball" --no-same-owner || die "tar couldn't extract the archive"
+    emit_finding "keys.restore_backup.complete" "signing_keys" "info" "pass" \
+        "Keys restored into $dir" "Existing files were never overwritten without --force." \
+        "{\"output_dir\":\"$(json_escape "$dir")\"}" '{}'
+    success "Restored the key directory into $dir"
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# ── Subcommand: sbat-bump ────────────────────────────────────────────────
+#
+# A project's sbat.csv names its components and their generation numbers.
+# After a security fix the generation goes up by one, and shim's SbatPolicy
+# needs the matching revocation text. Both are file operations.
+
+do_sbat_bump() {
+    local file="${OPT_SBAT_FILE:-}" comp="$OPT_COMPONENT" level_out="$OPT_LEVEL_OUT" tmp changed=0 line out="" date_stamp
+    [[ -n "$file" ]] || die_usage "sbat-bump requires --sbat-file sbat.csv"
+    [[ -f "$file" ]] || die "SBAT file not found: $(terminal_safe "$file")"
+    local level="" name gen rest newgen
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ -z "$line" || "$line" == \#* ]]; then out+="$line"$'\n'; continue; fi
+        name="${line%%,*}"; rest="${line#*,}"; gen="${rest%%,*}"; rest="${rest#"$gen"}"
+        if [[ "$name" == sbat ]]; then out+="$line"$'\n'; continue; fi
+        [[ "$gen" =~ ^[0-9]+$ ]] || die_unsafe "the line $(terminal_safe "$line") has no numeric generation"
+        if [[ -z "$comp" || "$comp" == "$name" ]]; then
+            newgen=$((gen + 1)); changed=$((changed + 1))
+            out+="$name,$newgen$rest"$'\n'
+            level+="$name,$newgen"$'\n'
+        else
+            out+="$line"$'\n'
+        fi
+    done < "$file"
+    (( changed > 0 )) || die_unsafe "no component${comp:+ named $(terminal_safe "$comp")} in $(terminal_safe "$file") to bump"
+    date_stamp=$(date -u +%Y%m%d)
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        info "DRY-RUN: would raise $changed generation(s) in $file"
+        printf 'sbat,1,%s\n%s' "$date_stamp" "$level" >&2
+        lamboot_finish_report "$EXIT_OK"
+    fi
+    acquire_run_lock "lamboot-signing-keys sbat-bump"
+    backup_before_mutation signing-keys "$(realpath -m -- "$file")"
+    tmp="$file.lamboot-tmp.$$"
+    SK_TMP_OUT="$tmp"
+    lamboot_on_exit _sk_cleanup_tmp
+    printf '%s' "$out" > "$tmp" || die "can't write $(terminal_safe "$tmp")"
+    chmod --reference="$file" "$tmp" 2>/dev/null || true
+    mv -f -- "$tmp" "$file" || die "can't replace $(terminal_safe "$file")"
+    SK_TMP_OUT=""
+    if [[ -n "$level_out" ]]; then
+        printf 'sbat,1,%s\n%s' "$date_stamp" "$level" > "$level_out" || die "can't write $(terminal_safe "$level_out")"
+    else
+        printf 'sbat,1,%s\n%s' "$date_stamp" "$level"
+    fi
+    emit_finding "keys.sbat_bump.complete" "signing_keys" "info" "pass" \
+        "Raised $changed SBAT generation(s) in $file" "${OPT_REASON:+Reason: $OPT_REASON. }The revocation text for shim's SbatPolicy is ${level_out:-printed above}." \
+        "{\"file\":\"$(json_escape "$file")\",\"components\":$changed,\"reason\":\"$(json_escape "$OPT_REASON")\"}" '{}'
+    record_action "keys.sbat_bump" "$file" "ok" "false" '{}' "$LAMBOOT_BACKUP_REF"
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# _sbat_generation_problem BINARY SBAT_CONTENT: sets SBAT_PROBLEM to why
+# BINARY can't be signed with SBAT_CONTENT, empty when it can. A binary that
+# already has a .sbat section with a lower generation than the wanted one for
+# any component was built before the bump; its section can't be raised after
+# the fact. Not called inside $( ): it makes temporary files.
+SBAT_PROBLEM=""
+_sbat_generation_problem() {
+    local binary="$1" want="$2" have_file sink line name rest gen have_gen
+    SBAT_PROBLEM=""
+    make_temp_file have_file sbat-have || return 0
+    make_temp_file sink sbat-sink || return 0
+    objcopy --dump-section ".sbat=$have_file" "$binary" "$sink" 2>/dev/null || return 0
+    [[ -s "$have_file" ]] || return 0
+    while IFS= read -r line; do
+        name="${line%%,*}"; rest="${line#*,}"; gen="${rest%%,*}"
+        [[ "$name" != sbat && "$gen" =~ ^[0-9]+$ ]] || continue
+        have_gen=$(tr -d '\0' < "$have_file" | awk -F, -v n="$name" '$1 == n { print $2; exit }')
+        [[ "$have_gen" =~ ^[0-9]+$ ]] || continue
+        if (( have_gen < gen )); then
+            SBAT_PROBLEM="the binary carries $name generation $have_gen and the SBAT data asks for $gen; rebuild it with the new generation, a section that is already in the binary can't be raised after the fact"
+            return 0
+        fi
+    done <<< "$want"
+}
+
+# ── Subcommand: mok-enrollment-wizard ────────────────────────────────────
+#
+# One guided pass over steps that already exist: find or make the key, stage
+# the import with mokutil (which asks for the one-time password itself, on
+# the terminal: this tool never sees it and it is never on a command line),
+# say what MokManager will show at the next boot and what to choose, and,
+# when run again after the reboot, confirm the enrollment. shim-review-prep
+# is not part of this: whether Lamco submits its own shim for review is not
+# decided.
+
+_wizard_default_cert() {
+    printf '%s/lamboot/keys/db.der' "${XDG_DATA_HOME:-${HOME:-/root}/.local/share}"
+}
+
+# _mok_fingerprints CERT: the SHA-1 and SHA-256 fingerprints of a certificate
+# (DER or PEM), as upper-case hex without colons, one per line. Exit 1 when
+# openssl can't read it.
+_mok_fingerprints() {
+    local f="$1" inform=PEM alg fp n=0
+    openssl x509 -in "$f" -inform PEM -noout -fingerprint -sha1 >/dev/null 2>&1 || inform=DER
+    for alg in sha1 sha256; do
+        fp=$(openssl x509 -in "$f" -inform "$inform" -noout -fingerprint "-$alg" 2>/dev/null) || continue
+        fp=${fp#*=}
+        printf '%s\n' "${fp//:/}" | tr 'a-f' 'A-F'
+        n=$((n + 1))
+    done
+    (( n > 0 ))
+}
+
+# _mok_list_has TEXT FINGERPRINT...: 0 when a "Fingerprint:" line of mokutil's
+# list holds one of the fingerprints (mokutil prints them as lower-case hex
+# with colons; older and newer versions print SHA1 or SHA256 lines).
+_mok_list_has() {
+    local text="$1" fp lines
+    shift
+    lines=$(printf '%s\n' "$text" | grep -i 'fingerprint' | tr -d ':' | tr 'a-f' 'A-F')
+    for fp in "$@"; do
+        [[ -n "$fp" ]] && printf '%s\n' "$lines" | grep -qF -- "$fp" && return 0
+    done
+    return 1
+}
+
+# _mok_is_enrolled CERT: 0 enrolled, 1 neither enrolled nor staged, 2 can't
+# tell, 3 staged for the next boot. It reads mokutil's lists and compares the
+# certificate's own fingerprints; an exit status never decides it, because
+# mokutil 0.7.2 exits 0 from --test-key whether or not the certificate is
+# enrolled and says "is not enrolled" in words. With no openssl to read the
+# fingerprints, only those words are used.
+_mok_is_enrolled() {
+    command -v mokutil >/dev/null 2>&1 || return 2
+    local fps=() out new rc=0
+    if command -v openssl >/dev/null 2>&1 && mapfile -t fps < <(_mok_fingerprints "$1") && (( ${#fps[@]} > 0 )); then
+        out=$(mokutil --list-enrolled 2>&1 </dev/null) || rc=$?
+        _mok_list_has "$out" "${fps[@]}" && return 0
+        new=$(mokutil --list-new 2>&1 </dev/null) || true
+        _mok_list_has "$new" "${fps[@]}" && return 3
+        # The list was read when it shows a key or says it is empty; nothing
+        # recognizable (a stand-in that prints nothing, a failure) is "can't tell".
+        if [[ "$out" == *"is empty"* ]] || { (( rc == 0 )) && [[ "$out" == *ingerprint* ]]; }; then return 1; fi
+        return 2
+    fi
+    out=$(mokutil --test-key "$1" 2>&1 </dev/null) || true
+    [[ "$out" == *"is already enrolled"* ]] && return 0
+    [[ "$out" == *"is not enrolled"* ]] && return 1
+    return 2
+}
+
+_wizard_print_next_boot() {
+    cat >&2 <<'TXT'
+
+What happens next, step by step:
+
+  1. Restart the machine. Do not skip the next screen: a blue screen titled
+     "Perform MOK management" appears for a few seconds, with a countdown.
+  2. Press any key before the countdown ends. If you miss it the machine boots
+     normally and the request stays pending until the next restart.
+  3. Choose "Enroll MOK".
+  4. Choose "Continue" (you can check the certificate with "View key 0").
+  5. Choose "Yes" to enroll the key.
+  6. Type the one-time password you gave to mokutil a moment ago.
+  7. Choose "Reboot".
+
+After the restart, run this command again. It confirms that the key is now
+enrolled.
+TXT
+}
+
+do_mok_wizard() {
+    require_root
+    require_tool mokutil "install shim-mokutil (Debian/Ubuntu) or mokutil (Fedora)"
+    require_tool openssl "install openssl"
+    local cert="$OPT_CERT" step=1
+    [[ -n "$cert" ]] || cert=$(_wizard_default_cert)
+
+    info "Step $((step++)): the certificate"
+    if [[ ! -f "$cert" ]]; then
+        if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+            info "DRY-RUN: $cert doesn't exist; the wizard would offer to generate a db key pair there"
+            lamboot_finish_report "$EXIT_OK"
+        fi
+        confirm "No certificate at $cert. Generate a new RSA-2048 db key pair there now?" \
+            || die_with_code "$EXIT_ABORT" "no certificate to enroll; name one with --cert PATH"
+        local prefix="${cert%.der}"
+        OPT_TYPE=db; OPT_OUTPUT="$prefix"; OPT_MODE=user
+        SK_EMBEDDED=1
+        do_generate
+        SK_EMBEDDED=0
+        [[ -f "$cert" ]] || die "the generated certificate isn't at $cert"
+    fi
+    OPT_INPUT="$cert"
+
+    info "Step $((step++)): is it enrolled already?"
+    local rc=0
+    _mok_is_enrolled "$cert" || rc=$?
+    if (( rc == 0 )); then
+        emit_finding "keys.wizard.enrolled" "signing_keys" "info" "pass" \
+            "The certificate is enrolled" "mokutil reports $(terminal_safe "$cert") in the MOK list. Nothing more to do." \
+            "{\"cert\":\"$(json_escape "$cert")\"}" '{}'
+        success "Enrolled: $cert is in the MOK list"
+        lamboot_finish_report "$EXIT_OK"
+    fi
+    # Staged for this certificate is a pending import. When the lists couldn't
+    # be compared, any import waiting for the next restart counts, as before.
+    local pending
+    pending=$(mokutil --list-new 2>&1 </dev/null || true)
+    if (( rc == 3 )) || { (( rc == 2 )) && [[ "$pending" == *"Fingerprint"* ]]; }; then
+        emit_finding "keys.wizard.pending" "signing_keys" "warning" "warn" \
+            "An import is already waiting for the next restart" \
+            "Restart and complete it in MokManager (steps below), then run this command again." '{}' '{}'
+        _wizard_print_next_boot
+        lamboot_finish_report "$EXIT_PARTIAL"
+    fi
+
+    info "Step $((step++)): staging the import"
+    _mok_check_cert "$cert"
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        info "DRY-RUN: would run 'mokutil --import' on $cert; mokutil asks you for a one-time password"
+        _wizard_print_next_boot
+        lamboot_finish_report "$EXIT_OK"
+    fi
+    acquire_run_lock "lamboot-signing-keys mok-enrollment-wizard"
+    info "mokutil will now ask for a one-time password. Choose any password; you type it once more in MokManager."
+    local state=0
+    _mok_import "$cert" || state=$?
+    (( state == 0 )) || _mok_nothing_staged "$cert" "$state"
+    emit_finding "keys.wizard.staged" "signing_keys" "info" "pass" \
+        "MOK enrollment staged for $cert" "Restart and complete it in MokManager." \
+        "{\"cert\":\"$(json_escape "$cert")\"}" '{}'
+    record_action "keys.mok.wizard_staged" "$cert" "ok" "true" '{}' "null"
+    info "Step $((step++)): restart and finish in MokManager"
+    _wizard_print_next_boot
+    lamboot_finish_report "$EXIT_OK"
 }
 
 # ── CLI ──────────────────────────────────────────────────────────────────
 
-parse_args() {
-    local positional=()
-    while [[ $# -gt 0 ]]; do
-        parse_common_flag "$1"
-        local rc=$?
-        case $rc in
-            1) shift; continue ;;
-            2) _register_subcommands; dispatch_help; exit 0 ;;
-            3) printf 'lamboot-signing-keys %s (lamboot-tools %s)\n' \
-                "$LAMBOOT_TOOL_VERSION" "$LAMBOOT_TOOLKIT_VERSION"; exit 0 ;;
-            4) printf '{"$schema":"https://github.com/lamco-admin/lamboot-tools"}\n'; exit 0 ;;
-            5) shift; shift; continue ;;
-            0) ;;
-        esac
+SK_POSITIONAL=()
 
-        case "$1" in
-            --mode)           OPT_MODE="${2:-auto}"; shift 2 ;;
-            --type)           OPT_TYPE="${2:-db}"; shift 2 ;;
-            --size)           OPT_SIZE="${2:-}"; shift 2 ;;
-            --cn)             OPT_CN="${2:-}"; shift 2 ;;
-            --days)           OPT_DAYS="${2:-}"; shift 2 ;;
-            --output)         OPT_OUTPUT="${2:-}"; shift 2 ;;
-            --output-dir)     OPT_OUTPUT_DIR="${2:-}"; shift 2 ;;
-            --key)            OPT_KEY="${2:-}"; shift 2 ;;
-            --cert)           OPT_CERT="${2:-}"; shift 2 ;;
-            --force-4096)     OPT_FORCE_4096=1; shift ;;
-            --passphrase)     OPT_PASSPHRASE_SRC="${2:-}"; shift 2 ;;
-            --new-cn)         OPT_NEW_CN="${2:-}"; shift 2 ;;
-            --sbat)           OPT_SBAT="${2:-}"; shift 2 ;;
-            --sbat-file)      OPT_SBAT_FILE="${2:-}"; shift 2 ;;
-            --no-sbat)        OPT_NO_SBAT=1; shift ;;
-            --old-key)        OPT_OLD_KEY="${2:-}"; shift 2 ;;
-            --old-cert)       OPT_OLD_CERT="${2:-}"; shift 2 ;;
-            --parent-key)     OPT_PARENT_KEY="${2:-}"; shift 2 ;;
-            --parent-cert)    OPT_PARENT_CERT="${2:-}"; shift 2 ;;
-            generate|inspect|status|mok-enroll|mok-list|mok-delete|ovmf-vars|generate-hierarchy|sign-binary|rotate|help)
-                if [[ -z "$OPT_SUBCOMMAND" ]]; then
-                    OPT_SUBCOMMAND="$1"
-                else
-                    positional+=("$1")
-                fi
-                shift ;;
-            -*)               die "unknown option: $1" ;;
-            *)                positional+=("$1"); shift ;;
-        esac
-    done
+_sk_option() {
+    case "$1" in
+        --mode)           need_value "$@"; OPT_MODE="$2"; return 2 ;;
+        --type)           need_value "$@"; OPT_TYPE="$2"; OPT_EXPORT_TYPE="$2"; return 2 ;;
+        --size)           need_value "$@"; OPT_SIZE="$2"; return 2 ;;
+        --cn)             need_value "$@"; OPT_CN="$2"; return 2 ;;
+        --cn-prefix)      need_value "$@"; OPT_CN_PREFIX="$2"; return 2 ;;
+        --days)           need_value "$@"; OPT_DAYS="$2"; return 2 ;;
+        --output)         need_value "$@"; OPT_OUTPUT="$2"; return 2 ;;
+        --output-dir)     need_value "$@"; OPT_OUTPUT_DIR="$2"; return 2 ;;
+        --key)            need_value "$@"; OPT_KEY="$2"; return 2 ;;
+        --cert)           need_value "$@"; OPT_CERT="$2"; return 2 ;;
+        --template)       need_value "$@"; OPT_TEMPLATE="$2"; return 2 ;;
+        --vars-file)      need_value "$@"; OPT_VARS_FILE="$2"; return 2 ;;
+        --force-4096)     OPT_FORCE_4096=1; return 1 ;;
+        --passphrase)     need_value "$@"; _pass_validate_source "$2"; OPT_PASSPHRASE_SRC="$2"; return 2 ;;
+        --passphrase=*)   _pass_validate_source "${1#--passphrase=}"; OPT_PASSPHRASE_SRC="${1#--passphrase=}"; return 1 ;;
+        --new-cn)         need_value "$@"; OPT_NEW_CN="$2"; return 2 ;;
+        --org)            need_value "$@"; OPT_ORG="$2"; return 2 ;;
+        --set)            OPT_SET=1; return 1 ;;
+        --keys-dir|--dir) need_value "$@"; OPT_KEYS_DIR="$2"; return 2 ;;
+        --format)         need_value "$@"; OPT_FORMAT="$2"; return 2 ;;
+        --setup-mode)     OPT_SETUP_MODE=1; return 1 ;;
+        --component)      need_value "$@"; OPT_COMPONENT="$2"; return 2 ;;
+        --level-out)      need_value "$@"; OPT_LEVEL_OUT="$2"; return 2 ;;
+        --reason)         need_value "$@"; OPT_REASON="$2"; return 2 ;;
+        --engine)         need_value "$@"; OPT_ENGINE="$2"; return 2 ;;
+        --key-uri)        need_value "$@"; OPT_KEY_URI="$2"; return 2 ;;
+        --passphrase-file) need_value "$@"; OPT_PASSPHRASE_SRC="file:$2"; _pass_validate_source "$OPT_PASSPHRASE_SRC"; return 2 ;;
+        --sbat)           need_value "$@"; OPT_SBAT="$2"; return 2 ;;
+        --sbat-file)      need_value "$@"; OPT_SBAT_FILE="$2"; return 2 ;;
+        --no-sbat)        OPT_NO_SBAT=1; return 1 ;;
+        --old-key)        need_value "$@"; OPT_OLD_KEY="$2"; return 2 ;;
+        --old-cert)       need_value "$@"; OPT_OLD_CERT="$2"; return 2 ;;
+        --parent-key)     need_value "$@"; OPT_PARENT_KEY="$2"; return 2 ;;
+        --parent-cert)    need_value "$@"; OPT_PARENT_CERT="$2"; return 2 ;;
+        generate|inspect|status|mok-enroll|mok-list|mok-delete|ovmf-vars|generate-hierarchy|sign-binary|rotate|export|export-for-firmware|enroll|backup|restore-backup|sbat-bump|mok-enrollment-wizard|help)
+            if [[ -z "$OPT_SUBCOMMAND" ]]; then
+                OPT_SUBCOMMAND="$1"
+                [[ "$OPT_SUBCOMMAND" != export-for-firmware ]] || OPT_SUBCOMMAND="export"
+            else
+                SK_POSITIONAL+=("$1")
+            fi
+            return 1 ;;
+        -*)               return 0 ;;
+        *)                SK_POSITIONAL+=("$1"); return 1 ;;
+    esac
+}
+
+parse_args() {
+    lamboot_parse_args _sk_option "$@"
+    SK_POSITIONAL+=("${LAMBOOT_POSITIONAL[@]+"${LAMBOOT_POSITIONAL[@]}"}")
 
     if [[ "$OPT_SUBCOMMAND" == "help" ]]; then
         _register_subcommands
-        if [[ ${#positional[@]} -gt 0 ]]; then
-            dispatch_help "${positional[0]}"
+        if [[ ${#SK_POSITIONAL[@]} -gt 0 ]]; then
+            # An unknown subcommand is a usage error, not a successful help.
+            dispatch_help "${SK_POSITIONAL[0]}" || exit 1
         else
             dispatch_help
         fi
@@ -1092,12 +2367,13 @@ parse_args() {
     fi
 
     # First positional is the file/binary argument
-    if [[ ${#positional[@]} -gt 0 ]]; then
+    if [[ ${#SK_POSITIONAL[@]} -gt 0 ]]; then
         case "$OPT_SUBCOMMAND" in
-            inspect|mok-enroll|mok-delete|sign-binary) OPT_INPUT="${positional[0]}" ;;
-            ovmf-vars) OPT_OUTPUT="${positional[0]}" ;;
-            rotate)    OPT_TYPE="${positional[0]}" ;;
+            inspect|mok-enroll|mok-delete|sign-binary|enroll|restore-backup) OPT_INPUT="${SK_POSITIONAL[0]}" ;;
+            ovmf-vars) OPT_OUTPUT="${SK_POSITIONAL[0]}" ;;
+            rotate)    OPT_TYPE="${SK_POSITIONAL[0]}" ;;
         esac
+        [[ ${#SK_POSITIONAL[@]} -le 1 ]] || die_usage "unexpected argument: ${SK_POSITIONAL[1]}"
     fi
 }
 
@@ -1143,12 +2419,12 @@ do_rotate() {
     local type="$OPT_TYPE"
     case "$type" in
         db|kek|pk) ;;
-        "")  die "rotate requires TYPE as first positional argument (db|kek|pk)" ;;
-        *)   die "rotate TYPE must be one of: db, kek, pk (got: $type)" ;;
+        "")  die_usage "rotate requires TYPE as first positional argument (db|kek|pk)" ;;
+        *)   die_usage "rotate TYPE must be one of: db, kek, pk (got: $(terminal_safe "$type"))" ;;
     esac
 
-    [[ -n "$OPT_OLD_KEY"  ]] || die "--old-key required"
-    [[ -n "$OPT_OLD_CERT" ]] || die "--old-cert required"
+    [[ -n "$OPT_OLD_KEY"  ]] || die_usage "--old-key required"
+    [[ -n "$OPT_OLD_CERT" ]] || die_usage "--old-cert required"
     [[ -f "$OPT_OLD_KEY"  ]] || die "old key not found: $OPT_OLD_KEY"
     [[ -f "$OPT_OLD_CERT" ]] || die "old cert not found: $OPT_OLD_CERT"
 
@@ -1185,19 +2461,21 @@ do_rotate() {
     esac
 
     local size days
-    size=$(resolve_size "$type")
-    days=$(resolve_days "$type")
+    size=$(resolve_size "$type") || exit $?
+    days=$(resolve_days "$type") || exit $?
     enforce_size_constraint "$type" "$size"
 
     local new_cn
     new_cn=$(_rotate_resolve_new_cn "$OPT_OLD_CERT")
+    _validate_cn "$new_cn" "the new CN"
 
     local ts
     ts=$(date -u +%Y%m%d-%H%M%S)
     local outdir="${OPT_OUTPUT_DIR:-./rotation-${type}-${ts}}"
-    [[ -d "$outdir" ]] && [[ $LAMBOOT_FORCE -eq 0 ]] \
-        && die "output directory already exists: $outdir (use --force to overwrite)"
-    mkdir -p "$outdir" || die "cannot create output directory: $outdir"
+    if [[ -d "$outdir" && $LAMBOOT_FORCE -eq 0 ]]; then
+        die_unsafe "output directory already exists: $outdir (use --force to reuse it)"
+    fi
+    (umask 077; mkdir -p -- "$outdir") || die "cannot create output directory: $outdir"
     chmod 0700 "$outdir"
 
     info "Rotating $type key: RSA-$size, new CN='$new_cn', output dir=$outdir"
@@ -1206,9 +2484,9 @@ do_rotate() {
         info "DRY-RUN: would generate new keypair + cross-sign + write rotation manifest"
         record_action "keys.rotate.dry_run" "$outdir" "ok" "false" \
             "{\"type\":\"$type\",\"size\":$size,\"new_cn\":\"$(json_escape "$new_cn")\",\"can_cross_sign\":$can_cross_sign}" "null"
-        emit_json "$EXIT_OK"
-        exit "$EXIT_OK"
+        lamboot_finish_report "$EXIT_OK"
     fi
+    acquire_run_lock "lamboot-signing-keys rotate"
 
     # Copy the old keypair into the rotation dir (dual-valid window).
     cp "$OPT_OLD_KEY"  "${outdir}/${type}.old.key"  || die "cannot copy old key"
@@ -1233,7 +2511,7 @@ do_rotate() {
     esac
 
     local cnf
-    cnf=$(mktemp -t lamboot-signing-cnf.XXXXXX)
+    make_temp_file cnf signing-cnf || die "can't create a private temporary file"
     cat > "$cnf" <<EOF
 [ req ]
 default_bits       = $size
@@ -1255,7 +2533,8 @@ subjectKeyIdentifier = hash
 EOF
 
     # Generate new private key.
-    lamboot_run openssl genrsa -aes256 -out "${outdir}/${type}.new.key" "$size" \
+    _pass_resolve "$type" 1
+    (umask 077; lamboot_run openssl genrsa -aes256 -passout "$PASS_ARG" -out "${outdir}/${type}.new.key" "$size" 2>/dev/null) \
         || { rm -f "$cnf"; die "openssl genrsa failed"; }
     chmod 0600 "${outdir}/${type}.new.key"
 
@@ -1263,7 +2542,7 @@ EOF
     if [[ $can_cross_sign -eq 1 ]]; then
         # 1. Generate a CSR for the new key.
         lamboot_run openssl req -new -sha256 \
-            -key "${outdir}/${type}.new.key" \
+            -key "${outdir}/${type}.new.key" -passin "$PASS_ARG" \
             -out "${outdir}/${type}.new.csr" \
             -config "$cnf" \
             || { rm -f "$cnf"; die "openssl req CSR generation failed"; }
@@ -1273,14 +2552,14 @@ EOF
             -in   "${outdir}/${type}.new.csr" \
             -CA   "$OPT_PARENT_CERT" \
             -CAkey "$OPT_PARENT_KEY" \
-            -CAcreateserial \
+            -CAserial "${outdir}/${type}.parent.srl" -CAcreateserial \
             -out "${outdir}/${type}.new.crt" \
             -extfile "$cnf" -extensions v3_ext \
             || { rm -f "$cnf"; die "openssl x509 cross-sign failed"; }
     else
         # Self-signed.
         lamboot_run openssl req -new -x509 -sha256 -days "$days" \
-            -key "${outdir}/${type}.new.key" \
+            -key "${outdir}/${type}.new.key" -passin "$PASS_ARG" \
             -out "${outdir}/${type}.new.crt" \
             -config "$cnf" \
             || { rm -f "$cnf"; die "openssl req self-sign failed"; }
@@ -1345,7 +2624,7 @@ EOF
         "Rotated $type key → $outdir" \
         "Old: $old_subj | New: $new_subj | Cross-signed: $([[ $can_cross_sign -eq 1 ]] && printf 'YES' || printf 'NO (self-signed; cross-sign with parent manually before distribution)')" \
         "{\"type\":\"$type\",\"output_dir\":\"$(json_escape "$outdir")\",\"cross_signed\":$([[ $can_cross_sign -eq 1 ]] && printf 'true' || printf 'false')}" \
-        "{\"summary\":\"Re-enroll the new cert\",\"command\":\"$(json_escape "$re_enroll_cmd")\",\"doc_url\":\"https://github.com/lamco-admin/lamboot-tools\"}"
+        "$(remediation_json "keys.rotate.complete" "Re-enroll the new cert" "$re_enroll_cmd")"
 
     if [[ $can_cross_sign -eq 0 ]] && [[ "$type" != "pk" ]]; then
         emit_finding "keys.rotate.manual_cross_sign_required" "signing_keys" "warning" "warn" \
@@ -1361,14 +2640,16 @@ EOF
     success "Rotation artifacts at $outdir (old + new keypairs; rotation.json manifest)"
     success "Re-enroll: $re_enroll_cmd"
 
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+    lamboot_finish_report "$EXIT_OK"
 }
 
 main() {
     parse_args "$@"
 
-    [[ -z "$OPT_SUBCOMMAND" ]] && die "no subcommand (try: lamboot-signing-keys help)"
+    [[ -z "$OPT_SUBCOMMAND" ]] && die_usage "no subcommand (try: lamboot-signing-keys help)"
+    _check_mode_allows "$OPT_SUBCOMMAND"
+    require_offline_form "$OPT_SUBCOMMAND"
+    [[ -z "$OPT_VARS_FILE" || "$OPT_SUBCOMMAND" == status ]] || die_usage "--vars-file belongs to status --offline"
 
     case "$OPT_SUBCOMMAND" in
         generate)           do_generate ;;
@@ -1381,7 +2662,13 @@ main() {
         generate-hierarchy) do_generate_hierarchy ;;
         sign-binary)        do_sign_binary ;;
         rotate)             do_rotate ;;
-        *)                  die "unknown subcommand: $OPT_SUBCOMMAND" ;;
+        export)             do_export ;;
+        enroll)             do_enroll ;;
+        backup)             do_backup ;;
+        restore-backup)     do_restore_backup ;;
+        sbat-bump)          do_sbat_bump ;;
+        mok-enrollment-wizard) do_mok_wizard ;;
+        *)                  die_usage "unknown subcommand: $OPT_SUBCOMMAND" ;;
     esac
 }
 

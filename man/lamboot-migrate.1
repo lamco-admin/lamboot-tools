@@ -1,8 +1,7 @@
-.\" lamboot-migrate(1) — auto-generated from help registry
-.\" Source: tools/lamboot-migrate
-.\" Generated: 2026-12-02T15:07:55Z
-.\" DO NOT EDIT — regenerate via `make man` or `scripts/registry-to-man`.
-.TH "LAMBOOT-MIGRATE" "1" "2026-12-02" "lamboot-migrate 0.7.6" "lamboot-tools"
+.\" lamboot-migrate(1): auto-generated from help registry
+.\" Source: the help registry of lamboot-migrate
+.\" DO NOT EDIT: regenerate via `make man` or `scripts/registry-to-man`.
+.TH "LAMBOOT-MIGRATE" "1" "2026-12-27" "lamboot-migrate 0.8.0" "lamboot-tools"
 .SH NAME
 lamboot-migrate \- part of the lamboot-tools suite
 .SH SYNOPSIS
@@ -33,7 +32,7 @@ stable
 .PP
 .RS 4
 .nf
-lamboot\-migrate to\-uefi [\-\-disk DEV] [\-\-esp\-size MB] [\-\-bootloader NAME] [\-\-method A|B|C|auto] [\-\-cmdline STR] [\-\-backup\-dir PATH] [\-\-skip\-verify] [\-\-keep\-legacy\-mbr]
+lamboot\-migrate to\-uefi [\-\-disk DEV|\-\-target\-disk DEV] [\-\-esp\-disk DEV] [\-\-root\-partition DEV] [\-\-shrink\-partition DEV] [\-\-esp\-size MB] [\-\-bootloader NAME] [\-\-method A|B|C|auto] [\-\-cmdline STR] [\-\-backup\-dir PATH] [\-\-stage NAME] [\-\-skip\-verify] [\-\-keep\-legacy\-mbr] [\-\-reboot] [\-\-yes]
 .fi
 .RE
 .PP
@@ -42,7 +41,13 @@ lamboot\-migrate to\-uefi [\-\-disk DEV] [\-\-esp\-size MB] [\-\-bootloader NAME
 .RS 4
 .TP
 .B \-\-disk DEV
-Target disk (default: auto\-detect root disk)
+Target disk (default: auto\-detect root disk). Under \-\-method C it is the old spelling of \-\-esp\-disk
+.TP
+.B \-\-target\-disk DEV
+Same as \-\-disk
+.TP
+.B \-\-esp\-disk DEV
+Method C: the disk that will carry the new ESP. It is never the root disk, must be empty (or you type erase\-NAME), unmounted and not removable. Without it the one empty unused disk is used
 .TP
 .B \-\-esp\-size MB
 ESP partition size in MB (default: 550)
@@ -50,29 +55,35 @@ ESP partition size in MB (default: 550)
 .B \-\-bootloader NAME
 grub\-efi (default), lamboot, or systemd\-boot
 .TP
-.B \-\-method A
-\-\-method A
+.B \-\-method A/B/C/auto
+Proxmox VM method selector (default: auto; \-\-esp\-disk selects C)
 .TP
-.B B
-B
+.B \-\-root\-partition DEV
+Method B: the target\(aqs root filesystem, needed only when it can\(aqt be identified (none, or more than one installed system on the disk)
 .TP
-.B C
-C
-.TP
-.B auto
-Proxmox VM method selector (default: auto)
+.B \-\-shrink\-partition DEV
+Allow this partition to be shrunk for the ESP when it isn\(aqt the root. Only the last partition of the disk can make room; the root is shrunk without this. A shrink needs an unmounted ext4 or single\-device btrfs, so a running system\(aqs root needs \-\-method B from live media
 .TP
 .B \-\-cmdline STR
-Override kernel cmdline for new BLS entries
+Kernel command line for the new BLS entries; written to /etc/kernel/cmdline and put back by rollback (not with grub\-efi)
 .TP
 .B \-\-backup\-dir PATH
-Where to store the backup (default: /var/backups/lamboot\-migrate\-<ts>/)
+The backup directory of this run: a private lamboot\-migrate\-RUNID directory under the backup root (any other path is refused); with \-\-stage, the one of the run to resume
+.TP
+.B \-\-stage NAME
+Resume an earlier run at backup, shrink, convert, esp, fstab, chroot, bootloader, nvram or verify; needs \-\-backup\-dir
 .TP
 .B \-\-skip\-verify
-Don\'t run verification suite after conversion
+Don\(aqt run verification suite after conversion
 .TP
 .B \-\-keep\-legacy\-mbr
-Leave MBR boot code (protective) — default
+Accepted for scripts that pass it; it changes nothing. The conversion keeps Legacy boot by putting GRUB for BIOS into a BIOS boot partition, and says so when it can\(aqt
+.TP
+.B \-\-reboot
+Restart after the verification passed; asks for the word REBOOT, and \-\-yes answers it. Refused with \-\-skip\-verify
+.TP
+.B \-\-yes
+Answer the confirmation of the conversion (and of \-\-reboot and \-\-stage resume); every safety check still runs. \-\-auto and \-\-force alone don\(aqt answer it
 .RE
 .PP
 .B EXAMPLES
@@ -82,13 +93,16 @@ Leave MBR boot code (protective) — default
 sudo lamboot\-migrate to\-uefi \-\-disk /dev/sda
 sudo lamboot\-migrate to\-uefi \-\-dry\-run
 sudo lamboot\-migrate to\-uefi \-\-bootloader lamboot \-\-esp\-size 1024
+sudo lamboot\-migrate to\-uefi \-\-disk /dev/sda \-\-yes    # unattended: \-\-yes answers the conversion prompt
+sudo lamboot\-migrate to\-uefi \-\-method C \-\-esp\-disk /dev/sdb \-\-bootloader lamboot    # a second disk carries the ESP; the root disk isn\(aqt written
+sudo lamboot\-migrate to\-uefi \-\-stage nvram \-\-backup\-dir /var/backups/lamboot\-migrate\-2026\-12\-24T10\-00\-00\-ab12cd    # resume after the firmware dropped its entries
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Runs a 10\-phase pipeline with safety gates at each step. The first 6 phases are reversible with no disk changes (rollback runs a diff). After Phase 4 (MBR→GPT), rollback requires the backup dir. Always back up your system before running. For boot disk migration on physical hardware, run from live media.
+Runs a 10\-phase pipeline with safety gates at each step. Phases 1 and 2 only check and ask, and phase 3 writes the backup. Phase 3b, when the ESP needs room, shrinks the last filesystem and its partition. Phase 4 converts an MBR disk to GPT and is skipped on a disk that is already GPT. From phase 3b on the disk has been changed, and rollback needs the backup directory; it puts the partition table back and grows a filesystem it shrank back to its partition, or prints the command where it can\(aqt yet. Under Method B the backup is also copied to /var/backups on the converted disk, because the live system\(aqs own is lost at restart. On Debian, Ubuntu and their derivatives, grub\-efi\-amd64 replaces grub\-pc; rollback installs grub\-pc again. The conversion prompt is answered by \-\-yes, which is the unattended form, or by typing yes. \-\-auto and \-\-force alone don\(aqt answer it (a change from 0.9.2, where they did), and \-\-yes never skips a safety check. Method C leaves the root disk alone and puts the ESP on a second disk (the host half is lamboot\-pve\-migrate prep\-uefi and finalize\-uefi); the root disk is never named by a command that writes. A carrier disk that holds data needs the typed word erase\-NAME, which no flag answers. Each finished phase leaves a phase\-N.done file in the backup directory, and \-\-stage resumes from one; stages before the point of no return are refused once phase 4 is done. Run preflight first to see every check without changing anything. Back up the system before running it. For boot disk migration on physical hardware, run from live media. Exit codes: 0 done, 2 done but the verification found a problem or lamboot\-install left something to do, 3 already UEFI, 4 refused, 5 not confirmed, 7 a tool is missing, 8 another run is active. Under Method C, where dracut stores device waits (openSUSE, Ubuntu 26.04), an initrd built while the second disk\(aqs ESP is mounted waits for that disk, so detaching it is safe only before the next kernel update or after rollback.
 .RE
 .PP
 .B OFFLINE:
@@ -100,13 +114,13 @@ Requires root (sudo)
 .B SEE ALSO
 .PP
 .RS 4
-to\-lamboot, verify, rollback, status
+preflight, to\-lamboot, verify, rollback, status
 .RE
 .PP
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/migrate/
 .UE
 .RE
 .PP
@@ -124,7 +138,7 @@ stable
 .PP
 .RS 4
 .nf
-lamboot\-migrate to\-lamboot [\-\-esp PATH] [\-\-preserve\-grub|\-\-remove\-grub] [\-\-unsigned] [\-\-force]
+lamboot\-migrate to\-lamboot [\-\-esp PATH] [\-\-cmdline STR] [\-\-preserve\-grub|\-\-remove\-grub[=now]] [\-\-unsigned] [\-\-reboot] [\-\-yes]
 .fi
 .RE
 .PP
@@ -133,19 +147,31 @@ lamboot\-migrate to\-lamboot [\-\-esp PATH] [\-\-preserve\-grub|\-\-remove\-grub
 .RS 4
 .TP
 .B \-\-esp PATH
-ESP mount point (default: auto\-detect)
+ESP mount point (default: auto\-detect); it must be a mounted vfat partition of type EF00, and it is passed to lamboot\-install and the checks
+.TP
+.B \-\-cmdline STR
+Kernel command line for the new BLS entries; written to /etc/kernel/cmdline first (the old file is saved in the backup)
+.TP
+.B \-\-reboot
+Restart after LamBoot is installed; asks for the word REBOOT, and \-\-yes answers it. With an armed removal the question says the reboot is what lets LamBoot prove itself
 .TP
 .B \-\-preserve\-grub
 Keep existing bootloader as fallback (default)
 .TP
 .B \-\-remove\-grub
-Remove GRUB packages + ESP files + NVRAM entries after verify passes (DANGEROUS)
+Arm the removal of GRUB (or, where its packages must stay, its disabling): it happens at the first boot where LamBoot proves it booted this system, and nothing is removed now. Cancel it with remove\-grub \-\-disarm
+.TP
+.B \-\-remove\-grub=now
+Remove GRUB now instead of arming. Asks for the word remove\-grub, or remove\-grub\-without\-boot\-test when this boot didn\(aqt go through LamBoot; no flag answers it
 .TP
 .B \-\-unsigned
 Install the unsigned LamBoot binary (Secure Boot OFF systems). Default is \-\-signed for SB compatibility.
 .TP
+.B \-\-yes
+Answer the REBOOT word of \-\-reboot. It doesn\(aqt answer the immediate removal, and arming asks nothing
+.TP
 .B \-\-force
-Skip typed\-yes confirmation when \-\-remove\-grub is used
+Has no effect here; in particular it doesn\(aqt answer the \-\-remove\-grub=now prompt
 .RE
 .PP
 .B EXAMPLES
@@ -155,15 +181,16 @@ Skip typed\-yes confirmation when \-\-remove\-grub is used
 sudo lamboot\-migrate to\-lamboot
 sudo lamboot\-migrate to\-lamboot \-\-preserve\-grub
 sudo lamboot\-migrate to\-lamboot \-\-unsigned    # SB\-off systems
-sudo lamboot\-migrate to\-lamboot \-\-remove\-grub    # asks for confirmation
-sudo lamboot\-migrate to\-lamboot \-\-remove\-grub \-\-force
+sudo lamboot\-migrate to\-lamboot \-\-remove\-grub    # arms the removal; GRUB goes at the first boot where LamBoot proves itself
+sudo lamboot\-migrate to\-lamboot \-\-remove\-grub \-\-dry\-run    # prints the engine\(aqs plan and writes nothing
+sudo lamboot\-migrate to\-lamboot \-\-remove\-grub=now    # immediate: asks you to type remove\-grub
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Invokes lamboot\-install. Default is \-\-signed (Secure Boot path: lambootx64\-signed.efi shipped from /usr/share/lamboot/). Pass \-\-unsigned to install the unsigned binary on SB\-off systems (must still be installed from /usr/share/lamboot/ but lamboot\-install will use lambootx64.efi instead). With \-\-preserve\-grub (default) the prior bootloader stays as a UEFI fallback. With \-\-remove\-grub the tool runs verify first; if all 12 checks pass, it uninstalls the distro\'s GRUB packages, removes GRUB files from the ESP, and deletes GRUB Boot#### entries from NVRAM. Refuses to remove if verify fails. Requires typed\-yes confirmation unless \-\-force.
+Invokes lamboot\-install. Default is \-\-signed (Secure Boot path: lambootx64\-signed.efi shipped from /usr/share/lamboot/). Pass \-\-unsigned to install the unsigned binary on SB\-off systems. With \-\-preserve\-grub (default) the prior bootloader stays as a UEFI fallback. Where LamBoot already has an entry of its own that starts it directly and shim is beside it, the entry through shim is made and put first and the direct one is removed; with Secure Boot on and the certificate neither enrolled nor in db (a waiting request doesn\(aqt count), LamBoot isn\(aqt made the default, gets no BootOrder guard and GRUB stays, until to\-lamboot is run again after the enrollment. \-\-remove\-grub installs LamBoot and then arms a one\-shot that removes only the running distro\(aqs GRUB: its GRUB files and BOOT*.CSV in the ESP directory (shim, MokManager and the fallback program stay), its firmware entries and its GRUB packages (on Debian and Ubuntu grub\-efi\-amd64 and grub\-efi\-amd64\-signed; shim stays). The one\-shot removes nothing unless five proofs hold on that boot (LamBoot started this boot, the firmware booted LamBoot\(aqs entry, the boot finished well, the trust log has a verdict, and LamBoot\(aqs files are intact); otherwise it records which proof failed and disarms. Where the package manager\(aqs simulation says GRUB\(aqs packages can\(aqt go with shim kept, they stay and GRUB is disabled. LamBoot gets its own BOOTX64.CSV, and a GRUB copy under EFI/BOOT is replaced with LamBoot. Everything it removes is archived first, and remove\-grub rollback restores it. A proxmox\-boot\-tool host is refused (exit 4). \-\-yes, \-\-auto and \-\-force answer no removal prompt: arming asks nothing, and only the typed word answers the immediate form. Exit 2: LamBoot is installed and lamboot\-install left something to do, which the run names. Exit codes of the removal pass through: 3 nothing to arm or already armed, 4 refused, 5 not confirmed, 6 no systemd or OpenRC, 7 a tool is missing or not root.
 .RE
 .PP
 .B OFFLINE:
@@ -175,13 +202,283 @@ Requires root (sudo)
 .B SEE ALSO
 .PP
 .RS 4
-to\-uefi, rollback
+to\-uefi, remove\-grub, rollback
 .RE
 .PP
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/migrate/
+.UE
+.RE
+.PP
+.SS to\-uki
+.PP
+.I Build, sign and place a unified kernel image, rebuilt at kernel updates
+.PP
+.B Category:
+Migration
+.br
+.B Maturity:
+beta
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-migrate to\-uki [\-\-kernel VERSION] [\-\-esp PATH] [\-\-cmdline STR] [\-\-key KEY \-\-cert CERT] [\-\-passphrase SOURCE] [\-\-keep N] [\-\-reboot] [\-\-yes]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-kernel VERSION
+The kernel to build for (default: the running kernel)
+.TP
+.B \-\-esp PATH
+ESP mount point (default: auto\-detect); it must be a mounted vfat partition of type EF00
+.TP
+.B \-\-cmdline STR
+Kernel command line for the image; written to /etc/kernel/cmdline first (the old file is saved in the backup)
+.TP
+.B \-\-key KEY
+Signing key; needs \-\-cert. Without them the image isn\(aqt signed by this run, and a system that enforces Secure Boot refuses it
+.TP
+.B \-\-cert CERT
+Signing certificate; needs \-\-key, and the placed image is verified against it
+.TP
+.B \-\-passphrase SOURCE
+Where an encrypted key\(aqs passphrase comes from (file:PATH, fd:N or env:VAR), as lamboot\-uki\-build takes it
+.TP
+.B \-\-keep N
+How many images of this machine to keep (lamboot\-uki\-build\(aqs default is 3)
+.TP
+.B \-\-reboot
+Restart after the image is placed; asks for the word REBOOT, and \-\-yes answers it
+.TP
+.B \-\-yes
+Answer the REBOOT word of \-\-reboot; to\-uki asks nothing else
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-migrate to\-uki
+sudo lamboot\-migrate to\-uki \-\-kernel 6.12.0\-amd64 \-\-key /etc/lamboot/keys/db.key \-\-cert /etc/lamboot/keys/db.crt
+sudo lamboot\-migrate to\-uki \-\-dry\-run    # prints the plan and writes nothing
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+A guarded sequence over lamboot\-uki\-build. It checks that the system is UEFI and the tool is there, saves and verifies the ESP, writes \-\-cmdline, then has lamboot\-uki\-build build, sign and place the image (that tool checks the kernel, the initramfs, the sections, the signature and the room before it touches the ESP) and verifies what appeared. The boot entries in use are never touched, so they stay as the fallback, and no firmware variable is written: LamBoot, systemd\-boot and rEFInd find an image under EFI/Linux by themselves. GRUB doesn\(aqt. Where systemd\-boot would start another entry first (a unified image your distribution builds itself, as Arch can), it says which, how to prefer its own images, and exits 2. Where the firmware starts GRUB, Windows or one fixed image first, to\-uki says so, prints the efibootmgr commands that try the image once and keep it, and exits 2; such an entry names one kernel\(aqs file, so it has to be made again after a kernel update. It then sets up the kernel\-update hook (what lamboot\-uki\-build install\-hook writes), so kernel updates rebuild and install the image: \-\-key, \-\-cert, \-\-passphrase file:, \-\-keep and \-\-esp are saved in /etc/lamboot/uki\-build.conf for it, and the command line in /etc/kernel/cmdline. Where that can\(aqt work without a person (no hook for the system, or an encrypted key with no file: passphrase) it says so before and after and exits 2. A hook that is there already is left. It asks no question except the REBOOT word. To undo it, run rollback \-\-backup\-dir DIR with the directory the run names: it removes the hook, settings and images that to\-uki added, and refuses when nothing else would start the machine. Exit codes: 0 done, 2 the image is placed but didn\(aqt verify, kernel updates won\(aqt reach it or it isn\(aqt what starts, 3 the image on the ESP was already current, 4 refused by lamboot\-uki\-build, 6 not UEFI, 7 a tool is missing.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+to\-lamboot, to\-uefi, verify
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/migrate/
+.UE
+.RE
+.PP
+.SS remove\-grub
+.PP
+.I Show, cancel or undo the removal or disabling of GRUB that to\-lamboot \-\-remove\-grub arms
+.PP
+.B Category:
+Migration
+.br
+.B Maturity:
+beta
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-migrate remove\-grub [status|rollback [DIR]|\-\-disarm] [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B status
+Show the state: not armed, armed, disarmed (with the failed proof), removed, rolled back, interrupted or damaged. The default
+.TP
+.B \-\-disarm
+Cancel an armed removal. Nothing was removed yet, so nothing is restored
+.TP
+.B rollback [DIR]
+Put back what a removal recorded: the ESP files it removed, the firmware entries under their numbers, the boot order, and the packages when every one is cached (the command is printed otherwise). On an armed removal that hasn\(aqt run it disarms. DIR is the archive or the backup directory around it (default: the latest removal)
+.TP
+.B \-\-yes
+Answer the confirmation of rollback
+.TP
+.B \-\-json
+Print the state as one finding in the JSON envelope
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-migrate remove\-grub status
+sudo lamboot\-migrate remove\-grub status \-\-json
+sudo lamboot\-migrate remove\-grub \-\-disarm    # cancel before the next boot
+sudo lamboot\-migrate remove\-grub rollback    # restores GRUB from the archive
+sudo lamboot\-migrate remove\-grub rollback \-\-yes    # unattended: \-\-yes answers the confirmation
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+The removal itself is armed by to\-lamboot \-\-remove\-grub. This command reads the state the removal engine keeps in a root\-only directory, so it needs root. status exits 0; \-\-disarm and rollback exit 3 when there is nothing to disarm or restore, 4 when the archive doesn\(aqt verify or isn\(aqt this ESP\(aqs, 5 when not confirmed, 2 when only part was restored. Rolling back asks for the word restore\-grub, or \-\-yes. A removal that was interrupted must be looked at with status before another one is armed.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+to\-lamboot, rollback, status
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/migrate/grub-removal/
+.UE
+.RE
+.PP
+.SS remove\-grub\-armed
+.PP
+.I Run the armed GRUB removal (the one\-shot unit runs this)
+.PP
+.B Category:
+Migration
+.br
+.B Maturity:
+beta
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-migrate remove\-grub\-armed
+.fi
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-migrate remove\-grub\-armed    # what the one\-shot runs; with nothing armed it changes nothing
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Run by the one\-shot unit that to\-lamboot \-\-remove\-grub installs, once per boot while a removal is armed; it isn\(aqt meant to be typed. It removes GRUB only when all five proofs hold on this boot, archives everything first, records which proof failed otherwise, and disarms. It prints no banner and no JSON, takes no confirmation, and exits 0 whatever happens; the reason is recorded in the state directory and the journal.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+to\-lamboot, remove\-grub
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/migrate/grub-removal/
+.UE
+.RE
+.PP
+.SS boot\-entry\-armed
+.PP
+.I Make the UEFI boot entry of a BIOS conversion (the one\-shot unit runs this)
+.PP
+.B Category:
+Migration
+.br
+.B Maturity:
+beta
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-migrate boot\-entry\-armed [\-\-disarm]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-disarm
+Cancel the one\-shot; nothing else is changed
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-migrate boot\-entry\-armed    # what the one\-shot runs; with nothing waiting it changes nothing
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+A BIOS\-booted system can\(aqt write the firmware\(aqs boot entries, so to\-uefi installs a one\-shot that runs this at the first UEFI boot and never on a BIOS boot. It makes the entry unless one for the installed loader or LamBoot is already there, records what it did and removes itself. With LamBoot behind shim, the entry it wants is one labeled LamBoot that starts shim on this ESP, first in BootOrder; the entry LamBoot made for itself at its first start goes around shim and is removed unless it was there before the conversion. It takes no confirmation and exits 0; lamboot\-migrate status shows the result.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+to\-uefi, status
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/migrate/
 .UE
 .RE
 .PP
@@ -199,7 +496,7 @@ stable
 .PP
 .RS 4
 .nf
-lamboot\-migrate verify [\-\-all] [\-\-path BACKUP\-DIR] [\-\-json]
+lamboot\-migrate verify [\-\-all] [\-\-path BACKUP\-DIR] [\-\-esp PATH] [\-\-json]
 .fi
 .RE
 .PP
@@ -208,10 +505,16 @@ lamboot\-migrate verify [\-\-all] [\-\-path BACKUP\-DIR] [\-\-json]
 .RS 4
 .TP
 .B \-\-all
-Run all checks (default)
+Run all 12 checks (the default without \-\-path; with \-\-path it adds the backup directory to them)
 .TP
 .B \-\-path PATH
-Verify a backup directory produced by \-\-backup\-dir
+Verify a backup directory produced by \-\-backup\-dir; alone, only the two backup checks run, so it works on a host with no ESP
+.TP
+.B \-\-esp PATH
+ESP mount point to check (default: auto\-detect)
+.TP
+.B \-\-json
+Print the findings as the JSON envelope
 .RE
 .PP
 .B EXAMPLES
@@ -221,13 +524,14 @@ Verify a backup directory produced by \-\-backup\-dir
 sudo lamboot\-migrate verify
 sudo lamboot\-migrate verify \-\-json
 sudo lamboot\-migrate verify \-\-path /var/backups/lamboot\-migrate\-2026\-04\-22...
+sudo lamboot\-migrate verify \-\-all \-\-path /var/backups/lamboot\-migrate\-2026\-04\-22...
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Runs 11 independent checks per SDS\-7 §9. Exits 0 if all pass, 1 if any fail. Safe to run repeatedly. Read\-only — does not modify state.
+Runs 12 independent checks and lists each one. Exits 0 if all pass, 2 if any fails, 7 if a check couldn\(aqt be evaluated (the ESP is root\-only, or a tool is missing), which is not a pass. A backup made before 0.10.0 has no disk\-identity.txt and no SHA256SUMS, so it can\(aqt be verified to the 0.10.0 standard and the backup check fails with exit 2 and says so; the other checks still run, and a new verified backup comes from the next to\-uefi run. Safe to run repeatedly. Read\-only: it doesn\(aqt modify state.
 .RE
 .PP
 .B OFFLINE:
@@ -245,7 +549,7 @@ to\-uefi, rollback
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/migrate/
 .UE
 .RE
 .PP
@@ -263,7 +567,7 @@ stable
 .PP
 .RS 4
 .nf
-lamboot\-migrate rollback [\-\-backup\-dir PATH]
+lamboot\-migrate rollback [\-\-backup\-dir PATH] [\-\-disk DEV] [\-\-yes]
 .fi
 .RE
 .PP
@@ -272,7 +576,13 @@ lamboot\-migrate rollback [\-\-backup\-dir PATH]
 .RS 4
 .TP
 .B \-\-backup\-dir PATH
-Specific backup to restore (default: most recent)
+Specific backup to restore (default: the most recent to\-uefi backup of the disk present; needed when backups of several disks or tables apply). A to\-lamboot backup that holds a GRUB removal is handed to remove\-grub rollback
+.TP
+.B \-\-disk DEV
+The disk to restore; accepted only when it is the disk the backup was made from
+.TP
+.B \-\-yes
+Answer the rollback prompt for a disk the running system isn\(aqt on. It never answers restore\-running\-disk
 .RE
 .PP
 .B EXAMPLES
@@ -282,13 +592,96 @@ Specific backup to restore (default: most recent)
 sudo lamboot\-migrate rollback
 sudo lamboot\-migrate rollback \-\-backup\-dir /var/backups/lamboot\-migrate\-2026\-04\-22...
 sudo lamboot\-migrate rollback \-\-dry\-run
+sudo lamboot\-migrate rollback \-\-backup\-dir DIR \-\-yes    # unattended, for a disk the running system isn\(aqt on
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Restores the original MBR partition table, original fstab, and original /etc/default/grub. Removes the UEFI boot entry created during to\-uefi. You will need to switch firmware back to Legacy/CSM after rollback to boot off the restored MBR.
+Restores the first MiB of the disk (MBR, partition table), the original fstab, /etc/default/grub, openSUSE\(aqs /etc/sysconfig/bootloader and the PARTUUID names the conversion rewrote from a to\-uefi backup, loads both copies of a table that was GPT before, and removes the UEFI boot entry to\-uefi created, with every LamBoot entry that points to an ESP the run created, and names them. Under BIOS, or when efibootmgr is missing or fails, it says that the firmware entries can\(aqt be changed and does the rest. On Debian, Ubuntu and their derivatives, where the conversion removed grub\-pc, grub\-pc is installed again afterwards with the restored disk as its install device, without a question; apt\-get is asked first what it would do, and nothing beyond the GRUB packages is changed. The package writes its own boot code, so the first MiB may then differ from the saved one. Without a network, or when apt\-get fails, the rollback still succeeds and prints the command. A Method C rollback prints the command only. Other packages the conversion installed, such as shim, stay installed and don\(aqt affect a BIOS boot. From live media it mounts the converted system and restores the files there. Before it writes anything it checks that the backup is complete (every file present, non\-empty, matching its recorded checksum) and that the disk is the one the backup was made from (size, serial, WWN, MBR signature); otherwise it exits 4 and names what is missing. \-\-yes answers the rollback prompt, or type rollback; restoring the disk that holds the running system needs its own typed word, restore\-running\-disk, which no flag answers. It applies to to\-uefi backups: a to\-lamboot backup is refused with the command that does undo it, except that a removed GRUB is restored through remove\-grub rollback, and with no \-\-backup\-dir an armed removal is disarmed. A Method C backup is rolled back by erasing the ESP from the carrier disk (or putting its old first MiB back) and restoring fstab; the root disk is never written. You will need to switch firmware back to Legacy/CSM after rollback to boot off the restored MBR. An initrd that dracut built after the conversion can wait for the ESP (openSUSE, Ubuntu 26.04 and others that store dracut\(aqs device waits; Fedora doesn\(aqt as shipped): after the table is back, rollback unmounts the ESP and rebuilds every initrd that names a partition it removed, keeping the old image until the new one is complete. Rollback doesn\(aqt put grub.cfg back: where the menu names a kernel or initrd that isn\(aqt there, or lacks an installed one, it is made again with grub\-mkconfig or grub2\-mkconfig (with kernel\-install for the loader entries Fedora\(aqs menu reads), a saved default that is gone is cleared, and a menu that fits isn\(aqt touched. When an initrd or the menu can\(aqt be made, rollback finishes, exits 2 and prints the command. A kdump initrd that names a removed partition is named with the command. Where the boot menu starts btrfs snapshots (openSUSE, grub\-btrfs), to\-uefi writes the ESP\(aqs fstab line with nofail, and rollback names the snapshots made since the conversion, which may not boot, with the command that deletes them; none is changed. No question is asked for any of this.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+to\-uefi, verify, remove\-grub
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/migrate/
+.UE
+.RE
+.PP
+.SS preflight
+.PP
+.I Run every check to\-uefi would run, and change nothing
+.PP
+.B Category:
+Verification
+.br
+.B Maturity:
+beta
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-migrate preflight [\-\-disk DEV] [\-\-esp\-disk DEV] [\-\-root\-partition DEV] [\-\-shrink\-partition DEV] [\-\-method A|B|C|auto] [\-\-esp\-size MB] [\-\-capcheck\-gate] [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-disk DEV
+Target disk (default: auto\-detect root disk); under \-\-method C the disk that will carry the new ESP
+.TP
+.B \-\-esp\-disk DEV
+Method C: the disk that will carry the new ESP
+.TP
+.B \-\-root\-partition DEV
+Method B: the target\(aqs root filesystem, when it can\(aqt be identified
+.TP
+.B \-\-shrink\-partition DEV
+Allow this last partition, which isn\(aqt the root, to be shrunk for the ESP
+.TP
+.B \-\-method A/B/C/auto
+Method selector (default: auto)
+.TP
+.B \-\-esp\-size MB
+ESP partition size in MB (default: 550)
+.TP
+.B \-\-capcheck\-gate
+Also run the lamboot\-capcheck readiness audit
+.TP
+.B \-\-json
+Print the findings as the JSON envelope
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-migrate preflight
+sudo lamboot\-migrate preflight \-\-method C \-\-esp\-disk /dev/sdb
+sudo lamboot\-migrate preflight \-\-json
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Runs the checks of to\-uefi\(aqs Phase 1 (tools, boot mode, root on LVM or dm\-crypt, hybrid MBR, Windows, fstab form, free space and the shrink plan, and for Method C every rule about the carrier disk) and lists every result, so one run shows every problem. It creates no backup directory, mounts nothing and writes nothing; an NTFS partition is reported and not mounted. Exit 0 ready, 3 already UEFI, 4 a refusal, 7 a tool is missing or it isn\(aqt run as root.
 .RE
 .PP
 .B OFFLINE:
@@ -306,7 +699,7 @@ to\-uefi, verify
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/migrate/
 .UE
 .RE
 .PP
@@ -324,8 +717,19 @@ stable
 .PP
 .RS 4
 .nf
-lamboot\-migrate status [\-\-json]
+lamboot\-migrate status [\-\-disk DEV] [\-\-json]
 .fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-disk DEV
+Target disk (default: auto\-detect root disk); also look on it for copies of to\-uefi backups
+.TP
+.B \-\-json
+Print the findings as the JSON envelope
 .RE
 .PP
 .B EXAMPLES
@@ -341,7 +745,7 @@ lamboot\-migrate status \-\-json
 .B NOTES
 .PP
 .RS 4
-Read\-only; runs unprivileged. Reports boot mode, partition table type, ESP state, installed bootloaders, fstab form, and migration readiness.
+Read\-only; runs unprivileged. Reports boot mode, partition table type, ESP state, installed bootloaders, fstab form, migration readiness, the to\-uefi backups on this system and, as root, the state of an armed GRUB removal (a user who isn\(aqt root sees that it can\(aqt be read). As root on live media, or with \-\-disk, it also shows the copies of to\-uefi backups on converted disks that aren\(aqt on this system, which it mounts read\-only to read.
 .RE
 .PP
 .B OFFLINE:
@@ -353,58 +757,251 @@ Runs unprivileged
 .B SEE ALSO
 .PP
 .RS 4
-to\-uefi, verify
+to\-uefi, verify, remove\-grub
 .RE
 .PP
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/migrate/
 .UE
 .RE
 .PP
+.SH OPTIONS
+Each option is listed once. A subcommand's own entry above shows the options it takes.
+.TP
+.B \-\-disk DEV
+Target disk (default: auto\-detect root disk). Under \-\-method C it is the old spelling of \-\-esp\-disk
+.br
+Taken by: to\-uefi, rollback, preflight, status.
+.TP
+.B \-\-target\-disk DEV
+Same as \-\-disk
+.TP
+.B \-\-esp\-disk DEV
+Method C: the disk that will carry the new ESP. It is never the root disk, must be empty (or you type erase\-NAME), unmounted and not removable. Without it the one empty unused disk is used
+.br
+Taken by: to\-uefi, preflight.
+.TP
+.B \-\-esp\-size MB
+ESP partition size in MB (default: 550)
+.br
+Taken by: to\-uefi, preflight.
+.TP
+.B \-\-bootloader NAME
+grub\-efi (default), lamboot, or systemd\-boot
+.TP
+.B \-\-method A/B/C/auto
+Proxmox VM method selector (default: auto; \-\-esp\-disk selects C)
+.br
+Taken by: to\-uefi, preflight.
+.TP
+.B \-\-root\-partition DEV
+Method B: the target\(aqs root filesystem, needed only when it can\(aqt be identified (none, or more than one installed system on the disk)
+.br
+Taken by: to\-uefi, preflight.
+.TP
+.B \-\-shrink\-partition DEV
+Allow this partition to be shrunk for the ESP when it isn\(aqt the root. Only the last partition of the disk can make room; the root is shrunk without this. A shrink needs an unmounted ext4 or single\-device btrfs, so a running system\(aqs root needs \-\-method B from live media
+.br
+Taken by: to\-uefi, preflight.
+.TP
+.B \-\-cmdline STR
+Kernel command line for the new BLS entries; written to /etc/kernel/cmdline and put back by rollback (not with grub\-efi)
+.br
+Taken by: to\-uefi, to\-lamboot, to\-uki.
+.TP
+.B \-\-backup\-dir PATH
+The backup directory of this run: a private lamboot\-migrate\-RUNID directory under the backup root (any other path is refused); with \-\-stage, the one of the run to resume
+.br
+Taken by: to\-uefi, rollback.
+.TP
+.B \-\-stage NAME
+Resume an earlier run at backup, shrink, convert, esp, fstab, chroot, bootloader, nvram or verify; needs \-\-backup\-dir
+.TP
+.B \-\-skip\-verify
+Don\(aqt run verification suite after conversion
+.TP
+.B \-\-keep\-legacy\-mbr
+Accepted for scripts that pass it; it changes nothing. The conversion keeps Legacy boot by putting GRUB for BIOS into a BIOS boot partition, and says so when it can\(aqt
+.TP
+.B \-\-reboot
+Restart after the verification passed; asks for the word REBOOT, and \-\-yes answers it. Refused with \-\-skip\-verify
+.br
+Taken by: to\-uefi, to\-lamboot, to\-uki.
+.TP
+.B \-\-yes
+Answer the confirmation of the conversion (and of \-\-reboot and \-\-stage resume); every safety check still runs. \-\-auto and \-\-force alone don\(aqt answer it
+.br
+Taken by: to\-uefi, to\-lamboot, to\-uki, remove\-grub, rollback.
+.TP
+.B \-\-esp PATH
+ESP mount point (default: auto\-detect); it must be a mounted vfat partition of type EF00, and it is passed to lamboot\-install and the checks
+.br
+Taken by: to\-lamboot, to\-uki, verify.
+.TP
+.B \-\-preserve\-grub
+Keep existing bootloader as fallback (default)
+.TP
+.B \-\-remove\-grub
+Arm the removal of GRUB (or, where its packages must stay, its disabling): it happens at the first boot where LamBoot proves it booted this system, and nothing is removed now. Cancel it with remove\-grub \-\-disarm
+.TP
+.B \-\-remove\-grub=now
+Remove GRUB now instead of arming. Asks for the word remove\-grub, or remove\-grub\-without\-boot\-test when this boot didn\(aqt go through LamBoot; no flag answers it
+.TP
+.B \-\-unsigned
+Install the unsigned LamBoot binary (Secure Boot OFF systems). Default is \-\-signed for SB compatibility.
+.TP
+.B \-\-force
+Has no effect here; in particular it doesn\(aqt answer the \-\-remove\-grub=now prompt
+.TP
+.B \-\-kernel VERSION
+The kernel to build for (default: the running kernel)
+.TP
+.B \-\-key KEY
+Signing key; needs \-\-cert. Without them the image isn\(aqt signed by this run, and a system that enforces Secure Boot refuses it
+.TP
+.B \-\-cert CERT
+Signing certificate; needs \-\-key, and the placed image is verified against it
+.TP
+.B \-\-passphrase SOURCE
+Where an encrypted key\(aqs passphrase comes from (file:PATH, fd:N or env:VAR), as lamboot\-uki\-build takes it
+.TP
+.B \-\-keep N
+How many images of this machine to keep (lamboot\-uki\-build\(aqs default is 3)
+.TP
+.B \-\-disarm
+Cancel an armed removal. Nothing was removed yet, so nothing is restored
+.br
+Taken by: remove\-grub, boot\-entry\-armed.
+.TP
+.B \-\-json
+Print the state as one finding in the JSON envelope
+.br
+Taken by: remove\-grub, verify, preflight, status.
+.TP
+.B \-\-all
+Run all 12 checks (the default without \-\-path; with \-\-path it adds the backup directory to them)
+.TP
+.B \-\-path PATH
+Verify a backup directory produced by \-\-backup\-dir; alone, only the two backup checks run, so it works on a host with no ESP
+.TP
+.B \-\-capcheck\-gate
+Also run the lamboot\-capcheck readiness audit
+.SH EXAMPLES
+.SS to\-uefi
+.nf
+sudo lamboot\-migrate to\-uefi \-\-disk /dev/sda
+sudo lamboot\-migrate to\-uefi \-\-dry\-run
+sudo lamboot\-migrate to\-uefi \-\-bootloader lamboot \-\-esp\-size 1024
+sudo lamboot\-migrate to\-uefi \-\-disk /dev/sda \-\-yes    # unattended: \-\-yes answers the conversion prompt
+sudo lamboot\-migrate to\-uefi \-\-method C \-\-esp\-disk /dev/sdb \-\-bootloader lamboot    # a second disk carries the ESP; the root disk isn\(aqt written
+sudo lamboot\-migrate to\-uefi \-\-stage nvram \-\-backup\-dir /var/backups/lamboot\-migrate\-2026\-12\-24T10\-00\-00\-ab12cd    # resume after the firmware dropped its entries
+.fi
+.SS to\-lamboot
+.nf
+sudo lamboot\-migrate to\-lamboot
+sudo lamboot\-migrate to\-lamboot \-\-preserve\-grub
+sudo lamboot\-migrate to\-lamboot \-\-unsigned    # SB\-off systems
+sudo lamboot\-migrate to\-lamboot \-\-remove\-grub    # arms the removal; GRUB goes at the first boot where LamBoot proves itself
+sudo lamboot\-migrate to\-lamboot \-\-remove\-grub \-\-dry\-run    # prints the engine\(aqs plan and writes nothing
+sudo lamboot\-migrate to\-lamboot \-\-remove\-grub=now    # immediate: asks you to type remove\-grub
+.fi
+.SS to\-uki
+.nf
+sudo lamboot\-migrate to\-uki
+sudo lamboot\-migrate to\-uki \-\-kernel 6.12.0\-amd64 \-\-key /etc/lamboot/keys/db.key \-\-cert /etc/lamboot/keys/db.crt
+sudo lamboot\-migrate to\-uki \-\-dry\-run    # prints the plan and writes nothing
+.fi
+.SS remove\-grub
+.nf
+sudo lamboot\-migrate remove\-grub status
+sudo lamboot\-migrate remove\-grub status \-\-json
+sudo lamboot\-migrate remove\-grub \-\-disarm    # cancel before the next boot
+sudo lamboot\-migrate remove\-grub rollback    # restores GRUB from the archive
+sudo lamboot\-migrate remove\-grub rollback \-\-yes    # unattended: \-\-yes answers the confirmation
+.fi
+.SS remove\-grub\-armed
+.nf
+sudo lamboot\-migrate remove\-grub\-armed    # what the one\-shot runs; with nothing armed it changes nothing
+.fi
+.SS boot\-entry\-armed
+.nf
+sudo lamboot\-migrate boot\-entry\-armed    # what the one\-shot runs; with nothing waiting it changes nothing
+.fi
+.SS verify
+.nf
+sudo lamboot\-migrate verify
+sudo lamboot\-migrate verify \-\-json
+sudo lamboot\-migrate verify \-\-path /var/backups/lamboot\-migrate\-2026\-04\-22...
+sudo lamboot\-migrate verify \-\-all \-\-path /var/backups/lamboot\-migrate\-2026\-04\-22...
+.fi
+.SS rollback
+.nf
+sudo lamboot\-migrate rollback
+sudo lamboot\-migrate rollback \-\-backup\-dir /var/backups/lamboot\-migrate\-2026\-04\-22...
+sudo lamboot\-migrate rollback \-\-dry\-run
+sudo lamboot\-migrate rollback \-\-backup\-dir DIR \-\-yes    # unattended, for a disk the running system isn\(aqt on
+.fi
+.SS preflight
+.nf
+sudo lamboot\-migrate preflight
+sudo lamboot\-migrate preflight \-\-method C \-\-esp\-disk /dev/sdb
+sudo lamboot\-migrate preflight \-\-json
+.fi
+.SS status
+.nf
+lamboot\-migrate status
+lamboot\-migrate status \-\-json | jq .findings
+.fi
 .SH GLOBAL FLAGS
 Every subcommand accepts these universal flags (documented in
 .BR lamboot-tools (7)):
 .TP
-.BR \-\-help ", " \-h
-Show inline help
+.B \-\-help, \-h
+Show this help
 .TP
 .B \-\-version
-Print tool and toolkit version
+Print tool + toolkit version
 .TP
 .B \-\-json
-Emit unified JSON output (schema v1)
+Emit unified JSON output
 .TP
-.B \-\-json-schema
+.B \-\-json\-schema
 Print the JSON schema this tool emits
 .TP
-.BR \-\-verbose ", " \-v
-Informational output beyond the default
+.B \-\-verbose, \-v
+Informational output beyond default
 .TP
-.BR \-\-quiet ", " \-q
+.B \-\-quiet, \-q
 Only warnings and errors
 .TP
-.B \-\-no-color
-Disable ANSI color (auto on non-TTY)
+.B \-\-no\-color
+Disable ANSI color (auto on non\-TTY)
 .TP
-.B \-\-dry-run
+.B \-\-dry\-run
 Print planned actions without executing
 .TP
-.BR \-\-yes ", " \-y
-Answer yes to interactive prompts
-.TP
-.B \-\-force
-Skip safety checks (per-subcommand semantics)
+.B \-\-yes, \-y
+Answer the confirmation of the operation you named
 .TP
 .B \-\-auto
-Non-interactive full automation (implies \fB\-\-yes\fR)
+Run routine steps unattended; it doesn\(aqt answer that confirmation unless the command says so
 .TP
-.BI \-\-offline " DISK"
-Operate on an unmounted disk or image
+.B \-\-force
+Answer routine questions (see each command for what else it does)
 .TP
-.B \-\-suggest-next-command
-Print the recommended follow-up command
+.B \-\-offline DISK
+Operate on an unmounted disk or image, where a command has an offline form. A VM\(aqs disk needs the VM off, on every node of a cluster
+.TP
+.B \-\-backup\-dir DIR
+Where backups go, for commands that make one
+.TP
+.B \-\-with\-remediation
+Show the full remediation of each finding
+.TP
+.B \-\-suggest\-next\-command
+Print the recommended follow\-up command (changes nothing)
 .SH EXIT STATUS
 .TP
 .B 0
@@ -430,6 +1027,12 @@ Operation does not apply to this system
 .TP
 .B 7
 Required tool or capability is missing
+.TP
+.B 8
+Another lamboot run holds the lock
+.TP
+.B 127
+The shared library couldn't be loaded
 .SH FILES
 .TP
 .I /usr/lib/lamboot-tools/lamboot-toolkit-lib.sh

@@ -5,30 +5,766 @@
 # the lamboot-hookscript.pl to a Proxmox VM. One-time setup; hookscript
 # handles per-boot data injection.
 #
+# Power discipline (ABSOLUTE): this tool changes VM configuration only. It
+# never starts, stops, resets or reboots a VM; every change goes through
+# pve_qm_write, which has no such verb.
+#
 # Part of lamboot-toolkit-pve (SPEC-LAMBOOT-TOOLKIT-V1.md §3.2).
 
+# The library runs as root, so it is loaded only from a directory no other user
+# can write to (a hostile LAMBOOT_LIB_DIR under sudo -E would be code execution
+# as root). The function below is the same text as lamboot_path_trusted in
+# lib/lamboot-toolkit-lib.sh; tests/lib-trust.bats fails when the two differ.
+lamboot_path_trusted() {
+    local p="${1:-}" mode="${2:-}" real cur st owner perms
+    [[ -n "$p" ]] || return 1
+    if [[ -z "$mode" ]]; then
+        if [[ $EUID -eq 0 ]]; then mode=strict; else mode=lenient; fi
+    fi
+    real=$(realpath -e -- "$p" 2>/dev/null) || return 1
+    cur="$real"
+    while :; do
+        st=$(stat -c '%u %a' -- "$cur" 2>/dev/null) || return 1
+        owner=${st% *}
+        perms=$(( 8#${st#* } ))
+        if [[ "$mode" == strict ]]; then
+            [[ "$owner" == 0 ]] || return 1
+        else
+            [[ "$owner" == 0 || "$owner" == "$EUID" ]] || return 1
+        fi
+        if (( perms & 2 )) || { [[ "$mode" == strict ]] && (( perms & 16 )); }; then
+            if [[ "$cur" == "$real" ]] || (( ! (perms & 512) )); then
+                return 1
+            fi
+        fi
+        [[ "$cur" == / ]] && break
+        cur=$(dirname -- "$cur")
+    done
+    return 0
+}
+
+lamboot_require_trusted_lib_dir() {
+    if ! lamboot_path_trusted "$1"; then
+        printf '%s: refusing to load the library from %s: the directory or a file in it is missing or writable by other users\n' "${0##*/}" "$1" >&2
+        return 1
+    fi
+}
+
+# The toolkit's own standard places, when LAMBOOT_LIB_DIR isn't set. A node
+# where the library isn't installed gets a message that says what to do, not
+# a bare exit 127.
+if [[ -n "${LAMBOOT_LIB_DIR:-}" ]]; then
+    _lamboot_lib_dirs=("$LAMBOOT_LIB_DIR")
+else
+    _lamboot_lib_dirs=(/usr/lib/lamboot-tools /usr/local/lib/lamboot-tools)
+fi
+# The installer puts its own directory first, and the standard list may end
+# with the same one: each directory is looked in, and named, once.
+_lamboot_seen=" "
+_lamboot_uniq=()
+for _lamboot_d in "${_lamboot_lib_dirs[@]}"; do
+    case "$_lamboot_seen" in
+        *" $_lamboot_d "*) ;;
+        *) _lamboot_seen+="$_lamboot_d "; _lamboot_uniq+=("$_lamboot_d") ;;
+    esac
+done
+_lamboot_lib_dirs=("${_lamboot_uniq[@]}")
+_lamboot_lib_dir=""
+for _lamboot_d in "${_lamboot_lib_dirs[@]}"; do
+    [[ -r "$_lamboot_d/lamboot-toolkit-lib.sh" ]] && { _lamboot_lib_dir="$_lamboot_d"; break; }
+done
+if [[ -z "$_lamboot_lib_dir" ]]; then
+    echo "${0##*/}: can't find lamboot-toolkit-lib.sh in ${_lamboot_lib_dirs[*]}. Install lamboot-tools (the library goes in /usr/lib/lamboot-tools), or set LAMBOOT_LIB_DIR to the directory that holds it" >&2
+    exit 7
+fi
+lamboot_require_trusted_lib_dir "$_lamboot_lib_dir" || exit 7
 # shellcheck source=../../lib/lamboot-toolkit-lib.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-lib.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-lib.sh"
 # shellcheck source=../../lib/lamboot-toolkit-help.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-help.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-help.sh"
+# Without the library the functions below don't exist, and argument parsing
+# would spin forever on "command not found".
+declare -F die >/dev/null || { echo "${0##*/}: can't load the toolkit library from $_lamboot_lib_dir; the installation is incomplete" >&2; exit 7; }
 
 LAMBOOT_TOOL_NAME="lamboot-pve-setup"
-LAMBOOT_TOOL_VERSION="0.7.2"
+LAMBOOT_TOOL_VERSION="0.8.0"
 
-readonly DOC_BASE="https://github.com/lamco-admin/lamboot-tools"
 readonly FW_CFG_NAME="opt/lamboot/config"
-readonly HOOKSCRIPT_MIN_VERSION="0.8.4"
-readonly STATE_DIR="/var/lib/lamboot"
+readonly HOOKSCRIPT_MIN_VERSION="0.8.5"
+# Not readonly: the tests point it at a scratch directory.
+STATE_DIR="/var/lib/lamboot"
 readonly DEFAULT_FLEET_CONFIG="/etc/lamboot/fleet.toml"
+# Not readonly: the tests point them at a scratch directory.
+PVE_OVMF_DIRS="/usr/share/pve-edk2-firmware /usr/share/OVMF"
+OPT_CHECK_CONFIG=0
 
 OPT_SUBCOMMAND=""
 OPT_VMID=""
 OPT_ROLE=""
 OPT_FLEET_ID=""
 OPT_HOOKSCRIPT=""
+OPT_REPLACE_HOOKSCRIPT=0
 OPT_RUNNING_OK=0
 OPT_BIOS_OVERRIDE=0
 OPT_FLEET_CONFIG="$DEFAULT_FLEET_CONFIG"
+OPT_FLEET_CONFIG_GIVEN=0
+
+# BEGIN pve-shared
+# The same text in lamboot-pve-setup, lamboot-pve-fleet and lamboot-pve-migrate
+# (pve/tests/pve-shared.bats fails when the copies differ). It holds the two
+# places these tools talk to qm, and the readers of a VM's configuration.
+
+PVE_CONF_DIR="/etc/pve/qemu-server"
+
+# What a write does when the VM is running: "refuse" (the default) or "allow".
+# A change to a running VM's config takes effect at its next start; a tool
+# that wants that says so with --running-ok.
+PVE_RUNNING_POLICY="refuse"
+
+# A VMID ends up in file names (/var/lib/lamboot/<VMID>.json) that a root
+# process writes, so it is a number and nothing else.
+pve_valid_vmid() { [[ "${1:-}" =~ ^[1-9][0-9]{2,8}$ ]]; }
+
+pve_require_vmid() {
+    pve_valid_vmid "${1:-}" || die_usage "VMID must be a number of 3 to 9 digits, got '$(terminal_safe "${1:-}")'"
+}
+
+pve_vm_running() { qm status "$1" 2>/dev/null | grep -q '^status: running'; }
+
+# pve_vm_lookup VMID: 0 the VM exists, 1 it doesn't, 2 qm failed for another
+# reason (no permission, no cluster quorum). PVE_VM_ERR holds qm's message.
+pve_vm_lookup() {
+    PVE_VM_ERR=""
+    local err
+    if err=$(qm status "$1" 2>&1 >/dev/null); then
+        return 0
+    fi
+    PVE_VM_ERR="$err"
+    [[ "$err" == *"does not exist"* ]] && return 1
+    return 2
+}
+
+# pve_vm_must_exist VMID: continue when the VM exists; otherwise say which of
+# the two things is wrong, because "not found" for a permissions failure
+# sends the operator looking for a VM that is there.
+pve_vm_must_exist() {
+    local node
+    pve_vm_lookup "$1"
+    case $? in
+        0) return 0 ;;
+        1) node=$(pve_vm_node "$1")
+           if [[ -n "$node" && "$node" != "$(pve_node_name)" ]]; then
+               die_prerequisite "VM $1 is on node $(terminal_safe "$node"), not this one: run this command on $(terminal_safe "$node")"
+           fi
+           die_prerequisite "VM $1 not found (qm status failed)" ;;
+        *) die_prerequisite "qm can't read VM $1: $(terminal_safe "${PVE_VM_ERR:-no message}"). On a Proxmox host qm needs root, and a quorum" ;;
+    esac
+}
+
+# pve_node_name: this node's short name.
+pve_node_name() { hostname -s 2>/dev/null || lamboot_hostname; }
+
+# pve_pvesh_vms: every VM the cluster knows, as "vmid<TAB>node<TAB>status"
+# lines, or failure when the API can't be asked (no quorum, no pvesh).
+pve_pvesh_vms() {
+    local raw
+    raw=$(pvesh get /cluster/resources --type vm --output-format json 2>/dev/null) || return 1
+    printf '%s' "$raw" | python3 -I -c '
+import json, sys
+def clean(v):
+    return "".join("?" if ord(c) < 32 or ord(c) == 127 else c for c in str(v))
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+if not isinstance(d, list):
+    sys.exit(1)
+for r in d:
+    if isinstance(r, dict) and r.get("type") == "qemu" and isinstance(r.get("vmid"), int) and r.get("node"):
+        print("%d\t%s\t%s" % (r["vmid"], clean(r["node"]), clean(r.get("status", "unknown"))))
+' | sort -n
+}
+
+# pve_vm_node VMID: the node the cluster says holds the VM, or nothing.
+pve_vm_node() { pve_pvesh_vms 2>/dev/null | awk -F'\t' -v id="$1" '$1 == id { print $2; exit }'; }
+
+# Where the Lamco hook dispatcher (lamco-pve-rdp) records the hookscript a
+# guest had before it. Proxmox gives a guest one hookscript; the dispatcher
+# takes that slot and runs the others itself. Only the one line read below is
+# used, and nothing here ever writes that file: it is another product's.
+PVE_LAMCO_STATE_DIR="/etc/pve/lamco/vms"
+
+# pve_snippet_path VOLID: the file behind a snippets volume id, or failure.
+pve_snippet_path() {
+    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*:snippets/[A-Za-z0-9._-]+$ ]] || return 1
+    local p
+    p=$(pvesm path "$1" 2>/dev/null) || return 1
+    [[ "$p" == /* && "$p" != *$'\n'* ]] || return 1
+    printf '%s' "$p"
+}
+
+# pve_hookscript_available VOLID: Proxmox refuses to start a guest whose
+# hookscript volume doesn't exist on the node ("script ... does not exist"),
+# and an offline migration doesn't check for it.
+pve_hookscript_available() {
+    local p
+    p=$(pve_snippet_path "$1") && [[ -f "$p" ]]
+}
+
+# pve_require_named_hookscript: a --hookscript the operator typed has to
+# exist. Falling back to a default copy would attach a different script than
+# the one asked for, without saying so.
+pve_require_named_hookscript() {
+    local named="${OPT_HOOKSCRIPT:-}" path
+    [[ -n "$named" ]] || return 0
+    path="$named"
+    [[ "$named" == *:* && "$named" != /* ]] && path=$(pve_snippet_path "$named" 2>/dev/null || true)
+    [[ -n "$path" && -f "$path" ]] && return 0
+    die_prerequisite "--hookscript $(terminal_safe "$named") doesn't exist on this node. Pass a file on a snippets storage, or a volume id such as local:snippets/lamboot-hookscript.pl ('pvesm status --content snippets' lists the storages)"
+}
+
+# pve_hook_kind VMID VALUE: what a guest's hookscript: line is.
+#   none        no hookscript
+#   lamboot     LamBoot's own, set directly
+#   chained     a hook dispatcher whose recorded prior hookscript is LamBoot's
+#   dispatcher  a hook dispatcher that doesn't chain LamBoot's
+#   other       any other hookscript
+pve_hook_kind() {
+    local vmid="$1" value="$2" prior=""
+    [[ -n "$value" ]] || { printf none; return; }
+    if [[ "${value##*/}" == lamboot-hookscript.pl ]]; then
+        printf lamboot
+    elif [[ "${value##*/}" == lamco-hook-dispatcher.pl ]]; then
+        [[ -r "$PVE_LAMCO_STATE_DIR/$vmid.cfg" ]] \
+            && prior=$(awk '/^prior_hookscript:/ { sub(/^prior_hookscript:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit }' "$PVE_LAMCO_STATE_DIR/$vmid.cfg")
+        if [[ "${prior##*/}" == lamboot-hookscript.pl ]]; then printf chained; else printf dispatcher; fi
+    else
+        printf other
+    fi
+}
+
+PVE_NO_QUORUM_TEXT="This node has no quorum, so the cluster configuration (/etc/pve) is read-only."
+
+# pve_no_quorum: this node is in a cluster that has no quorum. A member whose
+# corosync isn't running prints no "Quorate:" line, only the CMAP error. A node
+# in no cluster, or a host without pvecm, doesn't count.
+pve_no_quorum() {
+    local out
+    out=$(LC_ALL=C pvecm status 2>&1) || true
+    grep -qE '^Quorate:[[:space:]]+No|Cannot initialize CMAP service' <<< "$out"
+}
+
+# pve_qm_said SEP: SEP and what qm printed when the last write failed, or nothing.
+pve_qm_said() {
+    [[ -n "${PVE_QM_ERR:-}" ]] || return 0
+    printf '%sqm said: %s' "$1" "$(terminal_safe "$PVE_QM_ERR")"
+}
+
+# pve_qm_write VMID VERB ARGS...: the one function that changes a VM's
+# configuration. Only set, snapshot and rollback pass. A tool that stops,
+# starts or resets a VM has no way to do it from here: power is the
+# operator's. Under --dry-run it prints the exact command and runs nothing.
+pve_qm_write() {
+    local vmid="${1:-}" verb="${2:-}"
+    shift 2 || die "internal error: pve_qm_write needs a VMID and a verb"
+    case "$verb" in
+        set|snapshot|rollback) ;;
+        *) die "internal error: these tools never run 'qm $verb'; a VM's power state is the operator's" ;;
+    esac
+    pve_require_vmid "$vmid"
+    if [[ "$verb" != snapshot && "$PVE_RUNNING_POLICY" == refuse ]] && pve_vm_running "$vmid"; then
+        die_unsafe "VM $vmid is running; this change needs it powered off, and these tools never stop a VM"
+    fi
+    if (( LAMBOOT_DRY_RUN )); then
+        printf 'DRY-RUN: would run: qm %s %s %s\n' "$verb" "$vmid" "$(shell_quote_argv "$@")" >&2
+        return 0
+    fi
+    verbose "exec: qm $verb $vmid"
+    # qm prints its own progress on standard output; under --json the tool's
+    # document has to be the only thing there. Its errors are held back, and
+    # for set its echo of the change too: a caller whose write failed puts
+    # them behind its own message. snapshot and rollback report progress.
+    PVE_QM_ERR=""
+    local errfile="" outfile="" rc=0 to=2
+    make_temp_file errfile "qm-err"
+    make_temp_file outfile "qm-out"
+    [[ "$verb" != set ]] || exec {to}>"$outfile"
+    qm "$verb" "$vmid" "$@" 1>&"$to" 2>"$errfile" || rc=$?
+    (( to == 2 )) || exec {to}>&-
+    if (( rc == 0 )); then
+        cat "$outfile" "$errfile" >&2
+    else
+        PVE_QM_ERR=$(awk 'NF { printf "%s%s", sep, $0; sep = "; " }' "$errfile" "$outfile")
+    fi
+    return "$rc"
+}
+
+# pve_cfg_value VMID KEY [current] (and pve_cfg_pick KEY [current], which reads
+# the config text on stdin: a config from `pvesh` is read the same way): the value KEY has for the VM's next
+# start, from `qm config`. Only the settings count: not a "#" note, not a
+# snapshot section, and a [PENDING] section overrides the current value (its
+# "delete:" line removes it). With "current" the pending section is ignored,
+# which is what the hookscript reads at the next start for tags and the name.
+# Keys are anchored to the start of the line.
+pve_cfg_pick() {
+    awk -v key="$1" -v cur_only="${2:-}" '
+        BEGIN { sec = "cur" }
+        /^#/ { next }
+        /^\[[^]]*\][ \t\r]*$/ { sec = ($0 ~ /^\[PENDING\][ \t\r]*$/) ? "pend" : "other"; next }
+        sec == "other" { next }
+        sec == "pend" && cur_only != "" { next }
+        {
+            i = index($0, ":")
+            if (i < 2) next
+            k = substr($0, 1, i - 1)
+            if (k !~ /^[A-Za-z][A-Za-z0-9_]*$/) next
+            v = substr($0, i + 1)
+            sub(/^[ \t]+/, "", v); sub(/[ \t\r]+$/, "", v)
+            if (sec == "cur") { if (k == key) { cur = v; have = 1 } }
+            else if (k == "delete") { n = split(v, d, /[ ,;]+/); for (j = 1; j <= n; j++) if (d[j] == key) del = 1 }
+            else if (k == key) { pend = v; havep = 1 }
+        }
+        END { if (havep) print pend; else if (!del && have) print cur }'
+}
+
+pve_cfg_value() {
+    pve_valid_vmid "${1:-}" || return 1
+    qm config "$1" 2>/dev/null | pve_cfg_pick "$2" "${3:-}"
+}
+
+# pve_tags_of VMID: the VM's tags, one per line. Proxmox separates them with
+# ";"; a comma or a space is accepted too.
+pve_tags_of() {
+    pve_cfg_value "$1" tags current | tr ';, \t' '\n\n\n\n' | awk 'NF'
+}
+
+# pve_toml MODE FILE [ARG]: fleet.toml through Python's TOML parser, with the
+# comments, quoting and types a hand-written parser gets wrong.
+#   check        0 valid, 3 schema_version isn't 1, 4 unreadable, 5 no TOML parser
+#   rules        the Appendix C validation rules: one "rule<TAB>message" line per
+#                violation, exit 4 when there is one, 0 when none, 5 no parser
+#   fleet-id     [fleet].id
+#   role VMID    [roles]."VMID"
+#   tag-roles    one "role<TAB>tag tag" line per [tags] entry
+# Values with control characters or of the wrong type are left out.
+pve_toml() {
+    python3 -I -c '
+import sys
+mode, path = sys.argv[1], sys.argv[2]
+try:
+    import tomllib
+except ImportError:
+    try:
+        import tomli as tomllib
+    except ImportError:
+        sys.exit(5)
+try:
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+except (OSError, ValueError):
+    sys.exit(4)
+if mode == "rules":
+    import re
+    bad = []
+    def shown(v):
+        text = "".join("?" if ord(c) < 32 or ord(c) == 127 else c for c in str(v))
+        return text if len(text) <= 60 else text[:59] + "?"
+    def add(rule, message):
+        bad.append(rule + "\t" + message)
+    def is_int(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+    sv = data.get("schema_version")
+    if sv is None:
+        add("schema_version", "schema_version is required and must be 1")
+    elif not is_int(sv) or sv != 1:
+        add("schema_version", "schema_version is %s; this release reads schema 1 only" % shown(sv))
+    fleet = data.get("fleet")
+    fleet = fleet if isinstance(fleet, dict) else {}
+    fid = fleet.get("id")
+    if not isinstance(fid, str) or not fid:
+        add("fleet_id", "[fleet].id is required")
+    elif not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", fid):
+        add("fleet_id", "[fleet].id must be 1 to 64 characters from letters, digits, - and _")
+    cn = fleet.get("cluster_name")
+    if cn is not None and (not isinstance(cn, str) or len(cn) > 256):
+        add("cluster_name", "[fleet].cluster_name must be a string of at most 256 characters")
+    roles = data.get("roles")
+    if roles is not None and not isinstance(roles, dict):
+        add("roles", "[roles] must be a table of VMID = role")
+    elif isinstance(roles, dict):
+        for k, v in roles.items():
+            if not re.fullmatch(r"[1-9][0-9]{2,8}", k):
+                add("roles_key", "[roles] key %s is not a VMID" % shown(k))
+            elif not isinstance(v, str) or not v:
+                add("roles_value", "[roles] %s needs a role name" % k)
+    tags = data.get("tags")
+    if tags is not None and not isinstance(tags, dict):
+        add("tags", "[tags] must be a table of role = [tags]")
+    elif isinstance(tags, dict):
+        for role, values in tags.items():
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*", role):
+                add("tag_role_name", "[tags] role name %s cannot be used as a Proxmox tag (letters, digits, _ . + -)" % shown(role))
+            if not isinstance(values, list) or not all(isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*", x) for x in values):
+                add("tag_values", "[tags] %s must be a list of Proxmox tags" % shown(role))
+    mon = data.get("monitor")
+    mon = mon if isinstance(mon, dict) else {}
+    pi = mon.get("poll_interval_seconds")
+    if pi is not None and (not is_int(pi) or pi < 60):
+        add("poll_interval", "[monitor].poll_interval_seconds must be a whole number of at least 60")
+    hook = mon.get("alert_webhook")
+    if hook is not None and not (isinstance(hook, str) and hook.startswith("https://")):
+        add("alert_webhook", "[monitor].alert_webhook must be an https:// URL")
+    ct = mon.get("crash_threshold")
+    if ct is not None and (not is_int(ct) or not 1 <= ct <= 255):
+        add("crash_threshold", "[monitor].crash_threshold must be a whole number from 1 to 255")
+    hs = data.get("hookscript")
+    hs = hs if isinstance(hs, dict) else {}
+    cd = hs.get("config_dir")
+    if cd is not None:
+        import os
+        try:
+            st = os.stat(cd) if isinstance(cd, str) else None
+        except OSError:
+            st = None
+        if st is None or not os.path.isdir(cd):
+            add("config_dir", "[hookscript].config_dir must be a directory that exists")
+        elif st.st_uid not in (0, os.geteuid()) or st.st_mode & 0o022:
+            add("config_dir", "[hookscript].config_dir must be owned by root and closed to group and others")
+    for key in ("inject_fleet_id", "inject_role", "inject_vmid"):
+        if key in hs and not isinstance(hs[key], bool):
+            add(key, "[hookscript].%s must be true or false" % key)
+    print("\n".join(bad))
+    sys.exit(4 if bad else 0)
+if data.get("schema_version") not in (None, 1):
+    sys.exit(3)
+def clean(v):
+    if not isinstance(v, str) or not v:
+        return None
+    if any(ord(c) < 32 or ord(c) == 127 for c in v):
+        return None
+    return v
+if mode == "fleet-id":
+    f = data.get("fleet")
+    v = clean(f.get("id")) if isinstance(f, dict) else None
+    if v:
+        print(v)
+elif mode == "role":
+    r = data.get("roles")
+    v = clean(r.get(sys.argv[3])) if isinstance(r, dict) else None
+    if v:
+        print(v)
+elif mode == "tag-roles":
+    t = data.get("tags")
+    if isinstance(t, dict):
+        for role, tags in t.items():
+            if isinstance(tags, list) and clean(role):
+                ok = [x for x in tags if clean(x) and not any(c in x for c in " \t;,")]
+                if ok:
+                    print(role + "\t" + " ".join(ok))
+' "$@"
+}
+
+# pve_json_field FILE KEY: a string field of a per-VM JSON file, however the
+# writer spaced it.
+pve_json_field() {
+    python3 -I -c '
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+        v = json.load(f).get(sys.argv[2])
+    print(v if isinstance(v, str) else "")
+except Exception:
+    pass
+' "$1" "$2"
+}
+
+# pve_cfg_disks: the disks of a config read from stdin (current settings only),
+# one "key<TAB>value" line each, in the order boot preference looks at them,
+# with CD-ROMs and empty drives left out. The first line is the root disk.
+pve_cfg_disks() {
+    awk '
+        /^#/ { next }
+        /^\[[^]]*\][ \t\r]*$/ { stop = 1 }
+        stop { next }
+        {
+            i = index($0, ":")
+            if (i < 2) next
+            k = substr($0, 1, i - 1)
+            v = substr($0, i + 1)
+            sub(/^[ \t]+/, "", v); sub(/[ \t\r]+$/, "", v)
+            if (k ~ /^(scsi|virtio|sata|ide)[0-9]+$/) disk[k] = v
+        }
+        END {
+            for (n = 0; n <= 30; n++) show("scsi" n)
+            for (n = 0; n <= 15; n++) show("virtio" n)
+            for (n = 0; n <= 5; n++) show("sata" n)
+            for (n = 0; n <= 3; n++) show("ide" n)
+        }
+        function show(key) {
+            if (!(key in disk)) return
+            if (disk[key] ~ /^none/ || disk[key] ~ /media=cdrom/) return
+            printf "%s\t%s\n", key, disk[key]
+        }'
+}
+
+# pve_ovmf_package_version: the installed pve-edk2-firmware version, or nothing.
+pve_ovmf_package_version() {
+    command -v dpkg-query >/dev/null 2>&1 || return 0
+    local pkg v
+    for pkg in pve-edk2-firmware-ovmf pve-edk2-firmware; do
+        v=$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null) || continue
+        [[ -n "$v" && "$v" =~ ^[A-Za-z0-9.+:~_-]{1,64}$ ]] && { printf '%s' "$v"; return 0; }
+    done
+    return 0
+}
+
+# pve_storage_load: PVE_STORAGE_TYPE[name] and PVE_STORAGE_FREE_KIB[name] from
+# `pvesm status` on this node.
+declare -A PVE_STORAGE_TYPE=() PVE_STORAGE_FREE_KIB=()
+pve_storage_load() {
+    local name type _status _total _used avail
+    while read -r name type _status _total _used avail _; do
+        [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$avail" =~ ^[0-9]+$ ]] || continue
+        PVE_STORAGE_TYPE[$name]="$type"
+        PVE_STORAGE_FREE_KIB[$name]="$avail"
+    done < <(pvesm status 2>/dev/null | awk 'NR > 1')
+}
+
+# pve_storage_can_snapshot STORAGE VOLUME: 0 yes, 1 no, 2 can't tell. File
+# storage (dir, nfs, cifs) snapshots only qcow2 files.
+pve_storage_can_snapshot() {
+    local type="${PVE_STORAGE_TYPE[$1]:-}"
+    case "$type" in
+        "") return 2 ;;
+        lvmthin|zfspool|rbd|btrfs) return 0 ;;
+        dir|nfs|cifs|glusterfs|cephfs) [[ "$2" == *.qcow2 ]] ;;
+        *) return 1 ;;
+    esac
+}
+
+# pve_vm_can_snapshot VMID NODE: Proxmox's own answer, over all of the VM's
+# disks: 0 yes, 1 no, 2 it couldn't be asked.
+pve_vm_can_snapshot() {
+    local out
+    out=$(pvesh get "/nodes/$2/qemu/$1/feature" --feature snapshot --output-format json 2>/dev/null) || return 2
+    case "$out" in
+        *'"hasFeature":1'*) return 0 ;;
+        *'"hasFeature":0'*) return 1 ;;
+    esac
+    return 2
+}
+
+# pve_snapshot_blockers VMID NODE CONFIG: 1 when the VM can't be snapshotted,
+# printing the disks and their storage. Needs pve_storage_load. Proxmox
+# decides; the storage types only name the disk, and stand in where Proxmox
+# can't be asked.
+pve_snapshot_blockers() {
+    local answer=0 key value storage rc named=""
+    pve_vm_can_snapshot "$1" "$2" || answer=$?
+    (( answer != 0 )) || return 0
+    while IFS=$'\t' read -r key value; do
+        [[ -n "$key" ]] || continue
+        value="${value%%,*}"; storage="${value%%:*}"; rc=0
+        pve_storage_can_snapshot "$storage" "${value#*:}" || rc=$?
+        (( rc != 1 )) || named+="${named:+, }$key on storage $storage (${PVE_STORAGE_TYPE[$storage]})"
+    done <<< "$(pve_cfg_disks <<< "$3")"
+    if [[ -z "$named" ]]; then
+        (( answer == 1 )) || return 0
+        named="one of its disks"
+    fi
+    printf '%s' "$named"
+    return 1
+}
+
+# Seconds `qm guest exec` waits for the guest command to finish.
+PVE_GUEST_TIMEOUT=60
+
+# Run a command inside a guest via the QEMU guest agent. Echoes the guest's
+# output with every control character but newline and tab replaced (the
+# guest is untrusted and the output goes to a terminal and into JSON), and
+# returns the guest command's exit code: 70 if the agent call failed, 124 if
+# the command was still running when the time limit was reached (qm then
+# answers with the pid alone and exits 0), 128+N if signal N ended it. With
+# PVE_GUEST_STDERR=1 (exec) the guest's stderr, and why there is no answer, go
+# to stderr; the others read stdout alone.
+guest_exec() {
+    local vmid="$1"; shift
+    local raw out rc why
+    why=$(mktemp) || return 70
+    if ! raw=$(qm guest exec "$vmid" --timeout "$PVE_GUEST_TIMEOUT" -- "$@" 2>"$why"); then
+        [[ -z "${PVE_GUEST_STDERR:-}" ]] || printf '%s\n' "$(terminal_safe "$(< "$why")" multi)" >&2
+        rm -f -- "$why"
+        return 70
+    fi
+    rm -f -- "$why"
+    out=$(LAMBOOT_GE_RAW="$raw" LAMBOOT_GE_LIMIT="$PVE_GUEST_TIMEOUT" PVE_GUEST_STDERR="${PVE_GUEST_STDERR:-}" python3 -I -c '
+import json, os, sys
+sys.stdout.reconfigure(errors="replace")
+raw = os.environ.get("LAMBOOT_GE_RAW", "")
+try:
+    d = json.loads(raw)
+except ValueError:
+    sys.stdout.write(raw)
+    sys.exit(70)
+if not isinstance(d, dict):
+    sys.exit(70)
+sys.stdout.write(str(d.get("out-data") or d.get("err-data") or ""))
+wanted = os.environ.get("PVE_GUEST_STDERR") == "1"
+def say(text):
+    sys.stderr.write("".join(c if c.isprintable() or c in "\n\t" else "?" for c in text))
+if wanted and d.get("out-data") and d.get("err-data"):
+    say(str(d["err-data"]))
+if "exitcode" not in d and not d.get("exited") and "pid" in d:
+    if wanted:
+        say("the command is still running in the guest after %s seconds; it was not stopped\n" % os.environ["LAMBOOT_GE_LIMIT"])
+    sys.exit(124)
+sig = d.get("signal")
+code = d.get("exitcode", 128 + sig if isinstance(sig, int) else 0)
+sys.exit(code if isinstance(code, int) and 0 <= code <= 255 else 70)
+') && rc=0 || rc=$?
+    terminal_safe "$out" multi
+    return "$rc"
+}
+
+# What the firmware (OVMF as Proxmox VE builds it) can read, measured by
+# booting each: a disk behind virtio-scsi or pvscsi on scsi0 to scsi7, and none
+# behind lsi or megasas. SeaBIOS reads more, so a guest can work and still not
+# boot once it's switched.
+PVE_FIRMWARE_MAX_SCSI=7
+pve_scsihw() { local hw; hw=$(pve_cfg_pick scsihw <<< "$1"); printf '%s' "${hw:-lsi}"; }
+pve_firmware_reads_scsihw() {
+    case "$1" in virtio-scsi-pci|virtio-scsi-single|pvscsi) return 0 ;; esac
+    return 1
+}
+
+# pve_esp_slot CONFIG: the highest free scsi slot the firmware reads, so the
+# low ones stay free.
+pve_esp_slot() {
+    local i
+    for (( i = PVE_FIRMWARE_MAX_SCSI; i >= 0; i-- )); do
+        [[ -z "$(pve_cfg_pick "scsi$i" <<< "$1")" ]] && { printf 'scsi%d' "$i"; return 0; }
+    done
+    return 1
+}
+
+# pve_boot_disk CONFIG [NOT]: the first disk of the boot order, else the first
+# disk, passing over NOT (the ESP disk).
+pve_boot_disk() {
+    local disks entry order
+    disks=$(pve_cfg_disks <<< "$1" | cut -f1 | grep -vxF -- "${2:-}")
+    [[ -n "$disks" ]] || return 1
+    order=$(pve_cfg_pick boot <<< "$1" | sed -n 's/^.*order=\([^,]*\).*$/\1/p')
+    local IFS=';'
+    for entry in $order; do
+        grep -qxF -- "$entry" <<< "$disks" && { printf '%s' "$entry"; return 0; }
+    done
+    printf '%s' "${disks%%$'\n'*}"
+}
+
+# pve_iso_slot CONFIG MACHINE: a free IDE or SATA slot for the live ISO. A
+# q35 machine takes only ide0 and ide2.
+pve_iso_slot() {
+    local keys="ide2 ide0 ide1 ide3" key
+    [[ "$2" != *q35* ]] || keys="ide2 ide0"
+    for key in $keys sata0 sata1 sata2 sata3 sata4 sata5; do
+        [[ -z "$(pve_cfg_pick "$key" <<< "$1")" ]] && { printf '%s' "$key"; return 0; }
+    done
+    return 1
+}
+
+# pve_uefi_blocker VMID CONFIG [METHOD]: 1, printing why and what to do, when
+# the VM couldn't boot under UEFI. Method C adds a SCSI disk; Method B adds
+# none, so only the boot disk matters there. No disk the VM has is ever moved.
+pve_uefi_blocker() {
+    local hw root
+    hw=$(pve_scsihw "$2")
+    root=$(pve_boot_disk "$2") || return 0
+    if [[ "${3:-C}" == C || "$root" == scsi* ]] && ! pve_firmware_reads_scsihw "$hw"; then
+        printf "UEFI firmware in Proxmox VE can't read the SCSI controller %s. Switch to virtio-scsi-single. First check that the guest's initrd has its driver: run lsinitramfs /boot/initrd.img-\$(uname -r) | grep virtio_scsi (Debian, Ubuntu) or lsinitrd | grep virtio_scsi (Fedora, openSUSE) in the guest, and add the driver if nothing prints and the kernel doesn't have it built in. Then shut the guest down, run: qm set %s --scsihw virtio-scsi-single, start it, check that it boots, and try again. Method B doesn't get around this" "$hw" "$1"
+        return 1
+    fi
+    if [[ "$root" =~ ^scsi([0-9]+)$ ]] && (( BASH_REMATCH[1] > PVE_FIRMWARE_MAX_SCSI )); then
+        printf "the boot disk is %s, and UEFI firmware reads only scsi0 to scsi%d: move it to a lower slot, then try again" "$root" "$PVE_FIRMWARE_MAX_SCSI"
+        return 1
+    fi
+    [[ "${3:-C}" != C ]] || pve_esp_slot "$2" > /dev/null || {
+        printf "scsi0 to scsi%d are all in use, and UEFI firmware reads no higher slot: free one of them for the ESP disk" "$PVE_FIRMWARE_MAX_SCSI"
+        return 1
+    }
+}
+
+# The oldest lamboot-tools in a guest that has what run calls there.
+PVE_GUEST_TOOLS_MIN=0.10.0
+
+# pve_guest_preflight VMID: the one judgement of a guest for Method C, which
+# preflight, run and audit all ask. Prints one line about it. 0 it can be
+# converted, 1 it needs lamboot-tools installed or updated, 4 something in it
+# blocks. The ESP disk doesn't exist yet when the host asks, so a refusal for
+# that disk alone isn't a blocker.
+pve_guest_preflight() {
+    local vmid="$1" out rc=0 have=""
+    out=$(guest_exec "$vmid" lamboot-migrate --version) || rc=$?
+    [[ "$out" =~ \(lamboot-tools\ ([0-9]+\.[0-9]+\.[0-9]+) ]] && have="${BASH_REMATCH[1]}"
+    if (( rc != 0 )) || [[ -z "$have" ]]; then
+        printf "lamboot-migrate didn't run in the guest: install lamboot-tools %s or later there" "$PVE_GUEST_TOOLS_MIN"
+        return 1
+    fi
+    if [[ "$(printf '%s\n' "$PVE_GUEST_TOOLS_MIN" "$have" | sort -V | head -n 1)" != "$PVE_GUEST_TOOLS_MIN" ]]; then
+        printf 'the guest has lamboot-tools %s: update it there to %s or later' "$have" "$PVE_GUEST_TOOLS_MIN"
+        return 1
+    fi
+    # Disks behind virtio-scsi carry their slot as serial. Where the agent
+    # can't say, the host's checks of the boot disk stand alone.
+    local slot
+    out=$(guest_exec "$vmid" sh -c 'for m in / /boot; do lsblk -snro SERIAL "$(findmnt -nvo SOURCE -T "$m")"; done') || out=""
+    while IFS= read -r slot; do
+        [[ "$slot" =~ ^drive-scsi([0-9]+)$ ]] && (( BASH_REMATCH[1] > PVE_FIRMWARE_MAX_SCSI )) || continue
+        printf "the guest's / or /boot is on %s, and UEFI firmware reads only scsi0 to scsi%d: move that disk to a lower slot" "${slot#drive-}" "$PVE_FIRMWARE_MAX_SCSI"
+        return 4
+    done <<< "$out"
+    rc=0
+    out=$(guest_exec "$vmid" lamboot-migrate preflight --method C --json) || rc=$?
+    LAMBOOT_GE_RAW="$out" LAMBOOT_GE_RC="$rc" python3 -I -c '
+import json, os, sys
+rc = int(os.environ["LAMBOOT_GE_RC"])
+failed = None
+for line in os.environ["LAMBOOT_GE_RAW"].splitlines():
+    try:
+        found = json.loads(line)["findings"]
+        failed = [f for f in found if f.get("status") == "fail" and f.get("id") != "migrate.preflight.not_ready"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        continue
+blockers = [f for f in failed or [] if (f.get("context") or {}).get("step") != "carrier"]
+if rc == 0:
+    print("the guest preflight passed", end="")
+elif rc == 4 and failed and not blockers:
+    print("the guest preflight passed; it has no ESP disk yet, and run adds one", end="")
+else:
+    why = "; ".join(str(f.get("message") or f.get("title")) for f in blockers)
+    print(("the guest preflight failed (exit %d) %s" % (rc, " ".join(why.split())))[:400].rstrip(), end="")
+    sys.exit(4)
+'
+}
+
+# pve_finish_with_data KEY JSON EXIT_CODE: lamboot_finish_report with one more
+# top-level member in the JSON envelope (the website's `jq '.vms[]'` reads one).
+# Only the envelope's own text is touched: its last brace is moved past the new
+# member. Under --suggest-next-command it behaves as lamboot_finish_report.
+pve_finish_with_data() {
+    local key="$1" data="$2" rc="${3:-0}" envelope
+    if [[ $LAMBOOT_SUGGEST_NEXT -eq 1 ]]; then
+        suggest_next_command
+        exit $?
+    fi
+    print_findings_human
+    print_findings_summary "$rc" || die "pve_finish_with_data: bad exit code '$rc'"
+    if [[ $LAMBOOT_JSON -eq 1 ]]; then
+        envelope=$(emit_json "$rc")
+        printf '%s,"%s":%s}\n' "${envelope%\}}" "$key" "$data"
+    fi
+    exit "$rc"
+}
+# END pve-shared
 
 # ── Help registry ────────────────────────────────────────────────────────
 
@@ -37,21 +773,22 @@ _register_subcommands() {
         --name "setup" \
         --category "VM Integration" \
         --summary "Set up LamBoot integration for one VM (one-time, idempotent)" \
-        --syntax "lamboot-pve-setup setup VMID [--role ROLE] [--fleet-id ID] [--running-ok] [--bios-override]" \
+        --syntax "lamboot-pve-setup setup VMID [--role ROLE] [--fleet-id ID] [--hookscript PATH] [--config FILE] [--replace-hookscript] [--running-ok] [--bios-override]" \
         --arg "VMID:Proxmox VMID" \
-        --arg "--role ROLE:Override role (default: from fleet.toml or Proxmox tags)" \
-        --arg "--fleet-id ID:Override fleet ID (default: from fleet.toml)" \
-        --arg "--hookscript PATH:Override hookscript location" \
+        --arg "--role ROLE:Override role (default: from fleet.toml or Proxmox tags), at every VM start until setup runs without it" \
+        --arg "--fleet-id ID:Override fleet ID (default: from fleet.toml), at every VM start until setup runs without it" \
+        --arg "--hookscript PATH:Hookscript to attach: a file on a snippets storage, or a volume id such as local:snippets/lamboot-hookscript.pl" \
+        --arg "--config FILE:fleet.toml to read (default: /etc/lamboot/fleet.toml)" \
+        --arg "--replace-hookscript:Replace a different hookscript the VM already has (refused by default; the old value is saved in the config backup)" \
         --arg "--running-ok:Proceed even on running VMs (changes take effect next boot)" \
         --arg "--bios-override:Set up even on non-OVMF VMs (not recommended)" \
         --example "sudo lamboot-pve-setup setup 100" \
         --example "sudo lamboot-pve-setup setup 100 --role webserver --fleet-id prod-01" \
         --example "sudo lamboot-pve-setup setup 100 --dry-run" \
-        --notes "Idempotent: re-running is a no-op if already set up. Appends to existing args (never overwrites). Writes /var/lib/lamboot/<VMID>.json with initial state. Requires rewritten hookscript (lamboot-dev >= 0.8.4) installed on host." \
+        --notes "Idempotent: re-running is a no-op if already set up, unless --role or --fleet-id differ from the last run. Those two are recorded in /var/lib/lamboot/<VMID>.given, which the hookscript of this release reads at every start. Appends to existing args (never overwrites), in one qm set call together with the hookscript, after saving the VM's config under the backup root. Writes /var/lib/lamboot/<VMID>.json. A fw_cfg segment that names another VM's file (a clone's inherited args) is replaced. A VM that already has a different hookscript (for example the Lamco hook dispatcher) is left alone and the run refuses, unless --replace-hookscript says otherwise. Requires the rewritten hookscript (version 0.8.5 or later) on a storage with snippets content. Never starts or stops a VM." \
         --offline-capable "false" \
         --requires-root "true" \
         --see-also "teardown, check, doctor-hookscript, lamboot-pve-fleet" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "beta"
 
     register_subcommand \
@@ -60,52 +797,61 @@ _register_subcommands() {
         --summary "Remove LamBoot integration from a VM" \
         --syntax "lamboot-pve-setup teardown VMID [--running-ok]" \
         --arg "VMID:Proxmox VMID" \
+        --arg "--running-ok:Proceed even on a running VM (changes take effect next boot)" \
         --example "sudo lamboot-pve-setup teardown 100" \
-        --notes "Strips only our fw_cfg segment from args (preserving other args). Removes hookscript if it matches ours. Leaves /var/lib/lamboot/<VMID>.json for forensic use (rm manually if desired)." \
+        --notes "Strips only our fw_cfg segment from args (preserving other args). Removes the hookscript if it is ours. Both changes are one qm set call, made after saving the VM's config; a failed call is an error, not a success. Removes /var/lib/lamboot/<VMID>.given and leaves /var/lib/lamboot/<VMID>.json for forensic use (rm manually if desired)." \
         --offline-capable "false" \
         --requires-root "true" \
         --see-also "setup" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "beta"
 
     register_subcommand \
         --name "check" \
         --category "Diagnostics" \
         --summary "Diagnose integration state for one VM (read-only)" \
-        --syntax "lamboot-pve-setup check VMID [--json]" \
+        --syntax "lamboot-pve-setup check VMID [--json]   |   lamboot-pve-setup --check [--config FILE] [--json]" \
         --arg "VMID:Proxmox VMID" \
         --example "lamboot-pve-setup check 100" \
         --example "lamboot-pve-setup check 100 --json | jq .findings" \
-        --notes "Reports: fw_cfg present, hookscript attached, per-VM JSON exists, VM firmware mode." \
+        --notes "Reports: fw_cfg present and naming this VM's file, hookscript attached, per-VM JSON exists, VM firmware mode. qm needs root on a Proxmox host (not lab-verified); without it the tool says so instead of reporting the VM as missing." \
         --offline-capable "false" \
         --requires-root "false" \
         --see-also "setup, doctor-hookscript" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "beta"
 
     register_subcommand \
         --name "doctor-hookscript" \
         --category "Diagnostics" \
-        --summary "Verify rewritten hookscript is installed + version ≥ 0.8.4" \
-        --syntax "lamboot-pve-setup doctor-hookscript [--json]" \
+        --summary "Verify rewritten hookscript is installed + version ≥ 0.8.5" \
+        --syntax "lamboot-pve-setup doctor-hookscript [--hookscript PATH] [--json]" \
+        --arg "--hookscript PATH:Hookscript to check (default: search the known locations)" \
         --example "lamboot-pve-setup doctor-hookscript" \
-        --notes "Searches known locations: /var/lib/vz/snippets/, /usr/local/bin/, /var/lib/lamboot/snippets/. Extracts version from hookscript header comment." \
+        --notes "Searches known locations: /var/lib/vz/snippets/, /usr/local/bin/, /var/lib/lamboot/snippets/. Extracts version from hookscript header comment, and checks that the monitor the hookscript runs at VM stop is installed." \
         --offline-capable "false" \
         --requires-root "false" \
         --see-also "setup" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
         --maturity "beta"
-}
+    register_subcommand \
+        --name "status" --category "Host" \
+        --summary "Check the Proxmox host's LamBoot setup: hookscript, fleet.toml, snippets storage, OVMF, virt-fw-vars" \
+        --syntax "lamboot-pve-setup status [--config FILE] [--json]" \
+        --arg "--config FILE:fleet.toml to check (default: /etc/lamboot/fleet.toml; a missing file is fine, it is optional)" \
+        --example "lamboot-pve-setup status" \
+        --example "lamboot-pve-setup status --json | jq '.host'" \
+        --notes "Reads only. Reports the hookscript and its version, whether fleet.toml passes the schema rules, a storage with snippets content, the OVMF firmware files and package version, virt-fw-vars, and how many VMs are set up. Exit 2 when something needs attention. lamboot-pve-setup --check runs the fleet.toml rules alone and exits 4 on a violation." \
+        --offline-capable "false" --requires-root "false" \
+        --see-also "verify-ovmf, check, doctor-hookscript" \
+        --maturity "experimental"
 
-# ── Remediation helper ───────────────────────────────────────────────────
-
-_remediation_json() {
-    local id="$1" summary="$2" cmd="${3:-}"
-    local doc="${DOC_BASE}/${id//.//}"
-    local cmd_field="\"\""
-    [[ -n "$cmd" ]] && cmd_field="\"$(json_escape "$cmd")\""
-    printf '{"summary":"%s","command":%s,"doc_url":"%s"}' \
-        "$(json_escape "$summary")" "$cmd_field" "$doc"
+    register_subcommand \
+        --name "verify-ovmf" --category "Host" \
+        --summary "Verify the OVMF firmware files this host's VMs use" \
+        --syntax "lamboot-pve-setup verify-ovmf [--json]" \
+        --example "lamboot-pve-setup verify-ovmf" \
+        --notes "Looks for OVMF_CODE_4M.fd and OVMF_VARS_4M.fd in /usr/share/pve-edk2-firmware and /usr/share/OVMF, checks the vars template's size, and reports the installed pve-edk2-firmware version from dpkg-query. Reads only. The file locations have been checked on a real Proxmox VE 9 host. On Proxmox VE 8 they're taken from the package's file list and haven't been checked on a real host." \
+        --offline-capable "false" --requires-root "false" \
+        --see-also "status" \
+        --maturity "experimental"
 }
 
 # ── Prerequisite checks ──────────────────────────────────────────────────
@@ -119,7 +865,7 @@ require_proxmox_host() {
     fi
 }
 
-# Search hookscript locations; return path + version or fail
+# Search hookscript locations; return path or fail
 find_hookscript() {
     local candidates=(
         "/var/lib/vz/snippets/lamboot-hookscript.pl"
@@ -128,9 +874,47 @@ find_hookscript() {
     )
     [[ -n "$OPT_HOOKSCRIPT" ]] && candidates=("$OPT_HOOKSCRIPT" "${candidates[@]}")
 
+    local path
     for path in "${candidates[@]}"; do
-        [[ -f "$path" ]] && { printf '%s' "$path"; return 0; }
+        [[ "$path" == *:* && "$path" != /* ]] && path=$(pve_snippet_path "$path" 2>/dev/null || true)
+        [[ -n "$path" && -f "$path" ]] && { printf '%s' "$path"; return 0; }
     done
+    local storage
+    while read -r storage _; do
+        [[ "$storage" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
+        path=$(pve_snippet_path "${storage}:snippets/lamboot-hookscript.pl" 2>/dev/null) || continue
+        [[ -f "$path" ]] && { printf '%s' "$path"; return 0; }
+    done < <(pvesh_free_snippet_storages)
+    return 1
+}
+
+# The storages that hold snippets, one name per line (pvesm's own filter).
+pvesh_free_snippet_storages() { pvesm status --content snippets 2>/dev/null | awk 'NR > 1 { print $1 }'; }
+
+# virt_fw_vars_path: where virt-fw-vars is, or failure.
+virt_fw_vars_path() { command -v virt-fw-vars; }
+
+# pve_hookscript_ref FILE: the <storage>:snippets/<name> volume id qm set
+# --hookscript takes for FILE. qm doesn't take a path; the file has to be on
+# a storage with snippets content, and the id is found by asking Proxmox
+# which storage holds it, not by guessing from the directory name.
+pve_hookscript_ref() {
+    local file="$1" real name storage candidate
+    if [[ "$file" == *:* && "$file" != /* ]]; then
+        pve_snippet_path "$file" >/dev/null || return 1
+        printf '%s' "$file"
+        return 0
+    fi
+    real=$(realpath -e -- "$file" 2>/dev/null) || return 1
+    name=$(basename -- "$real")
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+    while read -r storage _; do
+        [[ "$storage" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
+        candidate=$(pve_snippet_path "${storage}:snippets/${name}" 2>/dev/null) || continue
+        [[ "$(realpath -e -- "$candidate" 2>/dev/null)" == "$real" ]] || continue
+        printf '%s' "${storage}:snippets/${name}"
+        return 0
+    done < <(pvesm status --content snippets 2>/dev/null | awk 'NR > 1')
     return 1
 }
 
@@ -138,6 +922,20 @@ hookscript_version() {
     local path="$1"
     # Expect "# version: X.Y.Z" somewhere in the first 30 lines
     head -30 "$path" 2>/dev/null | grep -oE '# version: [0-9]+\.[0-9]+\.[0-9]+' | head -1 | cut -d' ' -f3
+}
+
+# hookscript_fix [TARGET]: the command that puts a current hookscript in place,
+# from the copy this toolkit ships when it has one new enough.
+hookscript_fix() {
+    local target="${1:-/var/lib/vz/snippets/lamboot-hookscript.pl}" base src ver
+    base=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/..
+    for src in "$base/share/lamboot-toolkit-pve/lamboot-hookscript.pl" "$base/share/lamboot-hookscript.pl"; do
+        ver=$(hookscript_version "$src" 2>/dev/null || true)
+        [[ -n "$ver" ]] && version_ge "$ver" "$HOOKSCRIPT_MIN_VERSION" || continue
+        printf 'install -m 0755 %q %q' "$(realpath -- "$src")" "$target"
+        return 0
+    done
+    printf 'copy lamboot-hookscript.pl %s or later from the current LamBoot release to %q' "$HOOKSCRIPT_MIN_VERSION" "$target"
 }
 
 version_ge() {
@@ -148,61 +946,43 @@ version_ge() {
 
 # ── VM state helpers ─────────────────────────────────────────────────────
 
-vm_exists() {
-    local vmid="$1"
-    qm status "$vmid" >/dev/null 2>&1
+vm_bios()       { pve_cfg_value "$1" bios; }
+vm_args()       { pve_cfg_value "$1" args; }
+vm_hookscript() { pve_cfg_value "$1" hookscript; }
+
+# The fw_cfg segment of ours, for any file.
+FW_CFG_SEGMENT_RE='-fw_cfg name=opt/lamboot/config,file=[^ ]*'
+
+# args_without_ours ARGS: ARGS with every LamBoot fw_cfg segment removed and
+# the spaces closed up.
+args_without_ours() {
+    printf '%s' "$1" | sed -E "s@${FW_CFG_SEGMENT_RE}@@g" \
+        | awk '{ gsub(/[ \t]+/, " "); sub(/^ /, ""); sub(/ $/, ""); print }'
 }
 
-vm_is_running() {
-    local vmid="$1"
-    local st
-    st=$(qm status "$vmid" 2>/dev/null | awk '/^status/{print $2}')
-    [[ "$st" == "running" ]]
+# fw_cfg_file ARGS: the file our segment names, empty when there is none.
+fw_cfg_file() {
+    printf '%s' "$1" | grep -oE -- "$FW_CFG_SEGMENT_RE" | head -1 | sed -E 's@.*,file=@@'
 }
 
-vm_bios() {
-    local vmid="$1"
-    qm config "$vmid" 2>/dev/null | awk -F: '/^bios:/{sub(/^ */,"",$2); print $2}'
-}
+# ── fleet.toml ───────────────────────────────────────────────────────────
 
-vm_args() {
-    local vmid="$1"
-    qm config "$vmid" 2>/dev/null | sed -n 's/^args: //p' | head -1
-}
-
-vm_hookscript() {
-    local vmid="$1"
-    qm config "$vmid" 2>/dev/null | sed -n 's/^hookscript: //p' | head -1
-}
-
-vm_tags() {
-    local vmid="$1"
-    qm config "$vmid" 2>/dev/null | sed -n 's/^tags: //p' | head -1 | tr ',' ' '
-}
-
-# ── fleet.toml parsing (tolerant bash parser) ────────────────────────────
-
-read_fleet_config_value() {
-    local section="$1" key="$2" file="${3:-$OPT_FLEET_CONFIG}"
-    [[ ! -f "$file" ]] && return 1
-    # Extract value following `key = ` in the given section
-    awk -v section="$section" -v key="$key" '
-        /^\[.*\]$/ { in_sec = ($0 == "[" section "]") ? 1 : 0; next }
-        in_sec && $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
-            # Strip leading key=, trim whitespace, strip surrounding quotes
-            sub(/^[[:space:]]*[^=]+=[[:space:]]*/, "")
-            gsub(/^"|"$/, "")
-            gsub(/^'\''|'\''$/, "")
-            print
-            exit
-        }
-    ' "$file"
-}
-
-read_fleet_role_for_vmid() {
-    local vmid="$1" file="${2:-$OPT_FLEET_CONFIG}"
-    [[ ! -f "$file" ]] && return 1
-    read_fleet_config_value "roles" "\"$vmid\"" "$file"
+# load_fleet_config: refuse a fleet.toml that can't be read as schema v1. A
+# file that is silently ignored puts every VM in "default-fleet".
+FLEET_CONFIG_USABLE=0
+load_fleet_config() {
+    if [[ ! -e "$OPT_FLEET_CONFIG" ]]; then
+        [[ $OPT_FLEET_CONFIG_GIVEN -eq 1 ]] && die_prerequisite "fleet config $(terminal_safe "$OPT_FLEET_CONFIG") not found"
+        return 0
+    fi
+    local rc=0
+    pve_toml check "$OPT_FLEET_CONFIG" || rc=$?
+    case $rc in
+        0) FLEET_CONFIG_USABLE=1 ;;
+        3) die_prerequisite "$(terminal_safe "$OPT_FLEET_CONFIG"): schema_version must be 1; this tool reads schema 1 only" ;;
+        5) die_prerequisite "$(terminal_safe "$OPT_FLEET_CONFIG") exists but Python has no TOML parser; install python3-tomli" ;;
+        *) die_prerequisite "$(terminal_safe "$OPT_FLEET_CONFIG") can't be read as TOML" ;;
+    esac
 }
 
 # ── Determine role for a VM ──────────────────────────────────────────────
@@ -211,51 +991,34 @@ determine_role() {
     local vmid="$1"
     [[ -n "$OPT_ROLE" ]] && { printf '%s' "$OPT_ROLE"; return; }
 
-    # Try explicit role mapping in fleet.toml
     local role
-    role=$(read_fleet_role_for_vmid "$vmid" 2>/dev/null || true)
-    [[ -n "$role" ]] && { printf '%s' "$role"; return; }
-
-    # Try tag-based inference from [tags] in fleet.toml + Proxmox tags
-    local vm_tag_list
-    vm_tag_list=$(vm_tags "$vmid" 2>/dev/null || true)
-    if [[ -n "$vm_tag_list" ]] && [[ -f "$OPT_FLEET_CONFIG" ]]; then
-        # Parse [tags] section — each role = ["tag1", "tag2"]
-        local line in_tags=0
-        while IFS= read -r line; do
-            if [[ "$line" =~ ^\[.*\]$ ]]; then
-                [[ "$line" == "[tags]" ]] && in_tags=1 || in_tags=0
-                continue
-            fi
-            [[ $in_tags -eq 0 ]] && continue
-            # Line format:  rolename = ["tag1", "tag2"]
-            if [[ "$line" =~ ^([a-zA-Z_][a-zA-Z0-9_-]*)[[:space:]]*=[[:space:]]*\[(.*)\] ]]; then
-                local role_candidate="${BASH_REMATCH[1]}"
-                local tags_list="${BASH_REMATCH[2]}"
-                # Check if any of tags_list appears in vm_tag_list
-                local t
-                for t in $(printf '%s' "$tags_list" | tr -d ' "'\''' | tr ',' ' '); do
-                    for vt in $vm_tag_list; do
-                        if [[ "$t" == "$vt" ]]; then
-                            printf '%s' "$role_candidate"
-                            return
-                        fi
-                    done
-                done
-            fi
-        done < "$OPT_FLEET_CONFIG"
+    if [[ $FLEET_CONFIG_USABLE -eq 1 ]]; then
+        role=$(pve_toml role "$OPT_FLEET_CONFIG" "$vmid" 2>/dev/null || true)
+        [[ -n "$role" ]] && { printf '%s' "$role"; return; }
     fi
 
-    # Final fallback: role is first Proxmox tag, or "unassigned"
+    local vm_tag_list
+    vm_tag_list=$(pve_tags_of "$vmid" 2>/dev/null || true)
+    if [[ -n "$vm_tag_list" && $FLEET_CONFIG_USABLE -eq 1 ]]; then
+        local role_candidate tag_words t vt
+        while IFS=$'\t' read -r role_candidate tag_words; do
+            for t in $tag_words; do
+                while IFS= read -r vt; do
+                    [[ "$t" == "$vt" ]] && { printf '%s' "$role_candidate"; return; }
+                done <<< "$vm_tag_list"
+            done
+        done < <(pve_toml tag-roles "$OPT_FLEET_CONFIG" 2>/dev/null || true)
+    fi
+
     local first_tag
-    first_tag=$(printf '%s' "$vm_tag_list" | awk '{print $1}')
+    first_tag=$(printf '%s\n' "$vm_tag_list" | head -1)
     printf '%s' "${first_tag:-unassigned}"
 }
 
 determine_fleet_id() {
     [[ -n "$OPT_FLEET_ID" ]] && { printf '%s' "$OPT_FLEET_ID"; return; }
-    local id
-    id=$(read_fleet_config_value "fleet" "id" 2>/dev/null || true)
+    local id=""
+    [[ $FLEET_CONFIG_USABLE -eq 1 ]] && id=$(pve_toml fleet-id "$OPT_FLEET_CONFIG" 2>/dev/null || true)
     printf '%s' "${id:-default-fleet}"
 }
 
@@ -265,47 +1028,42 @@ do_doctor_hookscript() {
     local path
     if ! path=$(find_hookscript); then
         warn "lamboot-hookscript.pl not found on this host"
-        warn "Required: lamboot-dev >= $HOOKSCRIPT_MIN_VERSION (fw_cfg file-reference pattern)"
-        warn "Install lamboot-dev release, or see ~/lamboot-dev/docs/PROXMOX-INTEGRATION-ROADMAP.md"
+        warn "Required: LamBoot >= $HOOKSCRIPT_MIN_VERSION (fw_cfg file-reference pattern)"
         emit_finding "pve.hookscript.missing" "pve_hookscript" "critical" "fail" \
             "lamboot-hookscript.pl not found on this host" \
-            "Install lamboot-dev >= ${HOOKSCRIPT_MIN_VERSION} with the rewritten hookscript (fw_cfg file-reference pattern)." \
+            "Put lamboot-hookscript.pl ${HOOKSCRIPT_MIN_VERSION} or later on a storage with snippets content." \
             "{}" \
-            "$(_remediation_json "pve.hookscript.missing" \
-                "Install lamboot-dev v0.8.4 or later" \
-                "See ~/lamboot-dev/docs/PROXMOX-INTEGRATION-ROADMAP.md Phase 1")"
-        emit_json "$EXIT_PREREQUISITE"
-        exit "$EXIT_PREREQUISITE"
+            "$(remediation_json "pve.hookscript.missing" \
+                "Run: $(hookscript_fix); then check again" \
+                "lamboot-pve-setup doctor-hookscript")"
+        lamboot_finish_report "$EXIT_PREREQUISITE"
     fi
 
     local version
     version=$(hookscript_version "$path" 2>/dev/null || true)
 
     if [[ -z "$version" ]]; then
-        warn "Hookscript found but version unreadable: $path"
+        warn "Hookscript found but version unreadable: $(terminal_safe "$path")"
         emit_finding "pve.hookscript.unversioned" "pve_hookscript" "warning" "warn" \
             "Hookscript found but version unreadable" \
             "Path: $path. Header comment missing '# version: X.Y.Z' line." \
             "{\"path\":\"$(json_escape "$path")\"}" \
-            "$(_remediation_json "pve.hookscript.unversioned" \
-                "Update to a versioned hookscript" \
-                "See ~/lamboot-dev/docs/PROXMOX-INTEGRATION-ROADMAP.md")"
-        emit_json "$EXIT_PARTIAL"
-        exit "$EXIT_PARTIAL"
+            "$(remediation_json "pve.hookscript.unversioned" \
+                "Run: $(hookscript_fix "$path"); then check again" \
+                "lamboot-pve-setup doctor-hookscript")"
+        lamboot_finish_report "$EXIT_PARTIAL"
     fi
 
     if ! version_ge "$version" "$HOOKSCRIPT_MIN_VERSION"; then
         warn "Hookscript version $version is too old (need >= $HOOKSCRIPT_MIN_VERSION)"
-        warn "Path: $path"
         emit_finding "pve.hookscript.outdated" "pve_hookscript" "critical" "fail" \
             "Hookscript version $version is too old" \
-            "Minimum required: $HOOKSCRIPT_MIN_VERSION (fw_cfg file-reference pattern). Current versions prior to 0.8.4 call 'qm set' during pre-start which config-locks." \
+            "Minimum required: $HOOKSCRIPT_MIN_VERSION (fw_cfg file-reference pattern). An older hookscript can block a VM start: versions before 0.8.4 call 'qm set' during pre-start, and 0.8.4 fails the start when it can't write its state or log. Path: $path." \
             "{\"path\":\"$(json_escape "$path")\",\"version\":\"$(json_escape "$version")\",\"required\":\"$HOOKSCRIPT_MIN_VERSION\"}" \
-            "$(_remediation_json "pve.hookscript.outdated" \
-                "Update lamboot-dev to >= ${HOOKSCRIPT_MIN_VERSION}" \
-                "Install latest lamboot-dev release")"
-        emit_json "$EXIT_PREREQUISITE"
-        exit "$EXIT_PREREQUISITE"
+            "$(remediation_json "pve.hookscript.outdated" \
+                "Run: $(hookscript_fix "$path"); then check again" \
+                "lamboot-pve-setup doctor-hookscript")"
+        lamboot_finish_report "$EXIT_PREREQUISITE"
     fi
 
     emit_finding "pve.hookscript.ok" "pve_hookscript" "info" "pass" \
@@ -314,25 +1072,305 @@ do_doctor_hookscript() {
         "{\"path\":\"$(json_escape "$path")\",\"version\":\"$(json_escape "$version")\"}" \
         '{}'
 
-    success "Hookscript $version at $path"
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+    # The hookscript runs the monitor at VM stop, by the name it was written
+    # with. The toolkit installs it as lamboot-pve-monitor.
+    local want have_new=""
+    if grep -q 'lamboot-pve-monitor' "$path" 2>/dev/null; then
+        # A hookscript that knows the installed name looks in these two places.
+        local m
+        for m in /usr/bin/lamboot-pve-monitor /usr/local/bin/lamboot-pve-monitor; do
+            [[ -x "$m" ]] && have_new="$m"
+        done
+        if [[ -z "$have_new" ]]; then
+            emit_finding "pve.hookscript.monitor_missing" "pve_hookscript" "warning" "warn" \
+                "The hookscript's monitor isn't installed at /usr/bin/lamboot-pve-monitor" \
+                "At VM stop the hookscript records boot health by running lamboot-pve-monitor from /usr/bin or /usr/local/bin. It is in neither, so that step is skipped (a note in hookscript.log)." \
+                "{\"expected\":\"/usr/bin/lamboot-pve-monitor\",\"installed\":\"\"}" \
+                "$(remediation_json "pve.hookscript.monitor_missing" \
+                    "Install the toolkit's Proxmox package, which provides lamboot-pve-monitor" \
+                    "apt install lamboot-toolkit-pve")"
+            warn "monitor missing: lamboot-pve-monitor isn't in /usr/bin or /usr/local/bin"
+        fi
+        want=""
+    else
+        want=$(grep -oE '/[A-Za-z0-9_./-]*lamboot-monitor\.py' "$path" 2>/dev/null | head -1 || true)
+    fi
+    if [[ -n "$want" && ! -x "$want" ]]; then
+        local have
+        have=$(command -v lamboot-pve-monitor 2>/dev/null || true)
+        emit_finding "pve.hookscript.monitor_missing" "pve_hookscript" "warning" "warn" \
+            "The hookscript's monitor isn't installed at $want" \
+            "At VM stop the hookscript records boot health by running $want. It is absent, so that step is skipped (a note in hookscript.log)." \
+            "{\"expected\":\"$(json_escape "$want")\",\"installed\":\"$(json_escape "$have")\"}" \
+            "$(remediation_json "pve.hookscript.monitor_missing" \
+                "Link the installed monitor to the path the hookscript uses: ln -s ${have:-/usr/bin/lamboot-pve-monitor} $want")"
+        warn "monitor missing at $(terminal_safe "$want")"
+    fi
+
+    success "Hookscript $version at $(terminal_safe "$path")"
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# ── Subcommand: status, verify-ovmf and --check ──────────────────────────
+
+# ovmf_files: sets OVMF_CODE, OVMF_VARS (4M files, first directory that has
+# them) and OVMF_FORMAT (4M, 2M or none).
+OVMF_CODE=""; OVMF_VARS=""; OVMF_FORMAT="none"
+ovmf_files() {
+    local d
+    OVMF_CODE=""; OVMF_VARS=""; OVMF_FORMAT="none"
+    for d in $PVE_OVMF_DIRS; do
+        if [[ -f "$d/OVMF_CODE_4M.fd" ]]; then OVMF_CODE="$d/OVMF_CODE_4M.fd"; OVMF_FORMAT="4M"; [[ -f "$d/OVMF_VARS_4M.fd" ]] && OVMF_VARS="$d/OVMF_VARS_4M.fd"; break; fi
+    done
+    [[ "$OVMF_FORMAT" == 4M ]] && return 0
+    for d in $PVE_OVMF_DIRS; do
+        if [[ -f "$d/OVMF_CODE.fd" ]]; then OVMF_CODE="$d/OVMF_CODE.fd"; OVMF_FORMAT="2M"; [[ -f "$d/OVMF_VARS.fd" ]] && OVMF_VARS="$d/OVMF_VARS.fd"; break; fi
+    done
+    return 0
+}
+
+# emit_ovmf_findings ID_PREFIX: the three OVMF findings; sets OVMF_BAD when one
+# is a warning or an error.
+OVMF_BAD=0
+emit_ovmf_findings() {
+    local prefix="$1" version size sev st
+    ovmf_files
+    version=$(pve_ovmf_package_version)
+    if [[ "$OVMF_FORMAT" == 4M ]]; then
+        emit_finding "pve.ovmf.code" "pve_ovmf" "info" "pass" \
+            "OVMF code file present: $(terminal_safe "$OVMF_CODE")" "" \
+            "{\"path\":\"$(json_escape "$OVMF_CODE")\",\"format\":\"4M\"}" '{}'
+    elif [[ "$OVMF_FORMAT" == 2M ]]; then
+        OVMF_BAD=1
+        emit_finding "pve.ovmf.code" "pve_ovmf" "warning" "warn" \
+            "Only the 2M OVMF format is installed ($(terminal_safe "$OVMF_CODE"))" \
+            "LamBoot's efidisks use the 4M format (efitype=4m), so a VM set up here would not start. Install the pve-edk2-firmware package." \
+            "{\"path\":\"$(json_escape "$OVMF_CODE")\",\"format\":\"2M\"}" \
+            "$(remediation_json "pve.ovmf.code" "Install the 4M OVMF firmware" "apt install pve-edk2-firmware")"
+    else
+        OVMF_BAD=1
+        emit_finding "pve.ovmf.code" "pve_ovmf" "error" "fail" \
+            "No OVMF code file found in $PVE_OVMF_DIRS" \
+            "UEFI VMs can't start without it." \
+            "{\"format\":\"none\"}" \
+            "$(remediation_json "pve.ovmf.code" "Install the OVMF firmware" "apt install pve-edk2-firmware")"
+    fi
+    if [[ -n "$OVMF_VARS" ]]; then
+        size=$(stat -c %s -- "$OVMF_VARS" 2>/dev/null || echo 0)
+        local want=540672
+        [[ "$OVMF_FORMAT" == 2M ]] && want=131072
+        if [[ "$size" == "$want" ]]; then
+            emit_finding "pve.ovmf.vars" "pve_ovmf" "info" "pass" \
+                "OVMF vars template present: $(terminal_safe "$OVMF_VARS")" "" \
+                "{\"path\":\"$(json_escape "$OVMF_VARS")\",\"size\":$size}" '{}'
+        else
+            OVMF_BAD=1
+            emit_finding "pve.ovmf.vars" "pve_ovmf" "warning" "warn" \
+                "OVMF vars template $(terminal_safe "$OVMF_VARS") is $size bytes, expected $want" \
+                "A template of another size isn't the 4M store Proxmox copies into a new efidisk." \
+                "{\"path\":\"$(json_escape "$OVMF_VARS")\",\"size\":$size,\"expected\":$want}" '{}'
+        fi
+    elif [[ "$OVMF_FORMAT" != none ]]; then
+        OVMF_BAD=1
+        emit_finding "pve.ovmf.vars" "pve_ovmf" "warning" "warn" \
+            "No OVMF vars template next to the code file" "" '{}' \
+            "$(remediation_json "pve.ovmf.vars" "Reinstall the OVMF firmware package" "apt install --reinstall pve-edk2-firmware")"
+    fi
+    if [[ -n "$version" ]]; then
+        emit_finding "pve.ovmf.package" "pve_ovmf" "info" "pass" \
+            "pve-edk2-firmware $version is installed" "" \
+            "{\"version\":\"$(json_escape "$version")\"}" '{}'
+    else
+        emit_finding "pve.ovmf.package" "pve_ovmf" "info" "pass" \
+            "The firmware package version isn't known" \
+            "dpkg-query doesn't list pve-edk2-firmware-ovmf or pve-edk2-firmware." \
+            '{"version":""}' '{}'
+    fi
+    OVMF_VERSION="$version"
+}
+OVMF_VERSION=""
+
+do_verify_ovmf() {
+    [[ -z "$OPT_VMID" ]] || die_usage "verify-ovmf describes the host and takes no VMID"
+    OVMF_BAD=0
+    emit_ovmf_findings pve.ovmf
+    if (( OVMF_BAD )); then lamboot_finish_report "$EXIT_PARTIAL"; fi
+    success "OVMF firmware: ${OVMF_FORMAT} files present${OVMF_VERSION:+, package $OVMF_VERSION}"
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# config_rules FILE: prints the violations, one "rule<TAB>message" per line;
+# returns pve_toml's status (0 none, 4 violations or unreadable, 5 no parser).
+config_rules() { pve_toml rules "$1"; }
+
+do_config_check() {
+    local file="$OPT_FLEET_CONFIG" out rc=0 rule msg n=0
+    if [[ ! -e "$file" ]]; then
+        if (( OPT_FLEET_CONFIG_GIVEN )); then
+            die_prerequisite "fleet config $(terminal_safe "$file") doesn't exist"
+        fi
+        emit_finding "pve.config.absent" "pve_config" "info" "pass" \
+            "No fleet.toml at $(terminal_safe "$file")" "The file is optional; the defaults apply." '{}' '{}'
+        lamboot_finish_report "$EXIT_NOOP"
+    fi
+    out=$(config_rules "$file" 2>/dev/null) || rc=$?
+    case "$rc" in
+        0)
+            emit_finding "pve.config.valid" "pve_config" "info" "pass" \
+                "$(terminal_safe "$file") passes the schema 1 rules" "" "{\"path\":\"$(json_escape "$file")\"}" '{}'
+            success "$(terminal_safe "$file") passes the schema 1 rules"
+            lamboot_finish_report "$EXIT_OK" ;;
+        5) die_prerequisite "no TOML parser: Python 3.11 or newer, or python3-tomli" ;;
+    esac
+    if [[ -z "$out" ]]; then
+        emit_finding "pve.config.unreadable" "pve_config" "error" "fail" \
+            "$(terminal_safe "$file") can't be read as TOML" "" "{\"path\":\"$(json_escape "$file")\"}" '{}'
+        lamboot_finish_report "$EXIT_UNSAFE"
+    fi
+    while IFS=$'\t' read -r rule msg; do
+        [[ -n "$rule" ]] || continue
+        n=$((n + 1))
+        emit_finding "pve.config.violation" "pve_config" "error" "fail" \
+            "$(terminal_safe "$msg")" "Rule: $rule of the fleet.toml checks." \
+            "{\"rule\":\"$(json_escape "$rule")\",\"path\":\"$(json_escape "$file")\"}" '{}'
+    done <<< "$out"
+    warn "$(terminal_safe "$file"): $n rule violation(s)"
+    lamboot_finish_report "$EXIT_UNSAFE"
+}
+
+# vm_integrated VMID: our hookscript (directly or chained) and our fw_cfg segment.
+vm_integrated() {
+    local vmid="$1" kind args
+    kind=$(pve_hook_kind "$vmid" "$(vm_hookscript "$vmid")")
+    case "$kind" in lamboot|chained) ;; *) return 1 ;; esac
+    args=$(vm_args "$vmid")
+    [[ "$(fw_cfg_file "$args")" == "${STATE_DIR}/${vmid}.json" ]]
+}
+
+do_status() {
+    [[ -z "$OPT_VMID" ]] || die_usage "status describes the host and takes no VMID; check VMID is the per-VM form"
+    require_proxmox_host
+    local bad=0 path version hs_json="null" cfg_json="null" storages count=0 vfv vmid out vrc
+    local hs_ver_json='""'
+
+    if path=$(find_hookscript); then
+        version=$(hookscript_version "$path" 2>/dev/null || true)
+        hs_json="{\"path\":\"$(json_escape "$path")\",\"version\":\"$(json_escape "$version")\"}"
+        if [[ -z "$version" ]]; then
+            bad=1
+            emit_finding "pve.status.hookscript" "pve_status" "warning" "warn" \
+                "Hookscript found at $(terminal_safe "$path"), version unreadable" "" "$hs_json" \
+                "$(remediation_json "pve.status.hookscript" "Run: $(hookscript_fix "$path")")"
+        elif ! version_ge "$version" "$HOOKSCRIPT_MIN_VERSION"; then
+            bad=1
+            emit_finding "pve.status.hookscript" "pve_status" "warning" "warn" \
+                "Hookscript $version is older than $HOOKSCRIPT_MIN_VERSION" \
+                "Versions before $HOOKSCRIPT_MIN_VERSION can block a VM start." "$hs_json" \
+                "$(remediation_json "pve.status.hookscript" "Run: $(hookscript_fix "$path")")"
+        else
+            emit_finding "pve.status.hookscript" "pve_status" "info" "pass" \
+                "Hookscript $version at $(terminal_safe "$path")" "" "$hs_json" '{}'
+        fi
+    else
+        bad=1
+        emit_finding "pve.status.hookscript" "pve_status" "warning" "warn" \
+            "Hookscript not found on any snippets storage" \
+            "VMs set up by lamboot-pve-setup need lamboot-hookscript.pl in a storage with snippets content." '{}' \
+            "$(remediation_json "pve.status.hookscript" "Copy lamboot-hookscript.pl to a snippets storage, for example with install -m 0755 lamboot-hookscript.pl /var/lib/vz/snippets/")"
+    fi
+
+    local cfg="$OPT_FLEET_CONFIG" valid=null
+    if [[ ! -e "$cfg" ]]; then
+        emit_finding "pve.status.fleet_config" "pve_status" "info" "pass" \
+            "No fleet.toml at $(terminal_safe "$cfg")" "The file is optional; the defaults apply." '{}' '{}'
+        cfg_json="{\"path\":\"$(json_escape "$cfg")\",\"present\":false,\"valid\":null}"
+    else
+        vrc=0
+        out=$(config_rules "$cfg" 2>/dev/null) || vrc=$?
+        if (( vrc == 0 )); then
+            valid=true
+            emit_finding "pve.status.fleet_config" "pve_status" "info" "pass" \
+                "fleet.toml passes the schema 1 rules" "" "{\"path\":\"$(json_escape "$cfg")\"}" '{}'
+        else
+            valid=false; bad=1
+            emit_finding "pve.status.fleet_config" "pve_status" "warning" "warn" \
+                "fleet.toml at $(terminal_safe "$cfg") breaks the schema rules" \
+                "$(terminal_safe "$(printf '%s' "$out" | head -3 | tr '\n\t' ' ;')")" \
+                "{\"path\":\"$(json_escape "$cfg")\"}" \
+                "$(remediation_json "pve.status.fleet_config" "See every violation" "lamboot-pve-setup --check --config $cfg")"
+        fi
+        cfg_json="{\"path\":\"$(json_escape "$cfg")\",\"present\":true,\"valid\":$valid}"
+    fi
+
+    storages=$(pvesh_free_snippet_storages | tr '\n' ' ')
+    storages="${storages% }"
+    if [[ -n "$storages" ]]; then
+        emit_finding "pve.status.snippets_storage" "pve_status" "info" "pass" \
+            "Snippets storage: $(terminal_safe "$storages")" "" '{}' '{}'
+    else
+        bad=1
+        emit_finding "pve.status.snippets_storage" "pve_status" "warning" "warn" \
+            "No storage has snippets content" \
+            "A hookscript has to live on one." '{}' \
+            "$(remediation_json "pve.status.snippets_storage" "Add snippets to a storage's content list, for example with pvesm set local --content vztmpl,iso,snippets,backup")"
+    fi
+
+    OVMF_BAD=0
+    ovmf_files
+    local ovmf_ver
+    ovmf_ver=$(pve_ovmf_package_version)
+    if [[ "$OVMF_FORMAT" == 4M && -n "$OVMF_VARS" ]]; then
+        emit_finding "pve.status.ovmf" "pve_status" "info" "pass" \
+            "OVMF 4M firmware present${ovmf_ver:+ (package $ovmf_ver)}" "" '{}' '{}'
+    else
+        bad=1
+        emit_finding "pve.status.ovmf" "pve_status" "warning" "warn" \
+            "OVMF 4M firmware files are incomplete" "Run verify-ovmf for the details." '{}' \
+            "$(remediation_json "pve.status.ovmf" "Check the OVMF files" "lamboot-pve-setup verify-ovmf")"
+    fi
+
+    if vfv=$(virt_fw_vars_path); then
+        emit_finding "pve.status.virt_fw_vars" "pve_status" "info" "pass" \
+            "virt-fw-vars is installed at $(terminal_safe "$vfv")" "" '{}' '{}'
+    else
+        vfv=""; bad=1
+        emit_finding "pve.status.virt_fw_vars" "pve_status" "warning" "warn" \
+            "virt-fw-vars isn't installed" \
+            "The monitor has a built-in reader, but finalize-uefi, the OVMF builder and the per-VM ovmf-vars verbs need it (the python3-virt-firmware package)." '{}' \
+            "$(remediation_json "pve.status.virt_fw_vars" "Install it" "apt install python3-virt-firmware")"
+    fi
+
+    while read -r vmid _; do
+        pve_valid_vmid "$vmid" || continue
+        vm_integrated "$vmid" && count=$((count + 1))
+    done < <(qm list 2>/dev/null | awk 'NR > 1')
+    emit_finding "pve.status.integrated_vms" "pve_status" "info" "pass" \
+        "$count VM(s) set up for LamBoot" "" "{\"count\":$count}" '{}'
+
+    local host_json
+    host_json="{\"hookscript\":${hs_json},\"fleet_config\":${cfg_json},\"snippets_storage\":\"$(json_escape "$storages")\",\"ovmf\":{\"format\":\"$OVMF_FORMAT\",\"code\":\"$(json_escape "$OVMF_CODE")\",\"vars\":\"$(json_escape "$OVMF_VARS")\",\"package\":\"$(json_escape "$ovmf_ver")\"},\"virt_fw_vars\":\"$(json_escape "$vfv")\",\"integrated_vms\":$count}"
+    if (( bad )); then pve_finish_with_data host "$host_json" "$EXIT_PARTIAL"; fi
+    pve_finish_with_data host "$host_json" "$EXIT_OK"
 }
 
 # ── Subcommand: check ────────────────────────────────────────────────────
 
 do_check() {
-    [[ -n "$OPT_VMID" ]] || die "check requires VMID as first positional argument"
+    [[ -n "$OPT_VMID" ]] || die_usage "check requires VMID as first positional argument"
+    pve_require_vmid "$OPT_VMID"
     require_proxmox_host
 
-    if ! vm_exists "$OPT_VMID"; then
-        emit_finding "pve.vm.not_found" "pve_vm" "critical" "fail" \
-            "VM $OPT_VMID not found" \
-            "qm status $OPT_VMID returned non-zero." \
-            "{\"vmid\":\"$OPT_VMID\"}" '{}'
-        emit_json "$EXIT_NOT_APPLICABLE"
-        exit "$EXIT_NOT_APPLICABLE"
-    fi
+    pve_vm_lookup "$OPT_VMID"
+    case $? in
+        0) ;;
+        1)
+            emit_finding "pve.vm.not_found" "pve_vm" "critical" "fail" \
+                "VM $OPT_VMID not found" \
+                "qm status $OPT_VMID reported that the VM does not exist." \
+                "{\"vmid\":\"$OPT_VMID\"}" '{}'
+            lamboot_finish_report "$EXIT_NOT_APPLICABLE" ;;
+        *) pve_vm_must_exist "$OPT_VMID" ;;
+    esac
 
     local bios args hook
     bios=$(vm_bios "$OPT_VMID")
@@ -348,270 +1386,443 @@ do_check() {
             "VM $OPT_VMID is not OVMF" \
             "LamBoot integration requires UEFI (OVMF). Convert via Proxmox UI or qm set." \
             "{\"vmid\":\"$OPT_VMID\",\"bios\":\"$(json_escape "${bios:-seabios}")\"}" \
-            "$(_remediation_json "pve.vm.not_ovmf" \
+            "$(remediation_json "pve.vm.not_ovmf" \
                 "Switch VM firmware to OVMF" \
-                "qm set $OPT_VMID --bios ovmf --efidisk0 local-zfs:1,efitype=4m")"
+                "qm set $OPT_VMID --bios ovmf --efidisk0 <storage>:1,efitype=4m")"
     fi
 
-    if printf '%s' "$args" | grep -q "$FW_CFG_NAME"; then
-        emit_finding "pve.integration.fw_cfg" "pve_integration" "info" "pass" \
-            "fw_cfg integration present" "" \
-            "{\"vmid\":\"$OPT_VMID\"}" '{}'
-    else
+    local want_file="${STATE_DIR}/${OPT_VMID}.json" have_file
+    have_file=$(fw_cfg_file "$args")
+    if [[ -z "$have_file" ]]; then
         emit_finding "pve.integration.fw_cfg_missing" "pve_integration" "warning" "fail" \
             "fw_cfg integration not present on VM $OPT_VMID" "" \
             "{\"vmid\":\"$OPT_VMID\"}" \
-            "$(_remediation_json "pve.integration.fw_cfg_missing" \
+            "$(remediation_json "pve.integration.fw_cfg_missing" \
                 "Run setup for this VM" \
                 "sudo lamboot-pve-setup setup $OPT_VMID")"
-    fi
-
-    if printf '%s' "$hook" | grep -q "lamboot-hookscript"; then
-        emit_finding "pve.integration.hookscript_attached" "pve_integration" "info" "pass" \
-            "Hookscript attached: $hook" "" \
-            "{\"vmid\":\"$OPT_VMID\",\"hookscript\":\"$(json_escape "$hook")\"}" '{}'
-    else
-        emit_finding "pve.integration.hookscript_missing" "pve_integration" "warning" "fail" \
-            "Hookscript not attached to VM $OPT_VMID" "" \
-            "{\"vmid\":\"$OPT_VMID\"}" \
-            "$(_remediation_json "pve.integration.hookscript_missing" \
-                "Run setup for this VM" \
+    elif [[ "$have_file" != "$want_file" ]]; then
+        emit_finding "pve.integration.fw_cfg_foreign" "pve_integration" "warning" "fail" \
+            "fw_cfg of VM $OPT_VMID names another file: $(terminal_safe "$have_file")" \
+            "A clone or a template copy keeps the args of the VM it came from, so the guest would read that VM's identity. Expected: $want_file." \
+            "{\"vmid\":\"$OPT_VMID\",\"file\":\"$(json_escape "$have_file")\"}" \
+            "$(remediation_json "pve.integration.fw_cfg_foreign" \
+                "Run setup for this VM; it replaces the segment" \
                 "sudo lamboot-pve-setup setup $OPT_VMID")"
-    fi
-
-    local json_file="${STATE_DIR}/${OPT_VMID}.json"
-    if [[ -f "$json_file" ]]; then
-        emit_finding "pve.integration.json_file" "pve_integration" "info" "pass" \
-            "Per-VM JSON file present: $json_file" "" \
-            "{\"vmid\":\"$OPT_VMID\",\"path\":\"$(json_escape "$json_file")\"}" '{}'
     else
-        emit_finding "pve.integration.json_file_missing" "pve_integration" "warning" "fail" \
-            "Per-VM JSON file missing: $json_file" "" \
+        emit_finding "pve.integration.fw_cfg" "pve_integration" "info" "pass" \
+            "fw_cfg integration present" "" \
             "{\"vmid\":\"$OPT_VMID\"}" '{}'
     fi
 
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+    local kind
+    kind=$(pve_hook_kind "$OPT_VMID" "$hook")
+    case "$kind" in
+        lamboot)
+            emit_finding "pve.integration.hookscript_attached" "pve_integration" "info" "pass" \
+                "Hookscript attached: $(terminal_safe "$hook")" "" \
+                "{\"vmid\":\"$OPT_VMID\",\"hookscript\":\"$(json_escape "$hook")\"}" '{}' ;;
+        chained)
+            emit_finding "pve.integration.hookscript_chained" "pve_integration" "info" "pass" \
+                "Hookscript attached through the hook dispatcher: $(terminal_safe "$hook")" \
+                "The dispatcher's recorded previous hookscript is LamBoot's, so LamBoot's hook runs behind it." \
+                "{\"vmid\":\"$OPT_VMID\",\"hookscript\":\"$(json_escape "$hook")\"}" '{}' ;;
+        none)
+            emit_finding "pve.integration.hookscript_missing" "pve_integration" "warning" "fail" \
+                "Hookscript not attached to VM $OPT_VMID" "" \
+                "{\"vmid\":\"$OPT_VMID\"}" \
+                "$(remediation_json "pve.integration.hookscript_missing" \
+                    "Run setup for this VM" \
+                    "sudo lamboot-pve-setup setup $OPT_VMID")" ;;
+        *)
+            emit_finding "pve.integration.hookscript_other" "pve_integration" "warning" "fail" \
+                "A different hookscript is set on VM $OPT_VMID: $(terminal_safe "$hook")" \
+                "LamBoot's hook isn't attached or chained. setup leaves another hookscript alone unless --replace-hookscript is given." \
+                "{\"vmid\":\"$OPT_VMID\",\"hookscript\":\"$(json_escape "$hook")\",\"kind\":\"$kind\"}" '{}' ;;
+    esac
+    if [[ -n "$hook" ]] && ! pve_hookscript_available "$hook"; then
+        emit_finding "pve.integration.hookscript_unavailable" "pve_integration" "error" "fail" \
+            "The hookscript $(terminal_safe "$hook") doesn't exist on this node" \
+            "Proxmox refuses to start the VM here (script ... does not exist). An offline migration doesn't check for it." \
+            "{\"vmid\":\"$OPT_VMID\",\"hookscript\":\"$(json_escape "$hook")\"}" \
+            "$(remediation_json "pve.integration.hookscript_unavailable" \
+                "Copy the hookscript to this node's snippets storage (pvesm status --content snippets lists them)")"
+    fi
+
+    if [[ -f "$want_file" ]]; then
+        emit_finding "pve.integration.json_file" "pve_integration" "info" "pass" \
+            "Per-VM JSON file present: $want_file" "" \
+            "{\"vmid\":\"$OPT_VMID\",\"path\":\"$(json_escape "$want_file")\"}" '{}'
+    else
+        emit_finding "pve.integration.json_file_missing" "pve_integration" "warning" "fail" \
+            "Per-VM JSON file missing: $want_file" "" \
+            "{\"vmid\":\"$OPT_VMID\"}" '{}'
+    fi
+
+    lamboot_finish_report "$EXIT_OK"
 }
 
 # ── Subcommand: setup ────────────────────────────────────────────────────
 
+# pve_state_dir_ready: the state directory exists, is ours, and is closed to
+# group and others, which is what the hookscript demands before it will write
+# there. A directory that fails is reported, not repaired.
+pve_state_dir_ready() {
+    if [[ ! -d "$STATE_DIR" ]]; then
+        [[ ! -e "$STATE_DIR" && ! -L "$STATE_DIR" ]] || die_unsafe "$STATE_DIR exists and isn't a directory"
+        install -d -m 0755 -- "$STATE_DIR" || die "cannot create $STATE_DIR"
+    fi
+    local st owner perms
+    [[ ! -L "$STATE_DIR" ]] || die_unsafe "$STATE_DIR is a symlink"
+    st=$(stat -c '%u %a' -- "$STATE_DIR") || die "cannot stat $STATE_DIR"
+    owner=${st% *}
+    perms=$(( 8#${st#* } ))
+    [[ "$owner" == "$EUID" ]] || die_unsafe "$STATE_DIR isn't owned by the user running this tool; the hookscript would refuse to write there"
+    (( perms & 0022 )) && die_unsafe "$STATE_DIR is writable by group or others; the hookscript refuses to write there. Fix: chmod 755 $STATE_DIR"
+    return 0
+}
+
+# write_vm_json FILE FLEET ROLE VMID: the per-VM JSON, written beside FILE and
+# renamed into place.
+write_vm_json() {
+    local json_file="$1" fleet_id="$2" role="$3" vmid="$4" tmp work tags_json="" t
+    while IFS= read -r t; do
+        [[ -n "$t" ]] || continue
+        tags_json="${tags_json:+${tags_json},}\"$(json_escape "$t")\""
+    done < <(pve_tags_of "$vmid" 2>/dev/null || true)
+
+    make_temp_file work "vm-json"
+    cat > "$work" <<EOF
+{
+  "schema_version": "$(json_escape "${LAMBOOT_TOOLKIT_SCHEMA_VERSION}")",
+  "vmid": "$vmid",
+  "hostname": "$(json_escape "$(lamboot_hostname)")",
+  "fleet_id": "$(json_escape "$fleet_id")",
+  "role": "$(json_escape "$role")",
+  "written_by": "lamboot-pve-setup ${LAMBOOT_TOOL_VERSION}",
+  "written_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "tags_at_setup": [${tags_json}]
+}
+EOF
+    tmp="$(dirname -- "$json_file")/.$(basename -- "$json_file").new.$$"
+    install -m 0644 -T -- "$work" "$tmp" && mv -f -- "$tmp" "$json_file" \
+        || { rm -f -- "$tmp"; return 1; }
+}
+
 do_setup() {
-    [[ -n "$OPT_VMID" ]] || die "setup requires VMID as first positional argument"
+    [[ -n "$OPT_VMID" ]] || die_usage "setup requires VMID as first positional argument"
+    pve_require_vmid "$OPT_VMID"
     require_root
     require_proxmox_host
+    pve_require_named_hookscript
+    acquire_run_lock "lamboot-pve-setup setup"
+    load_fleet_config
 
-    # Prerequisite: hookscript present + new enough
     local hookscript_path
     if ! hookscript_path=$(find_hookscript); then
-        die_prerequisite "lamboot-hookscript.pl missing; install lamboot-dev >= ${HOOKSCRIPT_MIN_VERSION}"
+        die_prerequisite "lamboot-hookscript.pl is missing. Run: $(hookscript_fix); then run setup again"
     fi
     local hook_ver
     hook_ver=$(hookscript_version "$hookscript_path" 2>/dev/null || true)
-    if [[ -n "$hook_ver" ]] && ! version_ge "$hook_ver" "$HOOKSCRIPT_MIN_VERSION"; then
-        die_prerequisite "hookscript $hook_ver < $HOOKSCRIPT_MIN_VERSION (broken fw_cfg pattern)"
+    if [[ -z "$hook_ver" ]]; then
+        die_prerequisite "hookscript at $(terminal_safe "$hookscript_path") has no readable version line, so it can't be told from one that blocks a VM start. Run: $(hookscript_fix "$hookscript_path"); then run setup again"
+    fi
+    if ! version_ge "$hook_ver" "$HOOKSCRIPT_MIN_VERSION"; then
+        die_prerequisite "hookscript $hook_ver at $(terminal_safe "$hookscript_path") is older than $HOOKSCRIPT_MIN_VERSION and can block a VM start. Run: $(hookscript_fix "$hookscript_path"); then run setup again"
     fi
 
-    # VM exists
-    vm_exists "$OPT_VMID" || die "VM $OPT_VMID not found"
+    pve_vm_must_exist "$OPT_VMID"
 
-    # VM firmware check
     local bios
     bios=$(vm_bios "$OPT_VMID")
     if [[ "$bios" != "ovmf" ]] && [[ $OPT_BIOS_OVERRIDE -eq 0 ]]; then
         emit_finding "pve.setup.not_ovmf" "pve_setup" "error" "fail" \
             "VM $OPT_VMID is not OVMF (${bios:-seabios})" \
             "LamBoot integration requires UEFI. Use --bios-override to force, or convert firmware first." \
-            "{\"vmid\":\"$OPT_VMID\",\"bios\":\"${bios:-seabios}\"}" \
-            "$(_remediation_json "pve.setup.not_ovmf" \
+            "{\"vmid\":\"$OPT_VMID\",\"bios\":\"$(json_escape "${bios:-seabios}")\"}" \
+            "$(remediation_json "pve.setup.not_ovmf" \
                 "Convert firmware to OVMF first" \
-                "qm set $OPT_VMID --bios ovmf --efidisk0 local-zfs:1,efitype=4m")"
-        emit_json "$EXIT_NOT_APPLICABLE"
-        exit "$EXIT_NOT_APPLICABLE"
+                "qm set $OPT_VMID --bios ovmf --efidisk0 <storage>:1,efitype=4m")"
+        lamboot_finish_report "$EXIT_NOT_APPLICABLE"
     fi
 
-    # Running check
-    if vm_is_running "$OPT_VMID" && [[ $OPT_RUNNING_OK -eq 0 ]]; then
+    if pve_vm_running "$OPT_VMID" && [[ $OPT_RUNNING_OK -eq 0 ]]; then
         emit_finding "pve.setup.vm_running" "pve_setup" "error" "fail" \
             "VM $OPT_VMID is running" \
-            "qm set on a running VM won't affect this boot. Use --running-ok if that's intended." \
+            "A config change to a running VM doesn't affect this boot. Use --running-ok if that's intended; this tool never stops a VM." \
             "{\"vmid\":\"$OPT_VMID\"}" \
-            "$(_remediation_json "pve.setup.vm_running" \
-                "Stop VM or use --running-ok" \
-                "qm stop $OPT_VMID")"
-        emit_json "$EXIT_UNSAFE"
-        exit "$EXIT_UNSAFE"
+            "$(remediation_json "pve.setup.vm_running" \
+                "Power the VM off yourself, or re-run with --running-ok" \
+                "lamboot-pve-setup setup $OPT_VMID --running-ok")"
+        lamboot_finish_report "$EXIT_UNSAFE"
     fi
+    [[ $OPT_RUNNING_OK -eq 1 ]] && PVE_RUNNING_POLICY="allow"
 
-    # Determine role + fleet ID
     local role fleet_id
     role=$(determine_role "$OPT_VMID")
     fleet_id=$(determine_fleet_id)
 
-    info "Setting up VM $OPT_VMID: fleet=$fleet_id role=$role"
+    info "Setting up VM $OPT_VMID: fleet=$(terminal_safe "$fleet_id") role=$(terminal_safe "$role")"
 
-    # Check for idempotency
-    local current_args current_hook
-    current_args=$(vm_args "$OPT_VMID" 2>/dev/null || true)
-    current_hook=$(vm_hookscript "$OPT_VMID" 2>/dev/null || true)
+    local current_args current_hook json_file="${STATE_DIR}/${OPT_VMID}.json"
+    current_args=$(vm_args "$OPT_VMID")
+    current_hook=$(vm_hookscript "$OPT_VMID")
 
-    local need_args=1 need_hook=1 need_json=1
-    if printf '%s' "$current_args" | grep -q "$FW_CFG_NAME"; then
+    local have_file need_args=1 need_hook=1
+    have_file=$(fw_cfg_file "$current_args")
+    if [[ "$have_file" == "$json_file" ]]; then
         need_args=0
-        verbose "args already contains fw_cfg — skipping"
+        verbose "args already names $json_file; skipping"
+    elif [[ -n "$have_file" ]]; then
+        warn "args names $(terminal_safe "$have_file"), another VM's file; replacing the segment"
     fi
-    if [[ -n "$current_hook" ]] && printf '%s' "$current_hook" | grep -q "lamboot-hookscript"; then
-        need_hook=0
-        verbose "hookscript already attached — skipping"
+    local hook_kind
+    hook_kind=$(pve_hook_kind "$OPT_VMID" "$current_hook")
+    case "$hook_kind" in
+        lamboot|chained)
+            need_hook=0
+            verbose "hookscript already attached ($hook_kind); skipping" ;;
+        other|dispatcher)
+            if [[ $OPT_REPLACE_HOOKSCRIPT -eq 0 ]]; then
+                local why
+                why="VM $OPT_VMID already has a different hookscript: $(terminal_safe "$current_hook"). setup leaves it alone."
+                [[ "$hook_kind" == dispatcher ]] && why+=" It is the Lamco hook dispatcher, which runs the hooks of the Lamco products and the hookscript the guest had before it; LamBoot can't register its hook there, because that product's state file isn't an interface LamBoot writes. Register LamBoot's hook with that product's own tool."
+                why+=" To replace it anyway, pass --replace-hookscript (the old line is kept in the config backup)."
+                emit_finding "pve.setup.other_hookscript" "pve_setup" "error" "fail" \
+                    "VM $OPT_VMID has another hookscript" "$why" \
+                    "{\"vmid\":\"$OPT_VMID\",\"hookscript\":\"$(json_escape "$current_hook")\",\"kind\":\"$hook_kind\"}" '{}'
+                warn "$why"
+                lamboot_finish_report "$EXIT_UNSAFE"
+            fi
+            warn "replacing the hookscript $(terminal_safe "$current_hook") (--replace-hookscript)" ;;
+    esac
+
+    # An option that isn't recorded yet, or a record that no option asks for
+    # anymore, is a change too.
+    local given_file="${STATE_DIR}/${OPT_VMID}.given" given need_given=0
+    given=$(given_values_json)
+    if [[ -n "$given" ]]; then
+        [[ -f "$given_file" && "$(< "$given_file")" == "$given" ]] || need_given=1
+    elif [[ -e "$given_file" ]]; then
+        need_given=1
     fi
 
-    local json_file="${STATE_DIR}/${OPT_VMID}.json"
-    if [[ -f "$json_file" ]] && grep -q "\"vmid\":\"$OPT_VMID\"" "$json_file" 2>/dev/null; then
-        need_json=0
-        verbose "per-VM JSON already present — will rewrite"
-        # Always rewrite JSON (fresh timestamp); don't count as noop based on this
-        need_json=1
-    fi
-
-    if [[ $need_args -eq 0 ]] && [[ $need_hook -eq 0 ]] && [[ -f "$json_file" ]]; then
+    if [[ $need_args -eq 0 && $need_hook -eq 0 && $need_given -eq 0 && -f "$json_file" ]]; then
         emit_finding "pve.setup.already_done" "pve_setup" "info" "pass" \
             "VM $OPT_VMID is already fully set up" "" \
             "{\"vmid\":\"$OPT_VMID\"}" '{}'
         info "Nothing to do — VM $OPT_VMID is already set up"
-        emit_json "$EXIT_NOOP"
-        exit "$EXIT_NOOP"
+        lamboot_finish_report "$EXIT_NOOP"
     fi
 
-    # Plan summary
-    info "Plan:"
-    [[ $need_json -eq 1 ]] && info "  write $json_file"
-    [[ $need_args -eq 1 ]] && info "  qm set $OPT_VMID --args '<preserved>-fw_cfg name=$FW_CFG_NAME,file=$json_file'"
-    [[ $need_hook -eq 1 ]] && info "  qm set $OPT_VMID --hookscript $hookscript_path"
-
-    # Execute
-    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
-        record_action "pve.setup.dry_run" "$OPT_VMID" "ok" "false" \
-            "{\"vmid\":\"$OPT_VMID\"}" "null"
-        success "DRY-RUN: setup planned for VM $OPT_VMID"
-        emit_json "$EXIT_OK"
-        exit "$EXIT_OK"
-    fi
-
-    # 1. Write per-VM JSON
-    if [[ $need_json -eq 1 ]]; then
-        mkdir -p "$STATE_DIR" || die "cannot create $STATE_DIR"
-        chmod 0755 "$STATE_DIR"
-
-        local tags_array="[]"
-        local vm_tag_list
-        vm_tag_list=$(vm_tags "$OPT_VMID" 2>/dev/null || true)
-        if [[ -n "$vm_tag_list" ]]; then
-            local tags_json=""
-            for t in $vm_tag_list; do
-                tags_json="${tags_json:+${tags_json},}\"$(json_escape "$t")\""
-            done
-            tags_array="[${tags_json}]"
-        fi
-
-        cat > "$json_file" <<EOF
-{
-  "schema_version": "${LAMBOOT_TOOLKIT_SCHEMA_VERSION}",
-  "vmid": "$OPT_VMID",
-  "hostname": "$(hostname)",
-  "fleet_id": "$(json_escape "$fleet_id")",
-  "role": "$(json_escape "$role")",
-  "written_by": "lamboot-pve-setup ${LAMBOOT_TOOL_VERSION}",
-  "written_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-  "tags_at_setup": $tags_array
-}
-EOF
-        chmod 0644 "$json_file"
-        record_action "pve.setup.json_written" "$json_file" "ok" "false" \
-            "{\"vmid\":\"$OPT_VMID\",\"role\":\"$role\",\"fleet_id\":\"$fleet_id\"}" "null"
-    fi
-
-    # 2. Append args:
+    local set_args=() hook_ref="" new_args=""
     if [[ $need_args -eq 1 ]]; then
-        local fw_cfg_segment="-fw_cfg name=${FW_CFG_NAME},file=${json_file}"
-        local new_args
-        if [[ -n "$current_args" ]]; then
-            new_args="${current_args} ${fw_cfg_segment}"
-        else
-            new_args="$fw_cfg_segment"
-        fi
-        lamboot_run qm set "$OPT_VMID" --args "$new_args" \
-            || die "qm set --args failed"
-        record_action "pve.setup.args_appended" "$OPT_VMID" "ok" "true" \
-            "{\"vmid\":\"$OPT_VMID\",\"appended\":\"$(json_escape "$fw_cfg_segment")\"}" "null"
+        local base fw_cfg_segment="-fw_cfg name=${FW_CFG_NAME},file=${json_file}"
+        base=$(args_without_ours "$current_args")
+        new_args="${base:+${base} }${fw_cfg_segment}"
+        set_args+=(--args "$new_args")
+    fi
+    if [[ $need_hook -eq 1 ]]; then
+        hook_ref=$(pve_hookscript_ref "$hookscript_path") || die_prerequisite \
+            "$(terminal_safe "$hookscript_path") isn't on a storage with snippets content, and qm set --hookscript takes a volume id, not a path. Copy it to the snippets directory of a storage listed by 'pvesm status --content snippets' and pass --hookscript <storage>:snippets/lamboot-hookscript.pl (enabling snippets on the 'local' storage is a pvesm set --content change, which you make)"
+        set_args+=(--hookscript "$hook_ref")
     fi
 
-    # 3. Attach hookscript
-    if [[ $need_hook -eq 1 ]]; then
-        local hook_ref
-        # Convert absolute path to Proxmox storage form if under snippets/
-        if [[ "$hookscript_path" == /var/lib/vz/snippets/* ]]; then
-            hook_ref="local:snippets/$(basename "$hookscript_path")"
-        else
-            hook_ref="$hookscript_path"
+    info "Plan:"
+    info "  write $json_file"
+    if (( need_given )); then
+        if [[ -n "$given" ]]; then info "  write $given_file"; else info "  remove $given_file"; fi
+    fi
+    [[ $need_args -eq 1 ]] && info "  qm set $OPT_VMID --args '<preserved>-fw_cfg name=$FW_CFG_NAME,file=$json_file'"
+    [[ $need_hook -eq 1 ]] && info "  qm set $OPT_VMID --hookscript $hook_ref"
+
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        printf 'DRY-RUN: would write %s\n' "$json_file" >&2
+        if (( need_given )); then
+            if [[ -n "$given" ]]; then printf 'DRY-RUN: would write %s\n' "$given_file" >&2
+            else forget_given_values; fi
         fi
-        lamboot_run qm set "$OPT_VMID" --hookscript "$hook_ref" \
-            || die "qm set --hookscript failed"
-        record_action "pve.setup.hookscript_attached" "$OPT_VMID" "ok" "true" \
-            "{\"vmid\":\"$OPT_VMID\",\"hookscript\":\"$(json_escape "$hook_ref")\"}" "null"
+        backup_before_mutation pve-setup "$PVE_CONF_DIR/$OPT_VMID.conf" "$json_file"
+        [[ ${#set_args[@]} -gt 0 ]] && pve_qm_write "$OPT_VMID" set "${set_args[@]}"
+        record_action "pve.setup.dry_run" "$OPT_VMID" "ok" "false" "{\"vmid\":\"$OPT_VMID\"}" "null"
+        if pve_no_quorum; then
+            emit_finding "pve.setup.no_quorum" "pve_setup" "error" "fail" "$DRY_QUORUM_TITLE" \
+                "$PVE_NO_QUORUM_TEXT Check with: pvecm status" "{\"vmid\":\"$OPT_VMID\"}" '{}'
+            finish_quorum_dry_run
+        fi
+        success "DRY-RUN: setup planned for VM $OPT_VMID"
+        lamboot_finish_report "$EXIT_OK"
+    fi
+
+    backup_before_mutation pve-setup "$PVE_CONF_DIR/$OPT_VMID.conf" "$json_file"
+    pve_state_dir_ready
+
+    # The file first: args that name a file that doesn't exist would stop the
+    # VM from starting. A file nothing refers to is harmless.
+    local json_was_there=0 prev_json=""
+    if [[ -f "$json_file" ]]; then
+        json_was_there=1
+        make_temp_file prev_json "prev-json"
+        cp -p -- "$json_file" "$prev_json" || die "cannot save $json_file before rewriting it"
+    fi
+    write_vm_json "$json_file" "$fleet_id" "$role" "$OPT_VMID" || die "cannot write $json_file"
+    record_action "pve.setup.json_written" "$json_file" "ok" "false" \
+        "{\"vmid\":\"$OPT_VMID\",\"role\":\"$(json_escape "$role")\",\"fleet_id\":\"$(json_escape "$fleet_id")\"}" "${LAMBOOT_BACKUP_REF:-null}"
+
+    if [[ ${#set_args[@]} -gt 0 ]]; then
+        if ! pve_qm_write "$OPT_VMID" set "${set_args[@]}"; then
+            if [[ $json_was_there -eq 0 ]]; then
+                rm -f -- "$json_file"
+            else
+                install -m 0644 -T -- "$prev_json" "$json_file.restore.$$" && mv -f -- "$json_file.restore.$$" "$json_file"
+            fi
+            emit_finding "pve.setup.qm_set_failed" "pve_setup" "error" "fail" \
+                "qm set failed on VM $OPT_VMID" \
+                "$(setup_write_failure "Nothing was changed on the VM.")" \
+                "{\"vmid\":\"$OPT_VMID\",\"qm_output\":\"$(json_escape "${PVE_QM_ERR:-}")\"}" '{}'
+            lamboot_finish_report "$EXIT_ERROR"
+        fi
+        [[ $need_args -eq 1 ]] && record_action "pve.setup.args_appended" "$OPT_VMID" "ok" "true" \
+            "{\"vmid\":\"$OPT_VMID\",\"args\":\"$(json_escape "$new_args")\"}" "${LAMBOOT_BACKUP_REF:-null}"
+        [[ $need_hook -eq 1 ]] && record_action "pve.setup.hookscript_attached" "$OPT_VMID" "ok" "true" \
+            "{\"vmid\":\"$OPT_VMID\",\"hookscript\":\"$(json_escape "$hook_ref")\"}" "${LAMBOOT_BACKUP_REF:-null}"
+    fi
+
+    if (( need_given )); then
+        write_given_values "$given_file" "$given" || die "cannot write $given_file; run setup again"
     fi
 
     emit_finding "pve.setup.complete" "pve_setup" "info" "pass" \
         "VM $OPT_VMID set up with LamBoot integration" \
         "Fleet: $fleet_id, role: $role. Will activate on next VM start." \
-        "{\"vmid\":\"$OPT_VMID\",\"fleet_id\":\"$fleet_id\",\"role\":\"$role\"}" \
+        "{\"vmid\":\"$OPT_VMID\",\"fleet_id\":\"$(json_escape "$fleet_id")\",\"role\":\"$(json_escape "$role")\"}" \
         '{}'
 
-    success "Setup complete for VM $OPT_VMID (fleet=$fleet_id role=$role)"
-
-    if vm_is_running "$OPT_VMID"; then
+    success "Setup complete for VM $OPT_VMID (fleet=$(terminal_safe "$fleet_id") role=$(terminal_safe "$role"))"
+    if pve_vm_running "$OPT_VMID"; then
         info "VM is running — changes take effect on next restart"
     fi
+    lamboot_finish_report "$EXIT_OK"
+}
 
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+# setup_write_failure LEFT: why the qm set failed, what that left, and qm's line.
+setup_write_failure() {
+    local left="${1:+ $1}"
+    if pve_no_quorum; then
+        printf '%s%s' "$PVE_NO_QUORUM_TEXT" "$left"
+    else
+        printf '%sThe cluster file system may be read-only (no quorum), or the config locked by a task.' "${1:+$1 }"
+    fi
+    pve_qm_said " "
+}
+
+# A dry run exits as the real run would (CLI contract), and without quorum the
+# real run fails at its qm set.
+readonly DRY_QUORUM_TITLE="A real run would fail: this node has no quorum"
+
+finish_quorum_dry_run() {
+    warn "$PVE_NO_QUORUM_TEXT A real run would fail."
+    lamboot_finish_report "$EXIT_ERROR"
+}
+
+# What --role and --fleet-id gave, kept beside the per-VM JSON so the
+# hookscript doesn't replace it at the next start. Not a key in that JSON,
+# which goes to the guest, and not named *.json.
+given_values_json() {
+    local json=""
+    [[ -n "$OPT_ROLE" ]] && json="\"role\":\"$(json_escape "$OPT_ROLE")\""
+    [[ -n "$OPT_FLEET_ID" ]] && json+="${json:+,}\"fleet_id\":\"$(json_escape "$OPT_FLEET_ID")\""
+    [[ -z "$json" ]] || printf '{%s}' "$json"
+}
+
+# write_given_values FILE JSON: written whole, then renamed; none when JSON is empty.
+write_given_values() {
+    local file="$1" work tmp
+    if [[ -z "$2" ]]; then
+        rm -f -- "$file"
+        return
+    fi
+    make_temp_file work "given"
+    printf '%s\n' "$2" > "$work"
+    tmp="$(dirname -- "$file")/.$(basename -- "$file").new.$$"
+    install -m 0600 -T -- "$work" "$tmp" && mv -f -- "$tmp" "$file" \
+        || { rm -f -- "$tmp"; return 1; }
+}
+
+forget_given_values() {
+    local file="${STATE_DIR}/${OPT_VMID}.given"
+    [[ -e "$file" ]] || return 0
+    if (( LAMBOOT_DRY_RUN )); then
+        printf 'DRY-RUN: would remove %s\n' "$file" >&2
+    else
+        rm -f -- "$file" || die "cannot remove $file"
+    fi
 }
 
 # ── Subcommand: teardown ─────────────────────────────────────────────────
 
 do_teardown() {
-    [[ -n "$OPT_VMID" ]] || die "teardown requires VMID as first positional argument"
+    [[ -n "$OPT_VMID" ]] || die_usage "teardown requires VMID as first positional argument"
+    pve_require_vmid "$OPT_VMID"
     require_root
     require_proxmox_host
+    acquire_run_lock "lamboot-pve-setup teardown"
 
-    vm_exists "$OPT_VMID" || die "VM $OPT_VMID not found"
+    pve_vm_must_exist "$OPT_VMID"
 
-    if vm_is_running "$OPT_VMID" && [[ $OPT_RUNNING_OK -eq 0 ]]; then
-        die_unsafe "VM $OPT_VMID is running; use --running-ok to proceed"
+    if pve_vm_running "$OPT_VMID" && [[ $OPT_RUNNING_OK -eq 0 ]]; then
+        die_unsafe "VM $OPT_VMID is running; use --running-ok to proceed (this tool never stops a VM)"
     fi
+    [[ $OPT_RUNNING_OK -eq 1 ]] && PVE_RUNNING_POLICY="allow"
 
     local current_args current_hook
-    current_args=$(vm_args "$OPT_VMID" 2>/dev/null || true)
-    current_hook=$(vm_hookscript "$OPT_VMID" 2>/dev/null || true)
+    current_args=$(vm_args "$OPT_VMID")
+    current_hook=$(vm_hookscript "$OPT_VMID")
 
-    # Strip our fw_cfg segment from args
-    if printf '%s' "$current_args" | grep -q "$FW_CFG_NAME"; then
-        local new_args
-        # Remove `-fw_cfg name=opt/lamboot/config,file=...` (match until next space or EOL)
-        new_args=$(printf '%s' "$current_args" | sed -E "s@-fw_cfg name=${FW_CFG_NAME},file=[^ ]*@@g" | sed 's/  */ /g; s/^ //; s/ $//')
-
+    local set_args=() delete_keys=() new_args=""
+    if [[ -n "$(fw_cfg_file "$current_args")" ]]; then
+        new_args=$(args_without_ours "$current_args")
         if [[ -n "$new_args" ]]; then
-            lamboot_run qm set "$OPT_VMID" --args "$new_args"
+            set_args+=(--args "$new_args")
         else
-            lamboot_run qm set "$OPT_VMID" --delete args
+            delete_keys+=(args)
         fi
-        record_action "pve.teardown.args_stripped" "$OPT_VMID" "ok" "true" '{}' "null"
+    fi
+    local hook_kind
+    hook_kind=$(pve_hook_kind "$OPT_VMID" "$current_hook")
+    case "$hook_kind" in
+        lamboot) delete_keys+=(hookscript) ;;
+        chained) warn "LamBoot's hook is chained behind $(terminal_safe "$current_hook"); that hookscript is left in place. Remove LamBoot's entry with the dispatcher's own tool" ;;
+        other|dispatcher) verbose "hookscript $current_hook isn't LamBoot's; left in place" ;;
+    esac
+    if [[ ${#delete_keys[@]} -gt 0 ]]; then
+        set_args+=(--delete "$(IFS=,; printf '%s' "${delete_keys[*]}")")
     fi
 
-    # Remove hookscript if ours
-    if printf '%s' "$current_hook" | grep -q "lamboot-hookscript"; then
-        lamboot_run qm set "$OPT_VMID" --delete hookscript
-        record_action "pve.teardown.hookscript_removed" "$OPT_VMID" "ok" "true" '{}' "null"
+    if [[ ${#set_args[@]} -eq 0 ]]; then
+        forget_given_values
+        emit_finding "pve.teardown.nothing" "pve_teardown" "info" "pass" \
+            "VM $OPT_VMID has no LamBoot integration to remove" "" \
+            "{\"vmid\":\"$OPT_VMID\"}" '{}'
+        info "Nothing to do for VM $OPT_VMID"
+        lamboot_finish_report "$EXIT_NOOP"
     fi
+
+    backup_before_mutation pve-setup "$PVE_CONF_DIR/$OPT_VMID.conf"
+    if ! pve_qm_write "$OPT_VMID" set "${set_args[@]}"; then
+        emit_finding "pve.teardown.qm_set_failed" "pve_teardown" "error" "fail" \
+            "qm set failed on VM $OPT_VMID; the integration is still in place" \
+            "$(setup_write_failure "")" \
+            "{\"vmid\":\"$OPT_VMID\",\"qm_output\":\"$(json_escape "${PVE_QM_ERR:-}")\"}" '{}'
+        lamboot_finish_report "$EXIT_ERROR"
+    fi
+    if (( LAMBOOT_DRY_RUN )) && pve_no_quorum; then
+        emit_finding "pve.teardown.no_quorum" "pve_teardown" "error" "fail" "$DRY_QUORUM_TITLE" \
+            "$PVE_NO_QUORUM_TEXT Check with: pvecm status" "{\"vmid\":\"$OPT_VMID\"}" '{}'
+        finish_quorum_dry_run
+    fi
+    forget_given_values
+    record_action "pve.teardown.removed" "$OPT_VMID" "ok" "true" \
+        "{\"vmid\":\"$OPT_VMID\"}" "${LAMBOOT_BACKUP_REF:-null}"
 
     emit_finding "pve.teardown.complete" "pve_teardown" "info" "pass" \
         "VM $OPT_VMID integration removed" \
@@ -619,74 +1830,79 @@ do_teardown() {
         "{\"vmid\":\"$OPT_VMID\"}" '{}'
 
     success "Teardown complete for VM $OPT_VMID"
-    emit_json "$EXIT_OK"
-    exit "$EXIT_OK"
+    lamboot_finish_report "$EXIT_OK"
 }
 
 # ── CLI ──────────────────────────────────────────────────────────────────
 
-parse_args() {
-    local positional=()
-    while [[ $# -gt 0 ]]; do
-        parse_common_flag "$1"
-        local rc=$?
-        case $rc in
-            1) shift; continue ;;
-            2) _register_subcommands; dispatch_help; exit 0 ;;
-            3) printf 'lamboot-pve-setup %s (lamboot-tools %s)\n' \
-                "$LAMBOOT_TOOL_VERSION" "$LAMBOOT_TOOLKIT_VERSION"; exit 0 ;;
-            4) printf '{"$schema":"https://github.com/lamco-admin/lamboot-tools"}\n'; exit 0 ;;
-            5) shift; shift; continue ;;  # --offline accepted but not used
-            0) ;;
-        esac
+SETUP_POSITIONAL=()
 
-        case "$1" in
-            --role)           OPT_ROLE="${2:-}"; shift 2 ;;
-            --fleet-id)       OPT_FLEET_ID="${2:-}"; shift 2 ;;
-            --hookscript)     OPT_HOOKSCRIPT="${2:-}"; shift 2 ;;
-            --running-ok)     OPT_RUNNING_OK=1; shift ;;
-            --bios-override)  OPT_BIOS_OVERRIDE=1; shift ;;
-            --config)         OPT_FLEET_CONFIG="${2:-}"; shift 2 ;;
-            setup|teardown|check|doctor-hookscript|help)
-                if [[ -z "$OPT_SUBCOMMAND" ]]; then
-                    OPT_SUBCOMMAND="$1"
-                else
-                    positional+=("$1")
-                fi
-                shift ;;
-            -*)               die "unknown option: $1" ;;
-            *)                positional+=("$1"); shift ;;
-        esac
-    done
+# The handler lamboot_parse_args calls for every word that isn't a common flag.
+_setup_option() {
+    case "$1" in
+        --role)           need_value "$@"; OPT_ROLE="$2"; return 2 ;;
+        --fleet-id)       need_value "$@"; OPT_FLEET_ID="$2"; return 2 ;;
+        --hookscript)     need_value "$@"; OPT_HOOKSCRIPT="$2"; return 2 ;;
+        --replace-hookscript) OPT_REPLACE_HOOKSCRIPT=1; return 1 ;;
+        --running-ok)     OPT_RUNNING_OK=1; return 1 ;;
+        --bios-override)  OPT_BIOS_OVERRIDE=1; return 1 ;;
+        --config)         need_value "$@"; OPT_FLEET_CONFIG="$2"; OPT_FLEET_CONFIG_GIVEN=1; return 2 ;;
+        --check)          OPT_CHECK_CONFIG=1; return 1 ;;
+        setup|teardown|check|doctor-hookscript|status|verify-ovmf|help)
+            if [[ -z "$OPT_SUBCOMMAND" ]]; then
+                OPT_SUBCOMMAND="$1"
+            else
+                SETUP_POSITIONAL+=("$1")
+            fi
+            return 1 ;;
+        -*)               return 0 ;;
+        *)                SETUP_POSITIONAL+=("$1"); return 1 ;;
+    esac
+}
+
+parse_args() {
+    lamboot_parse_args _setup_option "$@"
 
     if [[ "$OPT_SUBCOMMAND" == "help" ]]; then
         _register_subcommands
-        if [[ ${#positional[@]} -gt 0 ]]; then
-            dispatch_help "${positional[0]}"
+        if [[ ${#SETUP_POSITIONAL[@]} -gt 0 ]]; then
+            dispatch_help "${SETUP_POSITIONAL[0]}"
         else
             dispatch_help
         fi
         exit 0
     fi
+    if [[ ${#LAMBOOT_POSITIONAL[@]} -gt 0 ]]; then
+        die_usage "unexpected argument after --: $(terminal_safe "${LAMBOOT_POSITIONAL[0]}")"
+    fi
 
-    # First positional after subcommand is VMID
-    if [[ ${#positional[@]} -gt 0 ]]; then
-        OPT_VMID="${positional[0]}"
+    if [[ ${#SETUP_POSITIONAL[@]} -gt 0 ]]; then
+        OPT_VMID="${SETUP_POSITIONAL[0]}"
     fi
 }
 
 main() {
     parse_args "$@"
 
-    [[ -z "$OPT_SUBCOMMAND" ]] && die "no subcommand (try: lamboot-pve-setup help)"
-
+    if (( OPT_CHECK_CONFIG )); then
+        [[ -z "$OPT_SUBCOMMAND" ]] || die_usage "--check runs the fleet.toml rules alone; it can't be combined with $OPT_SUBCOMMAND"
+        require_offline_form check
+        do_config_check
+    fi
+    [[ -z "$OPT_SUBCOMMAND" ]] && die_usage "no subcommand (try: lamboot-pve-setup help)"
     case "$OPT_SUBCOMMAND" in
+        status)            require_offline_form status; do_status ;;
+        verify-ovmf)       require_offline_form verify-ovmf; do_verify_ovmf ;;
         setup)             do_setup ;;
         teardown)          do_teardown ;;
-        check)             do_check ;;
-        doctor-hookscript) do_doctor_hookscript ;;
-        *)                 die "unknown subcommand: $OPT_SUBCOMMAND" ;;
+        check)             require_offline_form check; do_check ;;
+        doctor-hookscript) require_offline_form doctor-hookscript; do_doctor_hookscript ;;
+        *)                 die_usage "unknown subcommand: $OPT_SUBCOMMAND" ;;
     esac
 }
 
-main "$@"
+# Run main only when this file is executed, not when a test sources it to
+# replace the root check and call the tool's own functions.
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi

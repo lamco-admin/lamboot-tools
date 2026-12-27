@@ -7,31 +7,88 @@
 #
 # Part of the lamboot-tools suite (SPEC-LAMBOOT-TOOLKIT-V1.md §3.1).
 
+# The library runs as root, so it is loaded only from a directory no other user
+# can write to (a hostile LAMBOOT_LIB_DIR under sudo -E would be code execution
+# as root). The function below is the same text as lamboot_path_trusted in
+# lib/lamboot-toolkit-lib.sh; tests/lib-trust.bats fails when the two differ.
+lamboot_path_trusted() {
+    local p="${1:-}" mode="${2:-}" real cur st owner perms
+    [[ -n "$p" ]] || return 1
+    if [[ -z "$mode" ]]; then
+        if [[ $EUID -eq 0 ]]; then mode=strict; else mode=lenient; fi
+    fi
+    real=$(realpath -e -- "$p" 2>/dev/null) || return 1
+    cur="$real"
+    while :; do
+        st=$(stat -c '%u %a' -- "$cur" 2>/dev/null) || return 1
+        owner=${st% *}
+        perms=$(( 8#${st#* } ))
+        if [[ "$mode" == strict ]]; then
+            [[ "$owner" == 0 ]] || return 1
+        else
+            [[ "$owner" == 0 || "$owner" == "$EUID" ]] || return 1
+        fi
+        if (( perms & 2 )) || { [[ "$mode" == strict ]] && (( perms & 16 )); }; then
+            if [[ "$cur" == "$real" ]] || (( ! (perms & 512) )); then
+                return 1
+            fi
+        fi
+        [[ "$cur" == / ]] && break
+        cur=$(dirname -- "$cur")
+    done
+    return 0
+}
+
+lamboot_require_trusted_lib_dir() {
+    if ! lamboot_path_trusted "$1"; then
+        printf '%s: refusing to load the library from %s: the directory or a file in it is missing or writable by other users\n' "${0##*/}" "$1" >&2
+        return 1
+    fi
+}
+
+_lamboot_lib_dir="${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}"
+if [[ ! -r "$_lamboot_lib_dir/lamboot-toolkit-lib.sh" ]]; then
+    echo "${0##*/}: can't load lamboot-toolkit-lib.sh from $_lamboot_lib_dir; the installation is incomplete" >&2
+    exit 127
+fi
+lamboot_require_trusted_lib_dir "$_lamboot_lib_dir" || exit 7
 # shellcheck source=../lib/lamboot-toolkit-lib.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-lib.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-lib.sh"
 # shellcheck source=../lib/lamboot-toolkit-help.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-help.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-help.sh"
+# Without the library the functions below don't exist, and argument parsing
+# would spin forever on "command not found".
+declare -F die >/dev/null || { echo "${0##*/}: can't load lamboot-toolkit-lib.sh from ${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}; the installation is incomplete" >&2; exit 127; }
 
 LAMBOOT_TOOL_NAME="lamboot-repair"
-LAMBOOT_TOOL_VERSION="0.7.2"
+LAMBOOT_TOOL_VERSION="0.8.0"
 
-readonly DOC_BASE="https://github.com/lamco-admin/lamboot-tools"
+# shellcheck source=../lib/lamboot-varstore.sh
+source_lib_file lamboot-varstore.sh || exit 7
+# shellcheck source=../lib/lamboot-esp-snapshot.sh
+source_lib_file lamboot-esp-snapshot.sh || exit 7
+# shellcheck source=../lib/lamboot-offline-sandbox.sh
+source_lib_file lamboot-offline-sandbox.sh || exit 7
 
 # Tool-specific flags
+OPT_SUBCOMMAND=""
 OPT_FIX_FSTAB_ONLY=0
 OPT_PLAN_ONLY=0
 OPT_RISK_LIMIT="moderate"  # safe | moderate | destructive
-OPT_NVRAM_FILE=""          # path to OVMF VARS file for offline NVRAM ops
-
-# Repair plan — three parallel arrays (v1.0 — could become JSON in v0.3+)
-PLAN_IDS=()
-PLAN_DESCS=()
-PLAN_CMDS=()
-PLAN_RISKS=()
+OPT_NVRAM_FILE=""          # path to an OVMF VARS file for offline NVRAM ops
+OPT_REGEN="auto"           # offline BLS engine: auto | sandbox | writer
+OPT_CATEGORIES=()          # --category: esp fallback nvram fstab lamboot bootloader
+OPT_FINDING=""             # --finding ID: only the steps that remediate it
+OPT_RESET_COUNTER=0        # --reset-counter: clear the crash counter and the state
+OPT_INTERACTIVE=0          # --interactive: ask before each step
+OPT_ROLLBACK_ID=""         # rollback [ID]
+OPT_PRUNE=0                # rollback --prune
+OPT_RESTORE_IMAGE=0        # rollback --restore-image
 
 # State
 ESP_MOUNT=""
 ESP_DEV=""
+ESP_DEFAULT_MOUNT="/boot/efi"   # where an ESP with no fstab line is mounted
 FIXES_APPLIED=0
 FIXES_FAILED=0
 
@@ -42,44 +99,127 @@ _register_subcommands() {
         --name "repair" \
         --category "Repair" \
         --summary "Diagnose and repair boot issues (default action)" \
-        --syntax "lamboot-repair [--offline DISK] [--auto] [--risk-limit LEVEL] [--fix-fstab] [--plan-only|--dry-run]" \
-        --arg "--offline DISK:Operate on unmounted disk or image" \
-        --arg "--auto:Execute without interactive confirmation (implies --yes)" \
+        --syntax "lamboot-repair [run|preview] [--offline DISK] [--nvram VARS] [--regen auto|sandbox|writer] [--auto] [--risk-limit LEVEL] [--category CAT] [--finding ID] [--reset-counter] [--interactive] [--fix-fstab] [--plan-only|--dry-run]" \
+        --arg "--offline DISK:Operate on unmounted disk or image. A root filesystem inside LVM or encryption isn't opened, and what needs it is reported as not checked. It writes boot entries and the boot order; a missing fallback loader, a missing fstab line and a damaged ESP filesystem are repaired on the system itself, not offline" \
+        --arg "--nvram VARS:With --offline, the guest's OVMF VARS file to inspect and repair, or the block device that holds it (a zvol): a device is copied out to be read, changed on a copy and written back in place after a backup, then read back" \
+        --arg "--regen MODE:Offline BLS regeneration engine: auto|sandbox|writer (default: auto). auto runs the guest's kernel-install in a bubblewrap sandbox when bwrap 0.8.0 or newer and user namespaces are available, and the host-side writer otherwise; sandbox never falls back; writer runs no guest code. No mode runs guest code outside the sandbox. A preview (--dry-run, --plan-only) runs the chosen engine into a private staging directory and writes nothing on the guest" \
+        --arg "--auto:Execute without interactive confirmation, including the step that unmounts the ESP for a filesystem check (--yes and the typed word 'unmount' answer it too); a plan with a destructive step always needs a typed yes" \
         --arg "--risk-limit LEVEL:safe|moderate|destructive (default: moderate)" \
-        --arg "--fix-fstab:Only run fstab-repair actions" \
+        --arg "--fix-fstab:Only run fstab-repair actions (the same as --category fstab)" \
+        --arg "--category CAT:Only the steps of this category: esp, fallback, nvram, fstab, lamboot or bootloader. A comma-separated list or a repeated flag adds categories" \
+        --arg "--finding ID:Only the steps that remediate this finding id; an unknown id exits 1" \
+        --arg "--reset-counter:Clear LamBoot's crash counter and state, even below the crash-loop threshold, and do nothing else" \
+        --arg "--interactive:Ask y or n before each step; not with --auto" \
         --arg "--plan-only:Equivalent to --dry-run for this tool" \
         --example "sudo lamboot-repair" \
         --example "sudo lamboot-repair --dry-run" \
         --example "sudo lamboot-repair --auto --yes" \
         --example "sudo lamboot-repair --offline /dev/pve/vm-201-disk-1" \
         --example "sudo lamboot-repair --fix-fstab --auto" \
-        --notes "Six-phase flow: diagnose, plan, show, confirm, execute, verify. Each plan step has a risk tier. Destructive steps always require typed 'yes' confirmation regardless of --auto. Offline NVRAM operations deferred to v0.3+." \
+        --notes "Six-phase flow: diagnose, plan, show, confirm, execute, verify. Each plan step has a risk tier. A backup of every file a step may change is taken before the first change; a backup that can't be made ends the run. Steps run as argument lists, never through a shell. The ESP is never checked while it is mounted read-write (the kernel's dirty bit looks like damage). A filesystem check of a mounted read-only ESP unmounts it only when you pass --auto or --yes or type the word 'unmount', then remounts it with the options it had; if the remount fails the run stops and says the ESP is unmounted. Under Secure Boot, or where a shim is on the ESP, the fallback loader is restored as shim with the files shim needs, never as a bare LamBoot; when that can't be done the step is refused with the reason. Offline NVRAM repair edits a VARS file, or the device that holds one, through virt-fw-vars. Offline BLS regeneration runs the guest's kernel-install in a bubblewrap sandbox, or a host-side writer that runs no guest code, and only entries that pass the validator are copied to the ESP." \
         --offline-capable "true" \
         --requires-root "true" \
         --see-also "lamboot-diagnose, lamboot-esp, lamboot-migrate, lamboot-doctor" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" \
+        --maturity "stable"
+
+    register_subcommand \
+        --name "run" \
+        --category "Repair" \
+        --summary "Run the repair (the default action), optionally scoped to a category or one finding" \
+        --syntax "lamboot-repair run [--category CAT ...] [--finding ID] [--interactive] [--auto] [--yes] [--dry-run] [--backup-dir DIR]" \
+        --arg "--category CAT:Only the steps of this category: esp, fallback, nvram, fstab, lamboot or bootloader (the fallback loader and the boot entries). A comma-separated list or a repeated flag adds categories" \
+        --arg "--finding ID:Only the steps that remediate this finding (a lamboot-repair id, or the esp.* and vm.* ids that lamboot-esp and lamboot-diagnose emit). An unknown id exits 1" \
+        --arg "--interactive:Ask y or n before each step; a step that needs a typed word still needs it. Not with --auto" \
+        --example "sudo lamboot-repair run --category esp" \
+        --example "sudo lamboot-repair run --finding repair.fallback.missing --auto --yes" \
+        --example "sudo lamboot-repair run --interactive" \
+        --notes "Same as running lamboot-repair with no subcommand. Confirmation stays: --auto --yes applies safe and moderate steps and never silently. A run that changes the ESP saves the ESP's tree first, so lamboot-repair rollback can restore it." \
+        --offline-capable "true" \
+        --requires-root "true" \
+        --see-also "preview, rollback, repair" \
+        --maturity "stable"
+
+    register_subcommand \
+        --name "preview" \
+        --category "Repair" \
+        --summary "Show what a repair would do and change nothing" \
+        --syntax "lamboot-repair preview [--category CAT ...] [--finding ID] [--offline DISK] [--json]" \
+        --example "sudo lamboot-repair preview" \
+        --example "sudo lamboot-repair preview --category esp --json" \
+        --notes "The same as --plan-only. With --offline, the chosen BLS engine runs into a private staging directory and lists the entries it would write." \
+        --offline-capable "true" \
+        --requires-root "true" \
+        --see-also "run, rollback" \
+        --maturity "stable"
+
+    register_subcommand \
+        --name "rollback" \
+        --category "Repair" \
+        --summary "Undo the last repair run (or the one named) from its backup" \
+        --syntax "lamboot-repair rollback [ID] [--dry-run] [--yes] [--prune] [--restore-image] [--backup-dir DIR]" \
+        --arg "ID:The run id of a repair backup (the last part of lamboot-repair-ID), or the backup directory. Default: the newest repair backup" \
+        --arg "--prune:Also remove files that exist on the ESP now and weren't in the saved tree" \
+        --example "sudo lamboot-repair rollback --dry-run" \
+        --arg "--restore-image:Also undo the filesystem repair: overwrite the ESP partition with the image saved before fsck.fat ran. Everything written to the ESP since is discarded. Asks for the word overwrite, which no flag answers" \
+        --example "sudo lamboot-repair rollback --yes" \
+        --example "sudo lamboot-repair rollback --restore-image" \
+        --notes "Restores the saved files, the saved ESP tree and, when the run changed firmware variables, the boot entries it created and the BootOrder it found. Files the run created are removed only when they're in the run's own list. The backup is checked before anything changes, and the state before the rollback is saved too. A run that repaired the filesystem also saved an image of the partition; rollback says that the repair is not undone unless --restore-image is given, which needs the same partition (size and PARTUUID) and unmounts it for the write. The image stays in the run's backup directory and follows the backup store's rules." \
+        --offline-capable "false" \
+        --requires-root "true" \
+        --see-also "run, lamboot-backup" \
         --maturity "stable"
 }
 
-# ── Remediation helper ───────────────────────────────────────────────────
-
-_remediation_json() {
-    local id="$1" summary="$2" cmd="${3:-}"
-    local doc="${DOC_BASE}/${id//.//}"
-    local cmd_field="\"\""
-    [[ -n "$cmd" ]] && cmd_field="\"$(json_escape "$cmd")\""
-    printf '{"summary":"%s","command":%s,"doc_url":"%s"}' \
-        "$(json_escape "$summary")" "$cmd_field" "$doc"
-}
-
 # ── Plan management ──────────────────────────────────────────────────────
+#
+# A step is an argument list, run as `"${argv[@]}"`: a program, or one of this
+# file's _act_* functions. Nothing is ever passed to eval, so a directory on
+# the ESP named x';touch PWNED;' is only ever a word. The words of a step are
+# kept in one string joined with the unit separator (0x1f); names that hold a
+# control character are refused before they get that far (_name_is_plain), and
+# no step has an empty word.
 
+US=$'\x1f'
+PLAN_IDS=()
+PLAN_DESCS=()
+PLAN_ARGV=()
+PLAN_RISKS=()
+PLAN_TOKENS=()     # the word that must be typed before the step runs, or ""
+PLAN_BACKUP=()     # files the step may change, joined with US
+PLAN_WRITES=()     # 1 when the step writes to the ESP
+PLAN_ENGINE=()     # name of an engine the step needs, or ""
+
+# plan_add ID DESCRIPTION RISK WORD...
 plan_add() {
-    local id="$1" desc="$2" cmd="$3" risk="${4:-safe}"
+    local id="$1" desc="$2" risk="$3"
+    shift 3
+    local IFS="$US"
     PLAN_IDS+=("$id")
     PLAN_DESCS+=("$desc")
-    PLAN_CMDS+=("$cmd")
     PLAN_RISKS+=("$risk")
+    PLAN_ARGV+=("$*")
+    PLAN_TOKENS+=("")
+    PLAN_BACKUP+=("")
+    PLAN_WRITES+=(0)
+    PLAN_ENGINE+=("")
+}
+
+# plan_last token WORD | writes_esp | engine NAME | backup PATH...
+plan_last() {
+    local what="$1" i=$(( ${#PLAN_IDS[@]} - 1 ))
+    shift
+    case "$what" in
+        token)      PLAN_TOKENS[i]="$1" ;;
+        writes_esp) PLAN_WRITES[i]=1 ;;
+        engine)     PLAN_ENGINE[i]="$1" ;;
+        backup)     local IFS="$US"; PLAN_BACKUP[i]="$*" ;;
+    esac
+}
+
+# _name_is_plain TEXT: 0 when TEXT holds no control character, so it can be
+# one word of a step.
+_name_is_plain() {
+    [[ -n "$1" && "$1" != *[[:cntrl:]]* ]]
 }
 
 risk_tier_ok() {
@@ -95,308 +235,1000 @@ risk_tier_ok() {
             true
             ;;
         *)
-            die "invalid --risk-limit: $OPT_RISK_LIMIT"
+            die_usage "invalid --risk-limit: $OPT_RISK_LIMIT"
             ;;
     esac
 }
 
-# ── NVRAM helpers (virt-fw-vars wrapper) ────────────────────────────────
+# ── Scoping the plan: --category, --finding, --reset-counter ──────────────
 
-# Inspect an OVMF VARS file via virt-fw-vars and return the formatted Boot
-# variable section (BootOrder + Boot####). Returns empty string if no Boot
-# entries are present. virt-fw-vars output isn't structured JSON in older
-# versions, so we parse the text directly.
-_nvram_dump_boot() {
-    local vars_file="$1"
-    [[ -f "$vars_file" ]] || [[ -b "$vars_file" ]] || return 1
-    virt-fw-vars -i "$vars_file" 2>/dev/null | awk '
-        /^  - name=Boot[0-9A-Fa-f]{4}$/ { in_boot=1; print; next }
-        /^  - name=BootOrder$/          { in_boot=1; print; next }
-        /^  - name=/                    { in_boot=0 }
-        in_boot                         { print }
-    '
-}
+REPAIR_CATEGORIES="esp fallback nvram fstab lamboot bootloader"
 
-# Check if any Boot#### entry references a given EFI path (case-insensitive
-# match against the printable ASCII of the FilePath). Returns 0 if found,
-# 1 otherwise.
-_nvram_has_boot_for() {
-    local vars_file="$1" efi_path="$2"
-    local dump
-    dump=$(_nvram_dump_boot "$vars_file") || return 1
-    [[ -n "$dump" ]] || return 1
-    # virt-fw-vars formats DevicePath FilePath segments like
-    #   FilePath(/EFI/LamBoot/lambootx64.efi)
-    # Be lenient about backslash vs forward-slash, and case.
-    local needle_fwd needle_bwd
-    needle_fwd=$(printf '%s' "$efi_path" | tr 'A-Z\\\\' 'a-z/')
-    needle_bwd=$(printf '%s' "$efi_path" | tr 'A-Z/' 'a-z\\\\')
-    printf '%s' "$dump" | tr 'A-Z' 'a-z' | grep -qE \
-        "filepath\\(${needle_fwd//\//\\/}\\)|filepath\\(${needle_bwd}\\)"
-}
-
-# ── Repair actions (callable by execute_plan via eval) ─────────────────
-
-# Append a Boot#### entry pointing at a given EFI path to the configured
-# OVMF VARS file. Uses virt-fw-vars --inplace --append-boot-filepath.
-# Tier: moderate. Mutates VARS file. Caller is responsible for ensuring
-# the EFI binary at PATH actually exists on the matching ESP — this
-# function does not verify presence (that's a separate diagnose finding).
-_offline_nvram_add_boot_entry() {
-    [[ -n "$OPT_NVRAM_FILE" ]] || { warn "_offline_nvram_add_boot_entry: --nvram not set"; return 1; }
-    [[ -f "$OPT_NVRAM_FILE" ]] || [[ -b "$OPT_NVRAM_FILE" ]] || { warn "_offline_nvram_add_boot_entry: $OPT_NVRAM_FILE not readable"; return 1; }
-    local efi_path="${1:-\\EFI\\LamBoot\\lambootx64.efi}"
-    local label="${2:-LamBoot}"
-    info "  appending Boot entry: $label -> $efi_path"
-    if ! virt-fw-vars --inplace "$OPT_NVRAM_FILE" \
-            --append-boot-filepath "$efi_path" 2>&1; then
-        warn "_offline_nvram_add_boot_entry: virt-fw-vars failed"
-        return 1
-    fi
-}
-
-# Move a Boot#### entry to the head of BootOrder. The virt-fw-vars CLI does
-# not expose this operation; we bridge to virt.firmware's Python API via
-# lib/_nvram_set_first_boot.py. Used by repair.nvram.set_first when a
-# LamBoot Boot entry exists in NVRAM but isn't first in BootOrder (firmware
-# would auto-boot the wrong entry, e.g., the QEMU HARDDISK fallback that
-# fails Access-Denied on unsigned BOOTX64.EFI).
-_offline_nvram_set_first_boot() {
-    [[ -n "$OPT_NVRAM_FILE" ]] || { warn "_offline_nvram_set_first_boot: --nvram not set"; return 1; }
-    [[ -f "$OPT_NVRAM_FILE" ]] || [[ -b "$OPT_NVRAM_FILE" ]] || { warn "_offline_nvram_set_first_boot: $OPT_NVRAM_FILE not readable"; return 1; }
-    local head_hex="${1:?head Boot#### hex required}"
-    local helper="${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/_nvram_set_first_boot.py"
-    if [[ ! -f "$helper" ]]; then
-        warn "_offline_nvram_set_first_boot: helper not present at $helper"
-        return 1
-    fi
-    info "  reordering BootOrder: head -> Boot${head_hex^^}"
-    if ! python3 "$helper" "$OPT_NVRAM_FILE" "$head_hex" 2>&1; then
-        warn "_offline_nvram_set_first_boot: helper failed"
-        return 1
-    fi
-}
-
-# Find the Boot#### number whose loader path matches an EFI path. Echoes
-# the 4-char hex on success (e.g. "0007"), empty string if not found.
-_nvram_find_boot_for() {
-    local vars="$1"
-    local efi_path="$2"
-    virt-fw-vars --input "$vars" --print 2>/dev/null \
-        | awk -v p="$efi_path" '
-            /^Boot[0-9A-Fa-f]{4}/ {
-                # Line shape: "Boot0007            : boot entry: title=\"...\" devpath=FilePath(\\EFI\\LamBoot\\lambootx64.efi)"
-                if (index($0, p) > 0) {
-                    sub(/^Boot/, "", $1); print $1; exit
-                }
-            }'
-}
-
-# Regenerate BLS entries by chrooting into the offline rootfs and running
-# kernel-install for every kernel under /usr/lib/modules/. Used when
-# diagnose_offline finds zero /loader/entries/ + zero UKIs but kernels
-# are installed in the rootfs. Tier: moderate. Writes to ESP /loader/entries/
-# and copies kernel/initrd into the ESP per kernel-install layout=bls.
-_offline_regen_bls() {
-    if ! offline_chroot_has_command kernel-install; then
-        warn "_offline_regen_bls: kernel-install not present in offline rootfs"
-        return 1
-    fi
-    local kernels=()
-    if [[ -d "${LAMBOOT_OFFLINE_ROOT}/usr/lib/modules" ]]; then
-        local d
-        for d in "${LAMBOOT_OFFLINE_ROOT}/usr/lib/modules/"*/; do
-            [[ -d "$d" ]] || continue
-            [[ -f "${d}vmlinuz" ]] || continue
-            kernels+=("$(basename "${d%/}")")
-        done
-    fi
-    if [[ ${#kernels[@]} -eq 0 ]]; then
-        warn "_offline_regen_bls: no kernels with vmlinuz found under usr/lib/modules/"
-        return 1
-    fi
-    info "  found ${#kernels[@]} kernel(s): ${kernels[*]}"
-
-    # offline_chroot_run handles: remount rw, bind /dev /proc /sys, bind ESP
-    # to /efi or /boot/efi, chroot in, run command. Teardown happens at
-    # offline_teardown via the EXIT trap installed by offline_setup.
-    local k rc=0
-    for k in "${kernels[@]}"; do
-        info "  kernel-install add $k"
-        if ! offline_chroot_run "kernel-install add '$k' '/usr/lib/modules/$k/vmlinuz'"; then
-            warn "_offline_regen_bls: kernel-install failed for $k"
-            rc=1
-        fi
+# _add_categories LIST: add the categories of a comma-separated list, or exit 1.
+_add_categories() {
+    local list="$1" c
+    local -a words
+    IFS=',' read -ra words <<< "$list"
+    (( ${#words[@]} )) || die_usage "--category needs a category (use: ${REPAIR_CATEGORIES// /, })"
+    for c in "${words[@]}"; do
+        case " $REPAIR_CATEGORIES " in
+            *" $c "*) OPT_CATEGORIES+=("$c") ;;
+            *) die_usage "unknown category: ${c:-(empty)} (use: ${REPAIR_CATEGORIES// /, })" ;;
+        esac
     done
-    return $rc
+}
+
+# _category_matches CATEGORY STEP-ID: 0 when the step belongs to the category.
+# The steps' ids start with the category (repair.esp.fsck is esp); bootloader
+# is what the firmware reads to start something: the fallback loader and the
+# boot entries.
+_category_matches() {
+    case "$1" in
+        esp|fallback|nvram|fstab|lamboot) [[ "$2" == "repair.$1."* ]] ;;
+        bootloader) [[ "$2" == repair.fallback.* || "$2" == repair.offline.regen_bls ]] ;;
+        *) return 1 ;;
+    esac
+}
+
+# _finding_steps FINDING-ID: the ids of the steps that remediate the finding,
+# space separated; exit 1 for an id it doesn't know. The ids of lamboot-esp and
+# lamboot-diagnose that suggest lamboot-repair are included.
+_finding_steps() {
+    case "$1" in
+        repair.esp.unmounted|esp.mounted) printf 'repair.esp.mount' ;;
+        repair.esp.fs_issues|esp.filesystem.integrity|esp.integrity) printf 'repair.esp.fsck' ;;
+        repair.fstab.missing_esp|esp.fstab.present) printf 'repair.fstab.add_esp' ;;
+        repair.fallback.missing|repair.fallback.shim_files|repair.fallback.bare_lamboot|repair.fallback.foreign|repair.fallback.no_source|repair.fallback.cant_restore|repair.offline.fallback_missing|esp.fallback_path|esp.fallback.bootx64)
+            printf 'repair.fallback.install repair.fallback.shim_files repair.fallback.restore_shim repair.fallback.replace_with_lamboot' ;;
+        repair.nvram.no_entries) printf 'repair.nvram.create_lamboot' ;;
+        repair.nvram.bootorder_unset) printf 'repair.nvram.set_bootorder' ;;
+        repair.nvram.lamboot_not_first) printf 'repair.nvram.set_first' ;;
+        repair.nvram.lamboot_entry) printf 'repair.nvram.add_lamboot_entry' ;;
+        boot_entries.lamboot_present) printf 'repair.nvram.add_lamboot_entry repair.nvram.set_first' ;;
+        repair.lamboot.crash_loop|vm.lamboot_crash_counter) printf 'repair.lamboot.reset_crash repair.lamboot.reset_state' ;;
+        repair.lamboot.stuck_booting) printf 'repair.lamboot.reset_state' ;;
+        repair.lamboot.mark_success_disabled) printf 'repair.lamboot.enable_mark_success' ;;
+        repair.offline.no_boot_entries) printf 'repair.offline.regen_bls' ;;
+        *) return 1 ;;
+    esac
+}
+
+_finding_ids() {
+    printf '%s' "repair.esp.unmounted, repair.esp.fs_issues, repair.fstab.missing_esp, repair.fallback.missing, repair.nvram.no_entries, repair.nvram.bootorder_unset, repair.lamboot.crash_loop, repair.lamboot.stuck_booting, repair.offline.no_boot_entries, esp.fallback_path, vm.lamboot_crash_counter and the other ids of the same problems"
+}
+
+# _plan_filter: keep only the steps the command line asked for.
+_plan_filter() {
+    (( ${#OPT_CATEGORIES[@]} )) || [[ $OPT_FIX_FSTAB_ONLY -eq 1 || $OPT_RESET_COUNTER -eq 1 || -n "$OPT_FINDING" ]] || return 0
+    local i id c ok hit want=""
+    local -a keep=()
+    [[ -n "$OPT_FINDING" ]] && want=" $(_finding_steps "$OPT_FINDING") "
+    for i in "${!PLAN_IDS[@]}"; do
+        id="${PLAN_IDS[$i]}" ok=1
+        [[ $OPT_FIX_FSTAB_ONLY -eq 1 ]] && ! _category_matches fstab "$id" && ok=0
+        [[ $OPT_RESET_COUNTER -eq 1 && "$id" != repair.lamboot.reset_* ]] && ok=0
+        if (( ${#OPT_CATEGORIES[@]} )); then
+            hit=0
+            for c in "${OPT_CATEGORIES[@]}"; do _category_matches "$c" "$id" && hit=1; done
+            (( hit )) || ok=0
+        fi
+        [[ -z "$want" || "$want" == *" $id "* ]] || ok=0
+        (( ok )) && keep+=("$i")
+    done
+    local -a ids=() descs=() argv=() risks=() tokens=() backup=() writes=() engine=()
+    for i in ${keep[@]+"${keep[@]}"}; do
+        ids+=("${PLAN_IDS[$i]}"); descs+=("${PLAN_DESCS[$i]}"); argv+=("${PLAN_ARGV[$i]}")
+        risks+=("${PLAN_RISKS[$i]}"); tokens+=("${PLAN_TOKENS[$i]}"); backup+=("${PLAN_BACKUP[$i]}")
+        writes+=("${PLAN_WRITES[$i]}"); engine+=("${PLAN_ENGINE[$i]}")
+    done
+    PLAN_IDS=("${ids[@]+"${ids[@]}"}"); PLAN_DESCS=("${descs[@]+"${descs[@]}"}"); PLAN_ARGV=("${argv[@]+"${argv[@]}"}")
+    PLAN_RISKS=("${risks[@]+"${risks[@]}"}"); PLAN_TOKENS=("${tokens[@]+"${tokens[@]}"}"); PLAN_BACKUP=("${backup[@]+"${backup[@]}"}")
+    PLAN_WRITES=("${writes[@]+"${writes[@]}"}"); PLAN_ENGINE=("${engine[@]+"${engine[@]}"}")
+}
+
+# ── Small helpers ────────────────────────────────────────────────────────
+
+_firmware_is_uefi() { [[ -d /sys/firmware/efi ]]; }
+
+
+
+# _atomic_copy SRC DST: copy to a temporary name beside DST, check the copy,
+# then rename over DST, so there is never a moment with half a file or no file.
+_atomic_copy() {
+    local src="$1" dst="$2" tmp="${2}.lamboot-tmp.$$"
+    cp -- "$src" "$tmp" || { rm -f -- "$tmp"; return 1; }
+    cmp -s -- "$src" "$tmp" || { rm -f -- "$tmp"; warn "the copy of $(terminal_safe "$src") doesn't match its source"; return 1; }
+    mv -f -- "$tmp" "$dst" || { rm -f -- "$tmp"; return 1; }
+    sync
+}
+
+# _shim_second_stage SHIM: the file name shim starts next. It is embedded as a
+# UTF-16 string with two leading backslashes (the single-backslash ones are
+# MokManager and the fallback loader). grubx64.efi when the string isn't found.
+_shim_second_stage() {
+    local n
+    n=$(tr -d '\0' < "$1" 2>/dev/null | grep -aoE '\\\\[A-Za-z0-9._-]+\.efi' | head -n 1 || true)
+    n="${n#\\\\}"
+    printf '%s' "${n:-grubx64.efi}"
+}
+
+# _has_fallback_loader DIR: the program shim runs from EFI/BOOT to recreate
+# boot entries from the distributions' BOOT*.CSV files.
+_has_fallback_loader() {
+    local n
+    for n in fbx64.efi fbaa64.efi fbia32.efi fallback.efi; do
+        [[ -n "$(_ci_find "$1" "$n")" ]] && return 0
+    done
+    return 1
+}
+
+# _secure_boot_state: enabled, disabled or unknown (the variable can't be read).
+_secure_boot_state() {
+    local f="${LAMBOOT_EFIVARS_DIR:-/sys/firmware/efi/efivars}/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c" v
+    v=$(lamboot_efivar_byte "$f") || v=""
+    case "$v" in
+        1) printf 'enabled' ;;
+        0) printf 'disabled' ;;
+        *) printf 'unknown' ;;
+    esac
+}
+
+# ── ESP mount state ──────────────────────────────────────────────────────
+#
+# The ESP may be mounted read-only on purpose. A step that writes remounts it
+# read-write with esp_make_writable, and the library puts it back (only when it
+# was the one that remounted it) on every exit.
+
+# _capture_esp_state: how the ESP is mounted, as the run found it.
+_capture_esp_state() {
+    ESP_ORIG_OPTS=""
+    [[ $LAMBOOT_OFFLINE_ACTIVE -eq 1 ]] && return 0
+    [[ -n "$ESP_MOUNT" ]] || return 0
+    ESP_ORIG_OPTS=$(findmnt -n -o OPTIONS --target "$ESP_MOUNT" 2>/dev/null || true)
+}
+
+# ── fstab ────────────────────────────────────────────────────────────────
+
+# _fstab_has_esp MOUNTPOINT UUID: 0 when a line that isn't a comment names
+# MOUNTPOINT as its mount point (second field, exactly) or the ESP's UUID.
+_fstab_has_esp() {
+    local mp="$1" uuid="${2:-}" fstab
+    fstab=$(lamboot_etc_path /etc/fstab)
+    [[ -r "$fstab" ]] || return 1
+    awk -v mp="$mp" -v u="${uuid:+UUID=$uuid}" '
+        $1 ~ /^#/ || NF < 2 { next }
+        $2 == mp || (u != "" && $1 == u) { found = 1 }
+        END { exit !found }' "$fstab"
+}
+
+# _fstab_mountpoint_for_uuid UUID: the mount point of the ESP's fstab line.
+_fstab_mountpoint_for_uuid() {
+    local fstab
+    fstab=$(lamboot_etc_path /etc/fstab)
+    [[ -r "$fstab" ]] || return 1
+    awk -v u="UUID=$1" '$1 !~ /^#/ && $1 == u { print $2; exit }' "$fstab"
+}
+# ── Step actions ─────────────────────────────────────────────────────────
+#
+# What a plan step runs. Each returns 0 when it did its work.
+
+# _act_mount_esp DEV MOUNTPOINT: mount an ESP that was found unmounted. A line
+# in fstab decides the options; without one the options are the ones this tool
+# writes into a new fstab line, so the ESP never ends up at mode 0755 (the old
+# `mount DEV MOUNTPOINT` ignored fstab and dropped umask=0077).
+_act_mount_esp() {
+    local dev="$1" mp="$2"
+    mkdir -p -- "$mp" || return 1
+    if _fstab_has_esp "$mp"; then
+        mount -- "$mp"
+    else
+        mount -t vfat -o umask=0077,shortname=winnt -- "$dev" "$mp"
+    fi
+}
+
+# _esp_left_unmounted DEV MOUNTPOINT OPTIONS: the ESP couldn't be mounted again
+# after a filesystem check. Stop the run here: every later step would write to
+# the empty directory on the root filesystem.
+_esp_left_unmounted() {
+    local dev="$1" mp="$2" opts="$3" cmd
+    cmd=$(shell_quote_argv mount -t vfat -o "$opts" "$dev" "$mp")
+    emit_finding "repair.esp.left_unmounted" "repair_esp" "critical" "fail" \
+        "The ESP is unmounted" \
+        "The filesystem check finished but $mp couldn't be mounted again. Nothing else was run, so nothing was written to the empty directory. Mount it with: $cmd" \
+        "{\"device\":\"$(json_escape "$dev")\",\"mountpoint\":\"$(json_escape "$mp")\",\"options\":\"$(json_escape "$opts")\"}" \
+        "$(remediation_json "repair.esp.left_unmounted" "Mount the ESP again with its original options" "sudo $cmd")"
+    lamboot_finish_report "$EXIT_ERROR"
+}
+
+# ── The image of the ESP partition, so a filesystem repair can be undone ──
+#
+# fsck.fat -a rewrites the filesystem's own structures, which the saved tree
+# can't put back. The raw partition is saved in the run's backup directory
+# first; `rollback --restore-image` writes it back.
+
+# _image_refused WHY: the finding for a filesystem repair that won't run.
+_image_refused() {
+    emit_finding "repair.esp.image_refused" "repair_esp" "error" "fail" \
+        "The filesystem repair was refused: no image of the ESP could be saved" "$1" "{}" \
+        "$(_remediation_json "repair.esp.image_refused" "Give the backup store room, or name a larger one with --backup-dir" "sudo lamboot-repair --auto --yes")"
+    warn "$1"
+}
+
+# _esp_image_room DEV: 0 when the backup store can hold an image of DEV. A full
+# ESP hardly compresses, so the partition's whole size (and gzip's overhead) is
+# asked for. IMAGE_SIZE is set; IMAGE_WHY says why not.
+IMAGE_SIZE=0
+IMAGE_WHY=""
+_esp_image_room() {
+    local dev="$1" dir free need
+    IMAGE_SIZE=$(_lamboot_device_size "$dev") || { IMAGE_WHY="the size of $dev can't be read, so room for its image can't be checked; fsck.fat was not run"; return 1; }
+    dir="$LAMBOOT_BACKUP_REF"
+    [[ -n "$dir" ]] || dir=$(_lamboot_backup_root) || { IMAGE_WHY="there is no usable backup directory; fsck.fat was not run"; return 1; }
+    while [[ ! -d "$dir" ]]; do dir=$(dirname -- "$dir"); done
+    free=$(df -P -B1 -- "$dir" 2>/dev/null | awk 'NR == 2 { print $4 }')
+    need=$((IMAGE_SIZE + IMAGE_SIZE / 64 + 1048576))
+    [[ "$free" =~ ^[0-9]+$ ]] && (( free >= need )) && return 0
+    IMAGE_WHY="the image of $dev needs up to $need bytes and $dir has ${free:-an unknown number} free; fsck.fat was not run and the ESP is unchanged"
+    return 1
+}
+
+# _ready_for_esp_image DEV: room for the image and a backup directory to put it
+# in. Asked before the ESP is unmounted.
+_ready_for_esp_image() {
+    _esp_image_room "$1" || { _image_refused "$IMAGE_WHY"; return 1; }
+    [[ -n "$LAMBOOT_BACKUP_REF" ]] || backup_before_mutation repair
+}
+
+_save_esp_image() {
+    local dev="$1" dir="$LAMBOOT_BACKUP_REF/esp"
+    if ! { [[ -d "$dir" ]] || mkdir -m 0700 -- "$dir"; } || ! esp_snapshot_image_save "$dev" "$dir"; then
+        _image_refused "the image of $dev could not be saved, so fsck.fat was not run"
+        return 1
+    fi
+    record_action "repair.esp.image_save" "$dev" "ok" "true" "{\"size_bytes\":${IMAGE_SIZE}}" "$LAMBOOT_BACKUP_REF"
+    emit_finding "repair.esp.image_saved" "repair_esp" "info" "pass" \
+        "Saved an image of the ESP before repairing its filesystem" \
+        "$dir/esp-image.img.gz holds $dev as it was. To put it back: lamboot-repair rollback $LAMBOOT_BACKUP_REF --restore-image" \
+        "{\"device\":\"$(json_escape "$dev")\",\"size_bytes\":${IMAGE_SIZE},\"backup_dir\":\"$(json_escape "$LAMBOOT_BACKUP_REF")\"}" '{}'
+}
+
+# _act_fsck_esp DEV MOUNTPOINT: check the ESP's filesystem and repair it.
+# fsck.fat is never run on a mounted filesystem. When the ESP is mounted, it is
+# unmounted (the typed confirmation was already given), checked with -a (exit 0
+# clean, 1 repaired, anything else failed) and mounted again with exactly the
+# options the run found; if that fails the run ends and says the ESP is
+# unmounted.
+_act_fsck_esp() {
+    local dev="$1" mp="$2" rc=0 src saved=1
+    _ready_for_esp_image "$dev" || { STEP_RC="$EXIT_UNSAFE"; return 1; }
+    src=$(mount_source_of "$mp" || true)
+    if [[ "$src" != "$dev" ]]; then
+        _save_esp_image "$dev" || { STEP_RC="$EXIT_UNSAFE"; return 1; }
+        fsck.fat -a -- "$dev" || rc=$?
+        (( rc <= 1 ))
+        return
+    fi
+    if [[ -z "$ESP_ORIG_OPTS" ]]; then
+        warn "can't read how $mp is mounted, so it won't be unmounted"
+        return 1
+    fi
+    if ! umount -- "$mp"; then
+        warn "couldn't unmount $mp (is something using it?); nothing was changed"
+        return 1
+    fi
+    # Saved while nothing has the partition mounted, so the image is exact.
+    _save_esp_image "$dev" || saved=0
+    (( ! saved )) || fsck.fat -a -- "$dev" || rc=$?
+    if ! mount -t vfat -o "$ESP_ORIG_OPTS" -- "$dev" "$mp"; then
+        _esp_left_unmounted "$dev" "$mp" "$ESP_ORIG_OPTS"
+    fi
+    (( saved )) || { STEP_RC="$EXIT_UNSAFE"; return 1; }
+    if (( rc > 1 )); then
+        warn "fsck.fat exited $rc; the filesystem may still have problems"
+        return 1
+    fi
+}
+
+# _act_fstab_add UUID MOUNTPOINT: add the ESP line to fstab. The file is
+# rewritten as a copy and renamed over the original, with a newline added first
+# when the last line doesn't end in one (else the new line would be glued onto
+# it), and the check is made again here in case another tool just added it.
+_act_fstab_add() {
+    local uuid="$1" mp="$2" fstab work
+    fstab=$(lamboot_etc_path /etc/fstab)
+    if _fstab_has_esp "$mp" "$uuid"; then
+        info "  fstab already has the ESP"
+        return 0
+    fi
+    make_temp_file work fstab-new || return 1
+    if [[ -f "$fstab" ]]; then
+        cat -- "$fstab" > "$work" || { rm -f -- "$work"; return 1; }
+        if [[ -s "$work" && "$(tail -c 1 -- "$work" | od -An -t u1 | tr -d ' ')" != "10" ]]; then
+            printf '\n' >> "$work" || { rm -f -- "$work"; return 1; }
+        fi
+    fi
+    printf 'UUID=%s %s vfat umask=0077,shortname=winnt 0 1\n' "$uuid" "$mp" >> "$work" \
+        || { rm -f -- "$work"; return 1; }
+    replace_file_atomically "$work" "$fstab" || { rm -f -- "$work"; return 1; }
+    rm -f -- "$work"
+}
+
+# _act_fallback_shim SHIM BOOTDIR: make BOOTDIR/BOOTX64.EFI a copy of SHIM and
+# put beside it what shim looks for: its second stage (the name is inside the
+# shim binary), MokManager and the fallback loader, copied from SHIM's own
+# directory when BOOTDIR hasn't got them. A file already there is never
+# replaced. BOOTX64.CSV stays in the distro's directory: the fallback loader
+# reads every EFI/*/BOOTX64.CSV, and one placed in EFI/BOOT would name a shim
+# that isn't in that directory. The old loader is kept as BOOTX64.EFI.pre-repair-TIME
+# first, and the swap is a rename, so a kill leaves one of the two loaders.
+_act_fallback_shim() {
+    local shim="$1" boot="$2" src_dir stage name src dst keep
+    src_dir=$(dirname -- "$shim")
+    stage=$(_shim_second_stage "$shim")
+    mkdir -p -- "$boot" || return 1
+    # A signed GRUB called grub.efi reads the grub.cfg beside it (openSUSE).
+    local names=("$stage" mmx64.efi MokManager.efi fbx64.efi)
+    [[ "${stage,,}" != grub.efi ]] || names+=(grub.cfg)
+    for name in "${names[@]}"; do
+        [[ -n "$(_ci_find "$boot" "$name")" ]] && continue
+        src=$(_ci_find "$src_dir" "$name")
+        if [[ -z "$src" ]]; then
+            if [[ "$name" == "$stage" ]]; then
+                warn "shim's second stage $stage isn't beside $(terminal_safe "$shim"); the fallback was not changed"
+                return 1
+            fi
+            continue
+        fi
+        _atomic_copy "$src" "${boot}/${name}" || return 1
+    done
+    dst=$(_ci_find "$boot" BOOTX64.EFI)
+    [[ -n "$dst" ]] || dst="${boot}/BOOTX64.EFI"
+    if [[ -f "$dst" ]] && cmp -s -- "$shim" "$dst"; then
+        return 0
+    fi
+    if [[ -f "$dst" ]]; then
+        keep="${dst}.pre-repair-$(date -u +%Y%m%dT%H%M%SZ)"
+        _atomic_copy "$dst" "$keep" || return 1
+    fi
+    _atomic_copy "$shim" "$dst"
+}
+
+# _act_fallback_install SRC BOOTDIR: put SRC at BOOTDIR/BOOTX64.EFI where there
+# is no fallback loader. Only for a machine with Secure Boot off and no shim.
+_act_fallback_install() {
+    local src="$1" boot="$2"
+    mkdir -p -- "$boot" || return 1
+    _atomic_copy "$src" "${boot}/BOOTX64.EFI"
+}
+
+# _act_fallback_replace_with_lamboot SRC BOOTDIR: replace a foreign fallback
+# loader with LamBoot. The original is kept as BOOTX64.EFI.pre-lamboot, and
+# never overwritten: when that name is taken the copy gets a time stamp.
+_act_fallback_replace_with_lamboot() {
+    local src="$1" boot="$2" dst keep
+    dst=$(_ci_find "$boot" BOOTX64.EFI)
+    [[ -n "$dst" ]] || dst="${boot}/BOOTX64.EFI"
+    if [[ -f "$dst" ]]; then
+        keep="${dst}.pre-lamboot"
+        [[ -e "$keep" ]] && keep="${dst}.pre-lamboot-$(date -u +%Y%m%dT%H%M%SZ)"
+        _atomic_copy "$dst" "$keep" || return 1
+    fi
+    _atomic_copy "$src" "$dst"
+}
+
+_act_nvram_create() {
+    efibootmgr --create --disk "$1" --part "$2" --loader "$3" --label LamBoot --quiet
+}
+
+# _act_nvram_add_entry DISK PART LOADER first|last: efibootmgr puts a new entry
+# at the head of BootOrder and keeps the rest; "last" moves it behind them.
+_act_nvram_add_entry() {
+    local before after n
+    before=$(efibootmgr 2>/dev/null | awk '/^BootOrder:/ { print $2; exit }')
+    _act_nvram_create "$1" "$2" "$3" || return 1
+    [[ "$4" == last && -n "$before" ]] || return 0
+    after=$(efibootmgr 2>/dev/null | awk '/^BootOrder:/ { print $2; exit }')
+    for n in ${after//,/ }; do
+        [[ ",$before," == *",$n,"* ]] || { _act_nvram_set_bootorder "$before,$n"; return; }
+    done
+}
+
+# ── The LamBoot on the ESP, and the boot entries that start it ────────────
+
+_lamboot_arch() { lamboot_esp_arch "$ESP_MOUNT"; }
+
+_lamboot_entry_loader() { lamboot_entry_loader "$ESP_MOUNT" "$1" "$(_secure_boot_state)"; }
+
+
+
+# ── LamBoot that Secure Boot would refuse ────────────────────────────────
+#
+# A firmware reset can clear MokList and db. An entry that starts LamBoot then
+# stops at shim or in the firmware, so it mustn't come before what boots today.
+
+# Where this tool holds the first place back, it writes lamboot-install's
+# --no-make-default marker, so that an update doesn't promote LamBoot either,
+# and sets its BootOrder guard aside, which would put LamBoot first at the next
+# start. The marker's first line says the hold is this tool's: A person's own
+# --no-make-default leaves it empty, and it is never lifted.
+HELD_MARK="$LAMBOOT_HELD_MARK"
+_guard_path() { lamboot_etc_path "/etc/lamboot/bootorder-guard.conf"; }
+_no_default_path() { lamboot_no_default_path; }
+_default_is_held() { lamboot_default_is_held; }
+
+_lamboot_refused() { lamboot_refused "$(_secure_boot_state)" "$1"; }
+
+_enroll_text() { lamboot_enroll_text "$ESP_MOUNT" "$1"; }
+
+_warn_refused() {
+    emit_finding "repair.nvram.lamboot_not_first" "repair_nvram" "warning" "warn" \
+        "LamBoot isn't made the first boot entry: Secure Boot would refuse it" \
+        "With Secure Boot on LamBoot can't start until its certificate is enrolled, so what boots today stays first. $(_enroll_text "$1")" \
+        "{\"loader\":\"$(json_escape "$1")\"}" \
+        "$(_remediation_json "repair.nvram.lamboot_not_first" \
+            "Enroll LamBoot's certificate, then run lamboot-repair again" \
+            "sudo mokutil --import ${ESP_MOUNT}/EFI/LamBoot/db.der")"
+}
+
+# _act_nvram_hold DISK PART LOADER: the entry, last, with the default held.
+_act_nvram_hold() {
+    local first guard
+    first=$(efibootmgr 2>/dev/null | awk '/^BootOrder:/ { split($2, a, ","); print a[1]; exit }')
+    guard=$(_guard_path)
+    _act_nvram_add_entry "$1" "$2" "$3" last || return 1
+    # A --no-make-default that was there before is the person's own choice.
+    [[ -e "$(_no_default_path)" ]] && return 0
+    mkdir -p -- "$(dirname -- "$guard")" || return 1
+    printf '%s\n%s\n' "$HELD_MARK" "$first" > "$(_no_default_path)" || return 1
+    [[ ! -e "$guard" ]] || mv -f -- "$guard" "$guard.held"
+}
+
+# _act_nvram_take_first ENTRY: give LamBoot the first place that was held.
+_act_nvram_take_first() {
+    local order rest="" n guard
+    order=$(efibootmgr 2>/dev/null | awk '/^BootOrder:/ { print $2; exit }')
+    for n in ${order//,/ }; do
+        [[ "$n" == "$1" ]] || rest+=",$n"
+    done
+    [[ "${order%%,*}" == "$1" ]] || _act_nvram_set_bootorder "$1$rest" || return 1
+    guard=$(_guard_path)
+    [[ ! -e "$guard.held" ]] || mv -f -- "$guard.held" "$guard" || return 1
+    rm -f -- "$(_no_default_path)"
+}
+
+# _diagnose_held_default LISTING ARCH PARTUUID: LamBoot has its entry. Where an
+# earlier run held its first place back, give it once Secure Boot takes LamBoot,
+# unless another entry than then has been put first since.
+_diagnose_held_default() {
+    local num="" line order first was loader re='^Boot([0-9A-Fa-f]{4})\* (.*)$'
+    _default_is_held || return 0
+    order=$(printf '%s\n' "$1" | awk '/^BootOrder:/ { print $2; exit }')
+    while IFS= read -r line; do
+        [[ "$line" =~ $re ]] || continue
+        num="${BASH_REMATCH[1]}"
+        lamboot_started_by "$line" "$2" "$3" && break
+        num=""
+    done <<< "$1"
+    [[ -n "$num" ]] || return 0
+    loader=$(_lamboot_entry_loader "$2")
+    first="${order%%,*}"
+    was=$(awk 'NR == 2' "$(_no_default_path)")
+    if [[ "$first" != "$num" ]]; then
+        [[ "$first" == "$was" ]] || return 0
+        if _lamboot_refused "$loader"; then
+            _warn_refused "$loader"
+            return 0
+        fi
+        emit_finding "repair.nvram.lamboot_not_first" "repair_nvram" "warning" "fail" \
+            "LamBoot's boot entry isn't first in BootOrder" \
+            "An earlier run held its first place back while Secure Boot would have refused LamBoot. Boot${num} goes first." \
+            "{\"lamboot\":\"${num}\"}" \
+            "$(_remediation_json "repair.nvram.lamboot_not_first" \
+                "Move LamBoot to head of BootOrder" \
+                "sudo lamboot-repair --auto")"
+    elif _lamboot_refused "$loader"; then
+        return 0
+    fi
+    local what="Move Boot${num} (LamBoot) to head of BootOrder"
+    [[ "$first" != "$num" ]] || what="Put back LamBoot's BootOrder guard, which was held"
+    plan_add "repair.nvram.set_first" "$what" safe _act_nvram_take_first "$num"
+    plan_last backup "$(_guard_path)" "$(_guard_path).held" "$(_no_default_path)"
+}
+
+# _diagnose_lamboot_entry: the firmware has entries, but none starts the LamBoot
+# on the ESP. Where the fallback loader is LamBoot itself and stays so, and no
+# other loader comes first, the machine already starts it and needs no entry.
+_diagnose_lamboot_entry() {
+    local arch listing uuid loader place=first where="at the head of BootOrder" disk partnum
+    arch=$(_lamboot_arch) || return 0
+    listing=$(efibootmgr -v 2>/dev/null) || return 0
+    uuid=$(lsblk -nro PARTUUID "$ESP_DEV" 2>/dev/null | head -1 || true)
+    if lamboot_started_by "$listing" "$arch" "$uuid"; then
+        _diagnose_held_default "$listing" "$arch" "$uuid"
+        return 0
+    fi
+    if [[ "$FB_KIND" == lamboot && $FB_NEEDS_SHIM -eq 0 ]] && ! lamboot_other_loader_ordered "$listing" "$uuid"; then
+        emit_finding "repair.nvram.lamboot_entry" "repair_nvram" "info" "pass" \
+            "NVRAM has no Boot entry for LamBoot; the fallback loader starts it" \
+            "EFI/BOOT/BOOTX64.EFI is LamBoot itself and no other loader comes first in BootOrder, so no entry is added." "{}" '{}'
+        return 0
+    fi
+    loader=$(_lamboot_entry_loader "$arch")
+    disk=$(lsblk -nro PKNAME "$ESP_DEV" 2>/dev/null | head -1 || true)
+    partnum=$(partition_number "$ESP_DEV" || true)
+    [[ "$disk" =~ ^[A-Za-z0-9._/-]+$ && "$partnum" =~ ^[0-9]+$ ]] || return 0
+    # As lamboot-install does: not the default where --no-make-default was asked
+    # for, nor where Secure Boot would refuse it.
+    local refused=0
+    ! _lamboot_refused "$loader" || refused=1
+    if [[ -e "$(_no_default_path)" ]] || (( refused )); then
+        place=last where="at the end of BootOrder"
+    fi
+    emit_finding "repair.nvram.lamboot_entry" "repair_nvram" "warning" "fail" \
+        "NVRAM has no Boot entry for LamBoot" \
+        "LamBoot is on the ESP, but no boot entry starts it. An entry for ${loader} goes ${where}; the other entries stay." \
+        "{\"path\":\"$(json_escape "$loader")\",\"disk\":\"/dev/$(json_escape "$disk")\",\"part\":${partnum}}" \
+        "$(_remediation_json "repair.nvram.lamboot_entry" \
+            "Create a LamBoot NVRAM entry" \
+            "sudo lamboot-repair --auto")"
+    if (( refused )); then
+        _warn_refused "$loader"
+        plan_add "repair.nvram.add_lamboot_entry" "Create LamBoot UEFI boot entry ${where}" safe \
+            _act_nvram_hold "/dev/$disk" "$partnum" "$loader"
+        plan_last backup "$(_guard_path)" "$(_guard_path).held" "$(_no_default_path)"
+    else
+        plan_add "repair.nvram.add_lamboot_entry" "Create LamBoot UEFI boot entry ${where}" safe \
+            _act_nvram_add_entry "/dev/$disk" "$partnum" "$loader" "$place"
+    fi
+}
+
+_act_nvram_set_bootorder() {
+    efibootmgr --bootorder "$1" --quiet
+}
+
+_act_lamboot_health_reset() {
+    lamboot_boot_health_reset
+}
+
+_act_enable_mark_success() {
+    systemctl enable lamboot-mark-success.service
+}
+
+# ── Offline NVRAM (a VARS file, through the shared virt-fw-vars adapter) ──
+
+# NVRAM_READ: the file the diagnosis reads. It is the --nvram file itself, or,
+# when that is a block device (a zvol holding a VM's variables), a private copy
+# of its first bytes, because the adapter reads files and writes devices.
+NVRAM_READ=""
+
+_nvram_make_read_copy() {
+    local dev="$1" size work
+    size=$(blockdev --getsize64 -- "$dev" 2>/dev/null || stat -c %s -- "$dev" 2>/dev/null) || return 1
+    [[ "$size" =~ ^[0-9]+$ ]] && (( size > 0 && size <= 64 * 1024 * 1024 )) || return 1
+    make_temp_file work nvram-read || return 1
+    head -c "$size" -- "$dev" > "$work" 2>/dev/null || { rm -f -- "$work"; return 1; }
+    NVRAM_READ="$work"
+}
+
+# _nvram_has_boot_for VARS PATH: 0 when a Boot#### entry points at PATH (the
+# case and the direction of the slashes don't matter).
+_nvram_has_boot_for() {
+    local want="${2,,}"
+    want="${want//\\//}"
+    varstore_boot_entries "$1" | awk -F'\t' -v w="$want" '{ p = tolower($3); gsub(/\\/, "/", p); if (p == w) f = 1 } END { exit !f }'
+}
+
+# _nvram_find_boot_for VARS PATH: the Boot#### number for PATH, or nothing.
+_nvram_find_boot_for() {
+    local want="${2,,}"
+    want="${want//\\//}"
+    varstore_boot_entries "$1" | awk -F'\t' -v w="$want" '{ p = tolower($3); gsub(/\\/, "/", p); if (p == w) { print $1; exit } }'
+}
+
+# _offline_nvram_add_boot_entry VARS PATH
+_offline_nvram_add_boot_entry() {
+    info "  appending Boot entry for $2"
+    varstore_modify "$1" append-boot-filepath "$2" LamBoot
+}
+
+# _offline_nvram_set_first_boot VARS HEXNUM: BootOrder with HEXNUM first.
+_offline_nvram_set_first_boot() {
+    local vars="$1" head="${2^^}" order rest="" n
+    order=$(varstore_boot_order "${NVRAM_READ:-$vars}") || return 1
+    local -a parts
+    IFS=',' read -ra parts <<< "${order^^}"
+    for n in "${parts[@]}"; do
+        [[ -n "$n" && "$n" != "$head" ]] && rest+=",$n"
+    done
+    info "  reordering BootOrder: Boot$head first"
+    varstore_modify "$vars" set-boot-order "${head}${rest}"
+}
+
+# Offline BLS regeneration (lib/lamboot-offline-sandbox.sh). The guest's own
+# kernel-install runs inside a bubblewrap sandbox with the guest root read-only,
+# or a host-side writer builds the entries from the guest tree as data; either
+# way only entries that pass the validator reach the ESP. There is no path that
+# runs guest code on the host.
+_offline_regen_engine_available() {
+    offline_regen_choose "$OPT_REGEN" "$LAMBOOT_OFFLINE_ROOT" 2>/dev/null
+}
+
+# offline_regen_bls: the plan step. STEP_NOOP is set when there was nothing to
+# write (not a failure); STEP_RC keeps the engine's code for the run's exit code.
+offline_regen_bls() {
+    local rc=0 uuid="" dev
+    dev="${LAMBOOT_OFFLINE_ROOT_DEV:-}"
+    [[ -n "$dev" ]] || dev=$(mount_source_of "$LAMBOOT_OFFLINE_ROOT" || true)
+    [[ -n "$dev" ]] && uuid=$(blkid -s UUID -o value "$dev" 2>/dev/null || true)
+    offline_regen_run "$OPT_REGEN" "$LAMBOOT_OFFLINE_ROOT" "$LAMBOOT_OFFLINE_ESP" "" "$uuid" || rc=$?
+    STEP_RC="$rc"
+    case "$rc" in
+        0)
+            if (( LAMBOOT_DRY_RUN )); then info "Preview of the boot entries done ($OFFLINE_REGEN_ENGINE engine); nothing was written"
+            else success "Regenerated boot entries ($OFFLINE_REGEN_ENGINE engine)"; fi
+            return 0 ;;
+        3) STEP_NOOP=1; info "No entries to write: $OFFLINE_REGEN_REASON"; return 0 ;;
+        *) warn "Regenerating boot entries failed: $OFFLINE_REGEN_REASON"; return 1 ;;
+    esac
 }
 
 # ── Phase 1: Diagnose (online) ───────────────────────────────────────────
 
-diagnose_online() {
-    info "Phase 1 — Diagnose (online)"
+_diagnose_fstab() {
+    [[ -n "$ESP_DEV" ]] || return 0
+    local uuid
+    uuid=$(blkid -s UUID -o value "$ESP_DEV" 2>/dev/null || true)
+    [[ -n "$uuid" ]] || return 0
+    _fstab_has_esp "$ESP_MOUNT" "$uuid" && return 0
+    emit_finding "repair.fstab.missing_esp" "repair_fstab" "warning" "fail" \
+        "ESP entry missing from /etc/fstab" \
+        "$ESP_MOUNT will not mount automatically on boot." \
+        "{\"esp_mount\":\"$(json_escape "$ESP_MOUNT")\",\"uuid\":\"$(json_escape "$uuid")\"}" \
+        "$(_remediation_json "repair.fstab.missing_esp" \
+            "Add ESP entry to fstab" \
+            "sudo lamboot-repair --fix-fstab --auto")"
+    plan_add "repair.fstab.add_esp" "Add ESP to /etc/fstab" safe \
+        _act_fstab_add "$uuid" "$ESP_MOUNT"
+    plan_last backup "$(lamboot_etc_path /etc/fstab)"
+}
 
-    # Boot mode
-    if [[ ! -d /sys/firmware/efi ]]; then
-        emit_finding "repair.boot_mode.bios" "repair" "critical" "fail" \
+# _plan_fsck DESCRIPTION DEV MOUNTPOINT [TOKEN]: the filesystem repair step; a
+# mounted ESP gets the typed word, an unmounted one needs none.
+_plan_fsck() {
+    plan_add "repair.esp.fsck" "$1" moderate _act_fsck_esp "$2" "$3"
+    [[ -n "${4:-}" ]] && plan_last token "$4"
+    return 0
+}
+
+# _note_no_fsck: say that the filesystem wasn't checked, and how to get fsck.fat.
+_note_no_fsck() {
+    emit_finding "repair.esp.fs_unchecked" "repair_esp" "info" "skip" \
+        "ESP filesystem not checked: fsck.fat isn't installed" \
+        "$(esp_snapshot_missing_text fsck.fat)" "{}" '{}'
+}
+
+# _diagnose_esp_unmounted: the ESP exists but isn't mounted. Check its
+# filesystem while nothing has it mounted (an exact check), look at fstab, then
+# mount it.
+_diagnose_esp_unmounted() {
+    local esp_part="$1" mp="" uuid
+    uuid=$(blkid -s UUID -o value "$esp_part" 2>/dev/null || true)
+    [[ -n "$uuid" ]] && mp=$(_fstab_mountpoint_for_uuid "$uuid" || true)
+    [[ -n "$mp" ]] || mp="$ESP_DEFAULT_MOUNT"
+    ESP_MOUNT="$mp"
+    ESP_DEV="$esp_part"
+
+    emit_finding "repair.esp.unmounted" "repair_esp" "warning" "fail" \
+        "ESP exists at $esp_part but is not mounted" "" \
+        "{\"device\":\"$(json_escape "$esp_part")\"}" \
+        "$(_remediation_json "repair.esp.unmounted" \
+            "Mount the ESP" \
+            "sudo mount $esp_part $mp")"
+
+    if ! command -v fsck.fat >/dev/null 2>&1; then
+        _note_no_fsck
+    elif ! fsck.fat -n -- "$esp_part" >/dev/null 2>&1; then
+        emit_finding "repair.esp.fs_issues" "repair_esp" "warning" "fail" \
+            "ESP filesystem has issues" \
+            "fsck.fat -n reported problems on the unmounted filesystem." \
+            "{\"device\":\"$(json_escape "$esp_part")\"}" \
+            "$(_remediation_json "repair.esp.fs_issues" "Run the filesystem repair" "sudo lamboot-repair --auto --yes")"
+        _plan_fsck "Repair ESP filesystem" "$esp_part" "$mp"
+    fi
+
+    _diagnose_fstab
+    plan_add "repair.esp.mount" "Mount ESP ($esp_part) at $mp" safe _act_mount_esp "$esp_part" "$mp"
+}
+
+_diagnose_esp_filesystem() {
+    [[ -n "$ESP_DEV" ]] || return 0
+    command -v fsck.fat >/dev/null 2>&1 || { _note_no_fsck; return 0; }
+    local opts
+    opts=$(findmnt -n -o OPTIONS --target "$ESP_MOUNT" 2>/dev/null || true)
+    if [[ ",${opts}," != *,ro,* ]]; then
+        # A filesystem the kernel has mounted read-write has its dirty bit set,
+        # and fsck.fat -n reports that as damage (the lab's false finding).
+        emit_finding "repair.esp.fs_unchecked" "repair_esp" "info" "skip" \
+            "ESP filesystem not checked while mounted read-write" \
+            "fsck.fat can't tell a live filesystem's dirty bit from damage. If the kernel finds an error it remounts the ESP read-only, and a later run checks it." "{}" '{}'
+        return 0
+    fi
+    if ! fsck.fat -n -- "$ESP_DEV" >/dev/null 2>&1; then
+        emit_finding "repair.esp.fs_issues" "repair_esp" "warning" "fail" \
+            "ESP filesystem has issues" \
+            "fsck.fat -n reported problems on the read-only ESP." \
+            "{\"device\":\"$(json_escape "$ESP_DEV")\"}" \
+            "$(_remediation_json "repair.esp.fs_issues" "Run the filesystem repair" "sudo lamboot-repair --auto --yes")"
+        _plan_fsck "Repair ESP filesystem (unmounts $ESP_MOUNT and mounts it again as it was)" "$ESP_DEV" "$ESP_MOUNT" unmount
+    fi
+}
+
+# Fallback loader: the file the firmware starts when no Boot#### entry works.
+FB_SHIM=""        # the shim to restore it from
+FB_SHIM_WHY=""    # why there isn't one (none on the ESP, or several to choose from)
+FB_KIND=none      # what the fallback loader was found to be
+FB_NEEDS_SHIM=0   # the firmware needs shim there
+
+_esp_shims() { lamboot_esp_shims "$ESP_MOUNT"; }
+
+# _find_distro_shim: choose the shim the fallback is restored from. The
+# distribution of the running system first (EFI/<ID from os-release>), then the
+# only other distribution directory, then LamBoot's own copy.
+_find_distro_shim() {
+    FB_SHIM=""
+    FB_SHIM_WHY="no shimx64.efi or shim.efi on the ESP"
+    local id="" shims=() s dirname lb=""
+    if [[ -r "$(lamboot_etc_path /etc/os-release)" ]]; then
+        id=$(awk -F= '$1 == "ID" { gsub(/"/, "", $2); print $2; exit }' "$(lamboot_etc_path /etc/os-release)")
+    fi
+    while IFS= read -r s; do
+        [[ -n "$s" ]] || continue
+        dirname=$(basename -- "$(dirname -- "$s")")
+        case "${dirname,,}" in
+            boot) continue ;;
+            lamboot) lb="$s"; continue ;;
+        esac
+        shims+=("$s")
+    done < <(_esp_shims)
+    if [[ -n "$id" ]]; then
+        for s in "${shims[@]+"${shims[@]}"}"; do
+            if [[ "$(basename -- "$(dirname -- "$s")")" == "${id,,}" || "$(basename -- "$(dirname -- "$s")" | tr '[:upper:]' '[:lower:]')" == "${id,,}" ]]; then FB_SHIM="$s"; FB_SHIM_WHY=""; return 0; fi
+        done
+    fi
+    if (( ${#shims[@]} == 1 )); then FB_SHIM="${shims[0]}"; FB_SHIM_WHY=""; return 0; fi
+    if (( ${#shims[@]} > 1 )); then
+        FB_SHIM_WHY="${#shims[@]} distribution shims on the ESP and none matches this system's ID${id:+ ($id)}"
+        return 1
+    fi
+    if [[ -n "$lb" ]]; then FB_SHIM="$lb"; FB_SHIM_WHY=""; return 0; fi
+    return 1
+}
+
+_plan_fallback_shim() {
+    local id="$1" boot="${ESP_MOUNT}/EFI/BOOT" desc="$2"
+    plan_add "$id" "$desc" moderate _act_fallback_shim "$FB_SHIM" "$boot"
+    plan_last writes_esp
+    plan_last backup "$boot/BOOTX64.EFI" "$boot/bootx64.efi" "$boot/mmx64.efi" "$boot/MokManager.efi" "$boot/fbx64.efi" "$boot/grub.cfg" "$boot/$(_shim_second_stage "$FB_SHIM")"
+}
+
+_fallback_refused() {
+    local id="$1" why="$2"
+    emit_finding "$id" "repair_fallback" "warning" "warn" \
+        "The fallback loader wasn't touched" "$why" "{}" \
+        "$(_remediation_json "$id" "Reinstall the distribution's bootloader, then run lamboot-install" "sudo lamboot-install --signed")"
+}
+
+_diagnose_fallback() {
+    local boot="${ESP_MOUNT}/EFI/BOOT" lamboot_canonical="${ESP_MOUNT}/EFI/LamBoot/lambootx64.efi"
+    local fb sb prev="none" need_shim=0 shim_found=0
+    fb=$(_ci_find "$boot" BOOTX64.EFI)
+    sb=$(_secure_boot_state)
+    _find_distro_shim && shim_found=1
+    [[ -n "$fb" ]] && prev=$(lamboot_identify_loader "$fb" "$ESP_MOUNT" | cut -f1)
+    # A shim exists on the ESP (even when several make the choice unclear).
+    [[ -n "$FB_SHIM" || "$FB_SHIM_WHY" == *"distribution shims"* ]] && need_shim=1
+    [[ "$sb" == enabled || "$prev" == shim ]] && need_shim=1
+    FB_KIND="$prev" FB_NEEDS_SHIM=$need_shim
+
+    if [[ -z "$fb" ]]; then
+        if (( need_shim )); then
+            if (( shim_found )); then
+                emit_finding "repair.fallback.missing" "repair_fallback" "warning" "fail" \
+                    "Fallback loader EFI/BOOT/BOOTX64.EFI missing" \
+                    "Will restore it as shim from $(basename "$(dirname "$FB_SHIM")") with its second stage and MokManager." \
+                    "{\"source\":\"$(json_escape "$FB_SHIM")\",\"secure_boot\":\"$sb\"}" \
+                    "$(_remediation_json "repair.fallback.missing" "Restore the fallback as shim" "sudo lamboot-repair --auto")"
+                _plan_fallback_shim "repair.fallback.install" "Restore EFI/BOOT/BOOTX64.EFI as shim (from $(basename "$(dirname "$FB_SHIM")")), with the files shim needs"
+            else
+                _fallback_refused "repair.fallback.cant_restore" "Secure Boot is ${sb} or a shim is present, so a bare LamBoot as the fallback would be refused by the firmware, and there is no shim to restore it from (${FB_SHIM_WHY})."
+            fi
+        elif [[ "$sb" == unknown ]]; then
+            _fallback_refused "repair.fallback.cant_restore" "Whether Secure Boot is on couldn't be read, and no shim is on the ESP, so it isn't clear whether the firmware would start a bare LamBoot."
+        else
+            local src="" candidate
+            while IFS= read -r candidate; do
+                [[ -n "$candidate" ]] && { src="$candidate"; break; }
+            done < <(
+                [[ -f "$lamboot_canonical" ]] && printf '%s\n' "$lamboot_canonical"
+                _ci_glob "${ESP_MOUNT}/EFI" '*' grubx64.efi
+                _ci_find "${ESP_MOUNT}/EFI/systemd" systemd-bootx64.efi
+            )
+            if [[ -n "$src" ]] && _name_is_plain "$src"; then
+                emit_finding "repair.fallback.missing" "repair_fallback" "warning" "fail" \
+                    "Fallback loader EFI/BOOT/BOOTX64.EFI missing" \
+                    "Secure Boot is off and there is no shim; will copy from $(basename "$src")." \
+                    "{\"source\":\"$(json_escape "$src")\"}" \
+                    "$(_remediation_json "repair.fallback.missing" "Install fallback from existing bootloader" "sudo lamboot-repair --auto")"
+                plan_add "repair.fallback.install" "Install fallback bootloader from $(basename "$src")" safe \
+                    _act_fallback_install "$src" "$boot"
+                plan_last writes_esp
+                plan_last backup "$boot/BOOTX64.EFI" "$boot/bootx64.efi"
+            else
+                emit_finding "repair.fallback.no_source" "repair_fallback" "warning" "skip" \
+                    "Fallback loader missing; no existing bootloader to copy from" \
+                    "Install a bootloader (LamBoot / GRUB / sd-boot / rEFInd) first." "{}" '{}'
+            fi
+        fi
+        return 0
+    fi
+
+    case "$prev" in
+        shim)
+            if (( shim_found )) && [[ -n "$FB_SHIM" ]]; then
+                local stage
+                stage=$(_shim_second_stage "$fb")
+                # With a fallback loader beside it, shim starts that instead of
+                # the second stage: the stock layout of Fedora and others.
+                if [[ -z "$(_ci_find "$boot" "$stage")" ]] && ! _has_fallback_loader "$boot"; then
+                    emit_finding "repair.fallback.shim_files" "repair_fallback" "warning" "fail" \
+                        "The fallback shim has no second stage beside it" \
+                        "EFI/BOOT/BOOTX64.EFI is shim but $stage isn't in EFI/BOOT, so it can't start anything." \
+                        "{\"missing\":\"$(json_escape "$stage")\"}" \
+                        "$(_remediation_json "repair.fallback.shim_files" "Copy the files shim needs" "sudo lamboot-repair --auto")"
+                    FB_SHIM="$fb"
+                    # The files come from the directory of the shim this one was copied from.
+                    local cand
+                    while IFS= read -r cand; do
+                        cmp -s -- "$cand" "$fb" && { FB_SHIM="$cand"; break; }
+                    done < <(_esp_shims)
+                    [[ "$FB_SHIM" == "$fb" ]] && FB_SHIM=$(_esp_shims | head -n 1)
+                    _plan_fallback_shim "repair.fallback.shim_files" "Copy shim's second stage, MokManager and fallback loader into EFI/BOOT"
+                fi
+            fi
+            ;;
+        lamboot)
+            if (( need_shim )); then
+                if (( shim_found )); then
+                    emit_finding "repair.fallback.bare_lamboot" "repair_fallback" "warning" "fail" \
+                        "EFI/BOOT/BOOTX64.EFI is a bare LamBoot" \
+                        "Under Secure Boot, or with a shim on the ESP, the firmware can't start LamBoot without shim and refuses the kernel. Will restore shim as the fallback." \
+                        "{\"secure_boot\":\"$sb\"}" \
+                        "$(_remediation_json "repair.fallback.bare_lamboot" "Restore the fallback as shim" "sudo lamboot-repair --auto")"
+                    _plan_fallback_shim "repair.fallback.restore_shim" "Replace the bare LamBoot at EFI/BOOT/BOOTX64.EFI with shim (the LamBoot copy is kept)"
+                else
+                    _fallback_refused "repair.fallback.cant_restore" "The fallback is a bare LamBoot, which Secure Boot (or the shim on the ESP) makes unbootable, and no shim could be chosen (${FB_SHIM_WHY})."
+                fi
+            fi
+            ;;
+        *)
+            if [[ "$sb" == enabled ]]; then
+                if (( shim_found )); then
+                    emit_finding "repair.fallback.foreign" "repair_fallback" "warning" "warn" \
+                        "EFI/BOOT/BOOTX64.EFI is not shim" \
+                        "Secure Boot is on, and this loader (${prev}) is not signed by a key in db. Will restore shim as the fallback." \
+                        "{\"kind\":\"$prev\"}" \
+                        "$(_remediation_json "repair.fallback.foreign" "Restore the fallback as shim" "sudo lamboot-repair --auto")"
+                    _plan_fallback_shim "repair.fallback.restore_shim" "Replace EFI/BOOT/BOOTX64.EFI (${prev}) with shim (the old loader is kept)"
+                else
+                    _fallback_refused "repair.fallback.cant_restore" "Secure Boot is on and the fallback is ${prev}, but no shim could be chosen to replace it (${FB_SHIM_WHY})."
+                fi
+            elif [[ "$sb" == disabled && $need_shim -eq 0 && -f "$lamboot_canonical" ]]; then
+                emit_finding "repair.fallback.foreign" "repair_fallback" "warning" "warn" \
+                    "EFI/BOOT/BOOTX64.EFI is not LamBoot" \
+                    "Secure Boot is off and no shim is on the ESP; the firmware fallback starts ${prev}." \
+                    "{\"kind\":\"$prev\"}" \
+                    "$(_remediation_json "repair.fallback.foreign" "Replace the fallback with LamBoot" "sudo lamboot-repair --auto")"
+                plan_add "repair.fallback.replace_with_lamboot" \
+                    "Replace EFI/BOOT/BOOTX64.EFI (${prev}) with LamBoot (the original is kept as .pre-lamboot)" moderate \
+                    _act_fallback_replace_with_lamboot "$lamboot_canonical" "$boot"
+                plan_last writes_esp
+                plan_last backup "$boot/BOOTX64.EFI" "$boot/BOOTX64.EFI.pre-lamboot"
+            fi
+            ;;
+    esac
+}
+
+diagnose_online() {
+    info "Phase 1: Diagnose (online)"
+
+    if ! _firmware_is_uefi; then
+        emit_finding "repair.boot_mode.bios" "repair" "info" "skip" \
             "System is in BIOS mode, not UEFI" \
-            "Cannot manage UEFI NVRAM without UEFI boot. Repair ESP-level issues is still possible; NVRAM fixes will be skipped." \
+            "There are no UEFI boot entries to repair. An ESP, where there is one, is still checked." \
             "{}" \
             "$(_remediation_json "repair.boot_mode.bios" \
                 "Convert BIOS to UEFI" \
                 "sudo lamboot-migrate to-uefi")"
     fi
 
-    # ESP
     ESP_MOUNT=$(detect_esp 2>/dev/null || true)
 
     if [[ -z "$ESP_MOUNT" ]]; then
-        # ESP exists but unmounted?
         local esp_part
         esp_part=$(lsblk -nrpo NAME,PARTTYPE 2>/dev/null \
             | grep -i "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" \
             | awk '{print $1}' | head -1 || true)
-
         if [[ -n "$esp_part" ]]; then
-            emit_finding "repair.esp.unmounted" "repair_esp" "warning" "fail" \
-                "ESP exists at $esp_part but is not mounted" "" \
-                "{\"device\":\"$(json_escape "$esp_part")\"}" \
-                "$(_remediation_json "repair.esp.unmounted" \
-                    "Mount the ESP" \
-                    "sudo mount $esp_part /boot/efi")"
-
-            plan_add "repair.esp.mount" \
-                "Mount ESP ($esp_part) at /boot/efi" \
-                "mkdir -p /boot/efi && mount $esp_part /boot/efi" \
-                "safe"
-            # Try to proceed — set ESP_MOUNT assuming we'll mount it
-            ESP_MOUNT="/boot/efi"
-            ESP_DEV="$esp_part"
+            _diagnose_esp_unmounted "$esp_part"
             return 0
-        else
-            emit_finding "repair.esp.not_found" "repair_esp" "critical" "fail" \
-                "No ESP found on any disk" \
-                "Cannot repair without an ESP; use lamboot-migrate to-uefi to create one." \
-                "{}" \
-                "$(_remediation_json "repair.esp.not_found" \
-                    "Create an ESP" \
-                    "sudo lamboot-migrate to-uefi")"
-            return 1
         fi
+        # A system started in Legacy mode needs no ESP.
+        _firmware_is_uefi || return 0
+        emit_finding "repair.esp.not_found" "repair_esp" "critical" "fail" \
+            "No ESP found on any disk" \
+            "Cannot repair without an ESP; use lamboot-migrate to-uefi to create one." \
+            "{}" \
+            "$(_remediation_json "repair.esp.not_found" \
+                "Create an ESP" \
+                "sudo lamboot-migrate to-uefi")"
+        return 1
     fi
 
-    ESP_DEV=$(findmnt -n -o SOURCE "$ESP_MOUNT" 2>/dev/null || true)
+    ESP_DEV=$(mount_source_of "$ESP_MOUNT" || true)
 
-    # ESP filesystem integrity
-    if [[ -n "$ESP_DEV" ]] && command -v fsck.fat >/dev/null 2>&1; then
-        if ! fsck.fat -n "$ESP_DEV" >/dev/null 2>&1; then
-            emit_finding "repair.esp.fs_issues" "repair_esp" "warning" "fail" \
-                "ESP filesystem has issues" \
-                "fsck.fat -n reported problems." \
-                "{\"device\":\"$(json_escape "$ESP_DEV")\"}" \
-                "$(_remediation_json "repair.esp.fs_issues" \
-                    "Run fsck with --auto fix" \
-                    "sudo lamboot-repair --auto")"
-
-            plan_add "repair.esp.fsck" \
-                "Repair ESP filesystem" \
-                "umount $ESP_MOUNT && fsck.fat -a $ESP_DEV && mount $ESP_DEV $ESP_MOUNT" \
-                "moderate"
-        fi
-    fi
-
-    # Fallback bootloader
-    local lamboot_canonical="${ESP_MOUNT}/EFI/LamBoot/lambootx64.efi"
-    if [[ ! -f "${ESP_MOUNT}/EFI/BOOT/BOOTX64.EFI" ]] && [[ ! -f "${ESP_MOUNT}/EFI/BOOT/bootx64.efi" ]]; then
-        local fb_src=""
-        for candidate in \
-            "$lamboot_canonical" \
-            "${ESP_MOUNT}"/EFI/*/shimx64.efi \
-            "${ESP_MOUNT}"/EFI/*/grubx64.efi \
-            "${ESP_MOUNT}/EFI/systemd/systemd-bootx64.efi"; do
-            if [[ -f "$candidate" ]]; then
-                fb_src="$candidate"
-                break
-            fi
-        done
-
-        if [[ -n "$fb_src" ]]; then
-            emit_finding "repair.fallback.missing" "repair_fallback" "warning" "fail" \
-                "Fallback loader EFI/BOOT/BOOTX64.EFI missing" \
-                "Will copy from $(basename "$fb_src")." \
-                "{\"source\":\"$(json_escape "$fb_src")\"}" \
-                "$(_remediation_json "repair.fallback.missing" \
-                    "Install fallback from existing bootloader" \
-                    "sudo lamboot-repair --auto")"
-
-            plan_add "repair.fallback.install" \
-                "Install fallback bootloader from $(basename "$fb_src")" \
-                "mkdir -p ${ESP_MOUNT}/EFI/BOOT && cp '$fb_src' '${ESP_MOUNT}/EFI/BOOT/BOOTX64.EFI'" \
-                "safe"
-        else
-            emit_finding "repair.fallback.no_source" "repair_fallback" "warning" "skip" \
-                "Fallback loader missing; no existing bootloader to copy from" \
-                "Install a bootloader (LamBoot / GRUB / sd-boot / rEFInd) first." "{}" '{}'
-        fi
-    elif [[ -f "${ESP_MOUNT}/EFI/BOOT/BOOTX64.EFI" ]] && [[ -f "$lamboot_canonical" ]]; then
-        # BOOTX64.EFI exists AND LamBoot is installed. Check whether they're
-        # the same binary — if not, the firmware HARDDISK fallback path will
-        # try BOOTX64.EFI which might be unsigned (BOOTX64=systemd-boot,
-        # grub, etc.) and Access-Denied under SB. The fix that worked on
-        # VM 123: replace BOOTX64.EFI with the signed LamBoot binary so the
-        # firmware fallback always succeeds even when no Boot#### entry
-        # explicitly points at LamBoot. See VM-123-RECOVERY-HANDOVER §4.
-        local bootx_hash lamboot_hash
-        bootx_hash=$(sha256sum "${ESP_MOUNT}/EFI/BOOT/BOOTX64.EFI" 2>/dev/null | cut -d' ' -f1 || true)
-        lamboot_hash=$(sha256sum "$lamboot_canonical" 2>/dev/null | cut -d' ' -f1 || true)
-        if [[ -n "$bootx_hash" ]] && [[ -n "$lamboot_hash" ]] && [[ "$bootx_hash" != "$lamboot_hash" ]]; then
-            emit_finding "repair.fallback.foreign" "repair_fallback" "warning" "warn" \
-                "EFI/BOOT/BOOTX64.EFI is not LamBoot" \
-                "Firmware HARDDISK fallback will try this binary; under Secure Boot it may be Access-Denied if not signed by a cert in db. Replace with LamBoot's signed binary for belt-and-suspenders boot." \
-                "{\"bootx64_sha256\":\"$(json_escape "$bootx_hash")\",\"lamboot_sha256\":\"$(json_escape "$lamboot_hash")\"}" \
-                "$(_remediation_json "repair.fallback.foreign" \
-                    "Replace BOOTX64.EFI with LamBoot's signed binary" \
-                    "sudo lamboot-repair --auto")"
-
-            plan_add "repair.fallback.replace_with_lamboot" \
-                "Replace EFI/BOOT/BOOTX64.EFI with LamBoot's signed binary (orig saved as .pre-lamboot)" \
-                "mv -f '${ESP_MOUNT}/EFI/BOOT/BOOTX64.EFI' '${ESP_MOUNT}/EFI/BOOT/BOOTX64.EFI.pre-lamboot' && cp '$lamboot_canonical' '${ESP_MOUNT}/EFI/BOOT/BOOTX64.EFI'" \
-                "moderate"
-        fi
-    fi
+    _diagnose_esp_filesystem
+    _diagnose_fallback
 
     # UEFI boot entries
-    if [[ -d /sys/firmware/efi ]] && command -v efibootmgr >/dev/null 2>&1; then
-        local entries
-        entries=$(efibootmgr 2>/dev/null | grep -cE '^Boot[0-9A-Fa-f]{4}' || true)
-        [[ -z "$entries" ]] && entries=0
+    if _firmware_is_uefi && ! command -v efibootmgr >/dev/null 2>&1; then
+        warn "the boot entries weren't checked: $(esp_snapshot_missing_text efibootmgr)"
+    fi
+    if _firmware_is_uefi && command -v efibootmgr >/dev/null 2>&1; then
+        local entries listing
+        listing=$(efibootmgr 2>/dev/null || true)
+        entries=$(printf '%s\n' "$listing" | grep -cE '^Boot[0-9A-Fa-f]{4}' || true)
+        [[ "$entries" =~ ^[0-9]+$ ]] || entries=0
 
-        if [[ "$entries" -eq 0 ]] && [[ -f "${ESP_MOUNT}/EFI/LamBoot/lambootx64.efi" ]]; then
-            local disk partnum
+        local arch=""
+        arch=$(_lamboot_arch) || arch=""
+        if [[ "$entries" -eq 0 && -n "$arch" ]]; then
+            local disk partnum loader
             disk=$(lsblk -nro PKNAME "$ESP_DEV" 2>/dev/null | head -1 || true)
-            partnum=$(lsblk -nro PARTN "$ESP_DEV" 2>/dev/null | head -1 || true)
-
-            if [[ -n "$disk" ]] && [[ -n "$partnum" ]]; then
+            partnum=$(partition_number "$ESP_DEV" || true)
+            loader=$(_lamboot_entry_loader "$arch")
+            local refused=0
+            ! _lamboot_refused "$loader" || refused=1
+            if [[ "$disk" =~ ^[A-Za-z0-9._/-]+$ && "$partnum" =~ ^[0-9]+$ ]]; then
+                local can="Can create a LamBoot entry on /dev/$disk partition $partnum."
+                (( ! refused )) || can="No LamBoot entry is created while Secure Boot would refuse it: It would be the only one, ahead of a fallback that boots."
+                local remedy
+                if (( refused )); then
+                    remedy=$(_remediation_json "repair.nvram.no_entries" \
+                        "Enroll LamBoot's certificate, then run lamboot-repair again" \
+                        "sudo mokutil --import ${ESP_MOUNT}/EFI/LamBoot/db.der")
+                else
+                    remedy=$(_remediation_json "repair.nvram.no_entries" \
+                        "Create a LamBoot NVRAM entry" \
+                        "sudo lamboot-repair --auto")
+                fi
                 emit_finding "repair.nvram.no_entries" "repair_nvram" "error" "fail" \
                     "No UEFI boot entries in NVRAM" \
-                    "Can create a LamBoot entry on /dev/$disk partition $partnum." \
-                    "{\"entries\":0,\"disk\":\"/dev/$disk\",\"part\":${partnum}}" \
-                    "$(_remediation_json "repair.nvram.no_entries" \
-                        "Create a LamBoot NVRAM entry" \
-                        "sudo lamboot-repair --auto")"
-
-                plan_add "repair.nvram.create_lamboot" \
-                    "Create LamBoot UEFI boot entry" \
-                    "efibootmgr --create --disk /dev/$disk --part $partnum --loader '\\EFI\\LamBoot\\lambootx64.efi' --label LamBoot --quiet" \
-                    "safe"
+                    "$can" \
+                    "{\"entries\":0,\"disk\":\"/dev/$(json_escape "$disk")\",\"part\":${partnum}}" \
+                    "$remedy"
+                if (( refused )); then
+                    # The only entry in BootOrder would hide a fallback that boots.
+                    _warn_refused "$loader"
+                else
+                    plan_add "repair.nvram.create_lamboot" "Create LamBoot UEFI boot entry" safe \
+                        _act_nvram_create "/dev/$disk" "$partnum" "$loader"
+                fi
             fi
         else
-            # Check BootOrder
-            local bootorder
-            bootorder=$(efibootmgr 2>/dev/null | grep '^BootOrder:' | cut -d: -f2 | tr -d ' ' || true)
+            local bootorder discovered
+            bootorder=$(printf '%s\n' "$listing" | grep '^BootOrder:' | cut -d: -f2 | tr -d ' ' || true)
             if [[ -z "$bootorder" ]] && [[ "$entries" -gt 0 ]]; then
-                local discovered
-                discovered=$(efibootmgr 2>/dev/null | grep -oE '^Boot[0-9A-Fa-f]{4}' | sed 's/Boot//' | tr '\n' ',' | sed 's/,$//')
+                discovered=$(printf '%s\n' "$listing" | grep -oE '^Boot[0-9A-Fa-f]{4}' | awk '{ sub(/^Boot/, ""); printf "%s%s", (n++ ? "," : ""), $0 }')
                 if [[ -n "$discovered" ]]; then
                     emit_finding "repair.nvram.bootorder_unset" "repair_nvram" "warning" "fail" \
                         "BootOrder variable not set" \
@@ -405,52 +1237,43 @@ diagnose_online() {
                         "$(_remediation_json "repair.nvram.bootorder_unset" \
                             "Set BootOrder" \
                             "sudo lamboot-repair --auto")"
-                    plan_add "repair.nvram.set_bootorder" \
-                        "Set BootOrder to $discovered" \
-                        "efibootmgr --bootorder $discovered --quiet" \
-                        "safe"
+                    plan_add "repair.nvram.set_bootorder" "Set BootOrder to $discovered" safe \
+                        _act_nvram_set_bootorder "$discovered"
                 fi
             fi
+            [[ "$entries" -eq 0 ]] || _diagnose_lamboot_entry
         fi
     fi
 
-    # fstab ESP entry
-    if ! grep -q "$ESP_MOUNT" /etc/fstab 2>/dev/null && [[ -n "$ESP_DEV" ]]; then
-        local uuid
-        uuid=$(blkid -s UUID -o value "$ESP_DEV" 2>/dev/null || true)
-        if [[ -n "$uuid" ]]; then
-            emit_finding "repair.fstab.missing_esp" "repair_fstab" "warning" "fail" \
-                "ESP entry missing from /etc/fstab" \
-                "$ESP_MOUNT will not mount automatically on boot." \
-                "{\"esp_mount\":\"$ESP_MOUNT\",\"uuid\":\"$uuid\"}" \
-                "$(_remediation_json "repair.fstab.missing_esp" \
-                    "Add ESP entry to fstab" \
-                    "sudo lamboot-repair --fix-fstab --auto")"
-            plan_add "repair.fstab.add_esp" \
-                "Add ESP to /etc/fstab" \
-                "echo 'UUID=$uuid $ESP_MOUNT vfat umask=0077,shortname=winnt 0 1' >> /etc/fstab" \
-                "safe"
-        fi
-    fi
+    _diagnose_fstab
 
-    # LamBoot health state — only actionable if CrashLoop or stuck Booting
-    local state_var="/sys/firmware/efi/efivars/LamBootState-4c414d42-4f4f-5400-0000-000000000001"
-    if [[ -r "$state_var" ]]; then
-        local state
-        state=$(od -An -t u1 -j4 -N1 "$state_var" 2>/dev/null | tr -d ' ' || printf '0')
-        if [[ "$state" == "3" ]]; then
+    # LamBoot health: a crash loop is the counter reaching the policy's
+    # threshold (core never writes state 3); a state stuck at Booting is a boot
+    # that never reached mark-success.
+    local state_pair state count threshold
+    if state_pair=$(lamboot_boot_state); then
+        state="${state_pair%% *}"
+        count=$(lamboot_crash_count || printf '0')
+        threshold=$(lamboot_crash_threshold "$ESP_MOUNT")
+        local crash=0 reset_wanted=0
+        if [[ "$state" == 3 ]] || { [[ "$count" =~ ^[0-9]+$ ]] && (( count >= threshold )); }; then crash=1; fi
+        # --reset-counter is the person's own call, so it clears a counter that
+        # hasn't reached the threshold too, when there is anything to clear.
+        if [[ $OPT_RESET_COUNTER -eq 1 ]] && { [[ "$count" =~ ^[0-9]+$ ]] && (( count > 0 )) || [[ "$state" != 2 ]]; }; then
+            reset_wanted=1
+        fi
+        if (( crash )); then
             emit_finding "repair.lamboot.crash_loop" "repair_lamboot" "critical" "fail" \
-                "LamBoot in CrashLoop state" \
-                "Boot counter exceeded threshold; LamBoot is refusing to try the last entry." \
-                "{\"state\":3}" \
+                "LamBoot in a crash loop" \
+                "Crash counter ${count} (threshold ${threshold}); LamBoot is refusing to try the last entry." \
+                "{\"state\":${state},\"count\":${count:-0},\"threshold\":${threshold}}" \
                 "$(_remediation_json "repair.lamboot.crash_loop" \
                     "Reset crash counter + state" \
                     "sudo lamboot-repair --auto")"
-            plan_add "repair.lamboot.reset_crash" \
-                "Reset LamBoot crash counter + state" \
-                "chattr -i '${state_var}' 2>/dev/null; printf '\\x07\\x00\\x00\\x00\\x02' > '${state_var}'" \
-                "safe"
-        elif [[ "$state" == "1" ]]; then
+        fi
+        if (( crash || reset_wanted )); then
+            plan_add "repair.lamboot.reset_crash" "Reset LamBoot crash counter + state" safe _act_lamboot_health_reset
+        elif [[ "$state" == 1 ]]; then
             emit_finding "repair.lamboot.stuck_booting" "repair_lamboot" "warning" "warn" \
                 "LamBoot stuck in Booting state" \
                 "Previous boot may not have reached mark-success." \
@@ -458,14 +1281,10 @@ diagnose_online() {
                 "$(_remediation_json "repair.lamboot.stuck_booting" \
                     "Reset state to BootedOK" \
                     "sudo lamboot-repair --auto")"
-            plan_add "repair.lamboot.reset_state" \
-                "Reset LamBoot state to BootedOK" \
-                "chattr -i '${state_var}' 2>/dev/null; printf '\\x07\\x00\\x00\\x00\\x02' > '${state_var}'" \
-                "safe"
+            plan_add "repair.lamboot.reset_state" "Reset LamBoot state to BootedOK" safe _act_lamboot_health_reset
         fi
     fi
 
-    # mark-success service
     if [[ -f /usr/lib/systemd/system/lamboot-mark-success.service ]]; then
         if command -v systemctl >/dev/null 2>&1 && ! systemctl is-enabled lamboot-mark-success.service >/dev/null 2>&1; then
             emit_finding "repair.lamboot.mark_success_disabled" "repair_lamboot" "warning" "fail" \
@@ -474,18 +1293,25 @@ diagnose_online() {
                 "$(_remediation_json "repair.lamboot.mark_success_disabled" \
                     "Enable the service" \
                     "sudo systemctl enable lamboot-mark-success.service")"
-            plan_add "repair.lamboot.enable_mark_success" \
-                "Enable lamboot-mark-success.service" \
-                "systemctl enable lamboot-mark-success.service" \
-                "safe"
+            plan_add "repair.lamboot.enable_mark_success" "Enable lamboot-mark-success.service" safe _act_enable_mark_success
         fi
     fi
 }
 
-# ── Phase 1 (offline) ────────────────────────────────────────────────────
+# _diagnose_offline_fallback: read-only, the offline ESP is mounted ro.
+_diagnose_offline_fallback() {
+    if [[ -z "$(_ci_find "${ESP_MOUNT}/EFI/BOOT" BOOTX64.EFI)" ]]; then
+        emit_finding "repair.offline.fallback_missing" "repair_fallback" "warning" "fail" \
+            "Offline ESP missing fallback loader" \
+            "No \\EFI\\BOOT\\BOOTX64.EFI present. Firmware will not boot from removable media without an explicit NVRAM entry." "{}" \
+            "$(_remediation_json "repair.offline.fallback_missing" \
+                "Reinstall bootloader (LamBoot or distro)" \
+                "sudo lamboot-install --signed (after booting recovery media)")"
+    fi
+}
 
 diagnose_offline() {
-    info "Phase 1 — Diagnose (offline)"
+    info "Phase 1: Diagnose (offline)"
 
     if [[ $LAMBOOT_OFFLINE_ACTIVE -ne 1 ]]; then
         die "offline mode not active (internal error)"
@@ -504,51 +1330,38 @@ diagnose_offline() {
 
     ESP_MOUNT="$LAMBOOT_OFFLINE_ESP"
 
-    # Fallback loader check (offline, read-only mount — can identify but can't always repair)
-    if [[ ! -f "${ESP_MOUNT}/EFI/BOOT/BOOTX64.EFI" ]] && [[ ! -f "${ESP_MOUNT}/EFI/BOOT/bootx64.efi" ]]; then
-        emit_finding "repair.offline.fallback_missing" "repair_fallback" "warning" "fail" \
-            "Offline ESP missing fallback loader" \
-            "No \\EFI\\BOOT\\BOOTX64.EFI present. Firmware will not boot from removable media without an explicit NVRAM entry." "{}" \
-            "$(_remediation_json "repair.offline.fallback_missing" \
-                "Reinstall bootloader (LamBoot or distro)" \
-                "sudo lamboot-install --signed (after booting recovery media)")"
-    fi
+    _diagnose_offline_fallback
 
-    # Detect partial-uninstall residue: /EFI/LamBoot/ subtree exists (drivers/
-    # or reports/ dir) but no lambootx64.efi. Caused by old lamboot-install
-    # --remove paths whose final rmdir loop silently failed on non-empty dirs
-    # (leftover LICENSE-GPL-2.0.txt + runtime logs from reports/). Fixed in
-    # lamboot-install commit 75abd06; this finding flags ESPs that still carry
-    # the residue from a pre-fix --remove.
+    # Partial-uninstall residue: /EFI/LamBoot/ subtree exists (drivers/ or
+    # reports/ dir) but no lambootx64.efi. Caused by old lamboot-install
+    # --remove paths whose final rmdir loop silently failed on non-empty dirs.
     local lb_dir="${ESP_MOUNT}/EFI/LamBoot"
     if [[ -d "$lb_dir" ]] && [[ ! -f "${lb_dir}/lambootx64.efi" ]] && [[ ! -f "${lb_dir}/lambootx64-signed.efi" ]]; then
-        local has_residue=0
-        local residue_items=()
+        local has_residue=0 residue_items=() residue_json=""
         [[ -d "${lb_dir}/drivers" ]]  && { has_residue=1; residue_items+=("drivers/"); }
         [[ -d "${lb_dir}/reports" ]]  && { has_residue=1; residue_items+=("reports/"); }
         [[ -d "${lb_dir}/modules" ]]  && { has_residue=1; residue_items+=("modules/"); }
         if (( has_residue )); then
+            local item
+            for item in "${residue_items[@]}"; do residue_json+="${residue_json:+,}\"${item}\""; done
             emit_finding "repair.offline.lamboot_residue" "repair_lamboot" "warning" "fail" \
                 "LamBoot install tree present but binary missing" \
                 "Found ${residue_items[*]} under \\EFI\\LamBoot\\ with no lambootx64.efi. Indicates a partial --remove from before lamboot-install commit 75abd06, or an interrupted install." \
-                "{\"residue\":[$(printf '"%s",' "${residue_items[@]}" | sed 's/,$//')]}" \
+                "{\"residue\":[${residue_json}]}" \
                 "$(_remediation_json "repair.offline.lamboot_residue" \
                     "Reinstall or fully clean up" \
                     "sudo lamboot-install --signed   (or)   sudo lamboot-install --remove --force")"
         fi
     fi
 
-    # Detect "BLS bootloader advertised but no entries available". A systemd-
-    # boot install (or LamBoot itself) reads /loader/entries/*.conf to present
-    # boot options. If the directory exists but is empty, AND there are no UKIs
-    # under /EFI/Linux/, the bootloader will display "No boot entries found"
-    # and the user has no way forward.
+    # A bootloader that reads /loader/entries/*.conf but finds none shows
+    # "No boot entries found". Regenerating them runs the guest's kernel-install,
+    # which runs sandboxed or not at all (see offline_regen_bls).
     local entries_dir="${ESP_MOUNT}/loader/entries"
     local linux_dir="${ESP_MOUNT}/EFI/Linux"
-    local has_systemd_boot=0
-    local has_lamboot=0
+    local has_systemd_boot=0 has_lamboot=0
     [[ -f "${ESP_MOUNT}/EFI/systemd/systemd-bootx64.efi" ]] && has_systemd_boot=1
-    [[ -f "${ESP_MOUNT}/EFI/LamBoot/lambootx64.efi" ]] || [[ -f "${ESP_MOUNT}/EFI/LamBoot/lambootx64-signed.efi" ]] && has_lamboot=1
+    if [[ -f "${ESP_MOUNT}/EFI/LamBoot/lambootx64.efi" || -f "${ESP_MOUNT}/EFI/LamBoot/lambootx64-signed.efi" ]]; then has_lamboot=1; fi
 
     if (( has_systemd_boot )) || (( has_lamboot )); then
         local entry_count=0 uki_count=0
@@ -564,31 +1377,25 @@ diagnose_offline() {
             (( has_systemd_boot )) && bootloaders="systemd-boot"
             (( has_lamboot ))      && bootloaders="${bootloaders:+$bootloaders, }LamBoot"
 
-            # If the offline rootfs has kernel-install, we can auto-fix this:
-            # remount rw, bind /dev /proc /sys, chroot in, run kernel-install
-            # add-all. Plan this as a moderate-risk step. Without a rootfs or
-            # without kernel-install, fall back to advice-only.
-            local can_autofix=0
-            if [[ -n "$LAMBOOT_OFFLINE_ROOT" ]] && offline_chroot_has_command kernel-install; then
-                can_autofix=1
+            local can_regen=0
+            if [[ -n "$LAMBOOT_OFFLINE_ROOT" && -d "${LAMBOOT_OFFLINE_ROOT}/usr/lib/modules" ]]; then
+                can_regen=1
             fi
-
-            if (( can_autofix )); then
+            if (( can_regen )); then
                 emit_finding "repair.offline.no_boot_entries" "repair_entries" "critical" "fail" \
                     "Bootloader installed but no boot entries present" \
-                    "$bootloaders is on the ESP, but /loader/entries/ has zero .conf files and /EFI/Linux/ has zero UKIs. Will be auto-repaired via kernel-install in offline chroot." \
-                    "{\"bootloaders\":\"$(json_escape "$bootloaders")\",\"entries\":${entry_count},\"ukis\":${uki_count},\"autofix\":\"chroot_kernel_install\"}" \
+                    "$bootloaders is on the ESP, but /loader/entries/ has zero .conf files and /EFI/Linux/ has zero UKIs. lamboot-repair can regenerate them from the host: the guest's kernel-install runs in a sandbox (needs bubblewrap), or a host-side writer that runs no guest code." \
+                    "{\"bootloaders\":\"$(json_escape "$bootloaders")\",\"entries\":${entry_count},\"ukis\":${uki_count},\"autofix\":\"offline_regen_bls\"}" \
                     "$(_remediation_json "repair.offline.no_boot_entries" \
-                        "Regenerate BLS entries via kernel-install in chroot" \
-                        "sudo lamboot-repair --offline <disk> --apply")"
-
-                plan_add "repair.offline.regen_bls" \
-                    "Regenerate BLS entries via kernel-install in offline chroot" \
-                    "_offline_regen_bls" \
-                    "moderate"
+                        "Boot the guest and regenerate" \
+                        "sudo kernel-install add-all   (run from inside the OS)")"
+                plan_add "repair.offline.regen_bls" "Regenerate BLS entries for the offline guest (sandboxed kernel-install, or the host writer)" moderate offline_regen_bls
+                plan_last engine offline_regen_bls
+                plan_last writes_esp
+                plan_last backup "$LAMBOOT_OFFLINE_ESP/loader/entries"
             else
-                local why="no rootfs detected on disk"
-                [[ -n "$LAMBOOT_OFFLINE_ROOT" ]] && why="kernel-install not present in offline rootfs"
+                local why="${LAMBOOT_OFFLINE_NO_ROOT:-no rootfs detected on disk}"
+                [[ -n "$LAMBOOT_OFFLINE_ROOT" ]] && why="no kernels found under usr/lib/modules"
                 emit_finding "repair.offline.no_boot_entries" "repair_entries" "critical" "fail" \
                     "Bootloader installed but no boot entries present" \
                     "$bootloaders is on the ESP, but /loader/entries/ has zero .conf files and /EFI/Linux/ has zero UKIs. Auto-repair unavailable: $why. Boot the OS via rescue media and run kernel-install or reinstall the kernels." \
@@ -603,9 +1410,22 @@ diagnose_offline() {
     diagnose_offline_nvram
 }
 
+# _vars_refuse_lamboot VARS: 0 when the store has Secure Boot on and db doesn't
+# name LamBoot's certificate. The entry here starts LamBoot without shim.
+_vars_refuse_lamboot() {
+    local on db want
+    on=$(varstore_variable "$1" SecureBootEnable f0a30bc7-af08-4556-99c4-001009c93a44) || return 1
+    [[ "$on" == 01 ]] || return 1
+    want=$(printf 'LamBoot Release Signing' | od -An -tx1 -v | tr -d ' \n')
+    db=$(varstore_variable "$1" db d719b2cb-3d3a-4596-a3bc-dad00e67656f) || return 0
+    [[ "$db" != *"$want"* ]]
+}
+
 # Inspect an OVMF VARS file (when --nvram FILE was provided) and emit findings
 # about Boot#### entries. Auto-fix: append a Boot entry pointing at LamBoot
-# when one is missing AND lambootx64.efi is actually present on the ESP.
+# when one is missing AND lambootx64.efi is actually present on the ESP. The
+# file is read and written through the shared virt-fw-vars adapter, which
+# works on a copy, checks the result, and needs the backup this run makes.
 diagnose_offline_nvram() {
     if [[ -z "$OPT_NVRAM_FILE" ]]; then
         emit_finding "repair.offline.nvram_skipped" "repair_nvram" "info" "skip" \
@@ -614,67 +1434,93 @@ diagnose_offline_nvram() {
             "{}" '{}'
         return 0
     fi
-    # Accept regular files (raw VARS dumps) AND block devices (Proxmox stores
-    # OVMF VARS as small ZFS zvols accessed via /dev/zvol/POOL/vm-NN-disk-X).
-    if [[ ! -f "$OPT_NVRAM_FILE" ]] && [[ ! -b "$OPT_NVRAM_FILE" ]]; then
+    local nvram_is_device=0
+    _lamboot_is_block "$OPT_NVRAM_FILE" && nvram_is_device=1
+    if (( ! nvram_is_device )) && [[ ! -f "$OPT_NVRAM_FILE" ]]; then
         emit_finding "repair.offline.nvram_missing" "repair_nvram" "error" "fail" \
             "NVRAM path not readable" \
-            "$OPT_NVRAM_FILE is neither a regular file nor a block device." \
+            "$OPT_NVRAM_FILE is not a regular file." \
             "{\"path\":\"$(json_escape "$OPT_NVRAM_FILE")\"}" '{}'
         return 1
     fi
     if ! command -v virt-fw-vars >/dev/null 2>&1; then
+        local how
+        how=$(esp_snapshot_install_hint virt-fw-vars)
         emit_finding "repair.offline.nvram_no_tool" "repair_nvram" "error" "fail" \
             "virt-fw-vars not available" \
-            "Install python3-virt-firmware (Debian/Ubuntu) or pip install virt-firmware." \
+            "$(esp_snapshot_missing_text virt-fw-vars)." \
             "{}" \
             "$(_remediation_json "repair.offline.nvram_no_tool" \
                 "Install virt-firmware" \
-                "sudo apt install python3-virt-firmware")"
+                "${how#*: }")"
         return 1
     fi
+    if (( nvram_is_device )); then
+        if ! _nvram_make_read_copy "$OPT_NVRAM_FILE"; then
+            emit_finding "repair.offline.nvram_invalid" "repair_nvram" "error" "fail" \
+                "NVRAM device can't be read" \
+                "$OPT_NVRAM_FILE couldn't be copied out (it is empty, over 64 MiB or unreadable)." \
+                "{\"path\":\"$(json_escape "$OPT_NVRAM_FILE")\"}" '{}'
+            return 1
+        fi
+        emit_finding "repair.offline.nvram_device" "repair_nvram" "info" "pass" \
+            "NVRAM is a block device, read from a copy" \
+            "The variable store on $OPT_NVRAM_FILE was copied out to be read. A change is made on a copy and written back in place after a backup, and read back to compare." \
+            "{\"path\":\"$(json_escape "$OPT_NVRAM_FILE")\"}" '{}'
+    else
+        NVRAM_READ="$OPT_NVRAM_FILE"
+    fi
+    if ! varstore_valid "$NVRAM_READ"; then
+        emit_finding "repair.offline.nvram_invalid" "repair_nvram" "error" "fail" \
+            "NVRAM file isn't a variable store" \
+            "virt-fw-vars can't read $OPT_NVRAM_FILE as an OVMF variable store (a symlink isn't followed either)." \
+            "{\"path\":\"$(json_escape "$OPT_NVRAM_FILE")\"}" '{}'
+        return 1
+    fi
+    OPT_NVRAM_FILE=$(realpath -e -- "$OPT_NVRAM_FILE")
+    (( nvram_is_device )) || NVRAM_READ="$OPT_NVRAM_FILE"
 
-    local boot_dump
-    boot_dump=$(_nvram_dump_boot "$OPT_NVRAM_FILE")
     local entry_count
-    entry_count=$(printf '%s\n' "$boot_dump" | grep -c '^  - name=Boot[0-9A-Fa-f]\{4\}$' || true)
+    entry_count=$(varstore_boot_entries "$NVRAM_READ" | grep -c . || true)
+    [[ "$entry_count" =~ ^[0-9]+$ ]] || entry_count=0
     emit_finding "repair.nvram.entry_count" "repair_nvram" "info" "pass" \
         "$entry_count Boot#### entries in NVRAM" "" \
         "{\"count\":${entry_count},\"file\":\"$(json_escape "$OPT_NVRAM_FILE")\"}" '{}'
 
-    # Decide whether to plan a LamBoot Boot#### append: either NVRAM has zero
-    # entries (efidisk regenerated) or no entry references the LamBoot path.
-    local lamboot_efi="\\EFI\\LamBoot\\lambootx64.efi"
+    local lamboot_efi='\EFI\LamBoot\lambootx64.efi'
     local has_lamboot_entry=0
-    if _nvram_has_boot_for "$OPT_NVRAM_FILE" "$lamboot_efi"; then
+    if _nvram_has_boot_for "$NVRAM_READ" "$lamboot_efi"; then
         has_lamboot_entry=1
     fi
 
-    # Only auto-fix when the binary actually exists on the offline ESP — adding
-    # a Boot entry that points at a missing file creates a dead entry that
-    # firmware will skip and could mask other problems.
+    # Only auto-fix when the binary actually exists on the offline ESP: an entry
+    # that points at a missing file is dead and could mask other problems.
     local binary_present=0
     if [[ -f "${ESP_MOUNT}/EFI/LamBoot/lambootx64.efi" ]] || \
        [[ -f "${ESP_MOUNT}/EFI/LamBoot/lambootx64-signed.efi" ]]; then
         binary_present=1
     fi
 
+    local refused=0
+    ! _vars_refuse_lamboot "$NVRAM_READ" || refused=1
+
     if (( has_lamboot_entry )); then
         emit_finding "repair.nvram.lamboot_entry" "repair_nvram" "info" "pass" \
             "NVRAM has a Boot entry referencing LamBoot" "" \
             "{\"path\":\"$(json_escape "$lamboot_efi")\"}" '{}'
 
-        # LamBoot Boot#### exists; check whether it's at the head of BootOrder.
-        # If not, firmware auto-boot will pick another entry (typically a
-        # generic HARDDISK that falls back to \EFI\BOOT\BOOTX64.EFI which
-        # may be unsigned and Access-Denied under SB) — visible at the
-        # firmware Boot Manager prompt rather than booting the OS.
+        # If LamBoot isn't first in BootOrder the firmware starts another entry,
+        # typically the HARDDISK fallback, which may be unsigned under SB.
         local lamboot_idx bootorder_first
-        lamboot_idx=$(_nvram_find_boot_for "$OPT_NVRAM_FILE" "$lamboot_efi" || true)
-        bootorder_first=$(virt-fw-vars --input "$OPT_NVRAM_FILE" --print 2>/dev/null \
-            | awk -F': boot order: ' '/^BootOrder/ {print $2; exit}' \
-            | awk -F',' '{gsub(/[[:space:]]/,"",$1); print $1}')
+        lamboot_idx=$(_nvram_find_boot_for "$NVRAM_READ" "$lamboot_efi" || true)
+        bootorder_first=$(varstore_boot_order "$NVRAM_READ" | cut -d, -f1)
         if [[ -n "$lamboot_idx" ]] && [[ -n "$bootorder_first" ]] \
+           && [[ "${bootorder_first^^}" != "${lamboot_idx^^}" ]] && (( refused )); then
+            emit_finding "repair.nvram.lamboot_not_first" "repair_nvram" "warning" "warn" \
+                "LamBoot isn't moved first: Secure Boot would refuse it" \
+                "The variable store has Secure Boot on and LamBoot's certificate isn't in db, and Boot${lamboot_idx^^} starts LamBoot without shim. Enroll the certificate in db, or switch Secure Boot off, and run this again." \
+                "{\"head\":\"${bootorder_first^^}\",\"lamboot\":\"${lamboot_idx^^}\"}" '{}'
+        elif [[ -n "$lamboot_idx" ]] && [[ -n "$bootorder_first" ]] \
            && [[ "${bootorder_first^^}" != "${lamboot_idx^^}" ]]; then
             emit_finding "repair.nvram.lamboot_not_first" "repair_nvram" "warning" "fail" \
                 "LamBoot Boot entry exists but isn't first in BootOrder" \
@@ -682,11 +1528,10 @@ diagnose_offline_nvram() {
                 "{\"head\":\"${bootorder_first^^}\",\"lamboot\":\"${lamboot_idx^^}\",\"autofix\":\"set_first\"}" \
                 "$(_remediation_json "repair.nvram.lamboot_not_first" \
                     "Move LamBoot to head of BootOrder" \
-                    "sudo lamboot-repair --offline DISK --nvram VARS --apply")"
-            plan_add "repair.nvram.set_first" \
-                "Move Boot${lamboot_idx^^} (LamBoot) to head of BootOrder" \
-                "_offline_nvram_set_first_boot '$lamboot_idx'" \
-                "moderate"
+                    "sudo lamboot-repair --offline DISK --nvram VARS --auto")"
+            plan_add "repair.nvram.set_first" "Move Boot${lamboot_idx^^} (LamBoot) to head of BootOrder" moderate \
+                _offline_nvram_set_first_boot "$OPT_NVRAM_FILE" "$lamboot_idx"
+            plan_last backup "$OPT_NVRAM_FILE"
         fi
     elif (( binary_present )); then
         emit_finding "repair.nvram.lamboot_entry" "repair_nvram" "warning" "fail" \
@@ -695,11 +1540,10 @@ diagnose_offline_nvram() {
             "{\"path\":\"$(json_escape "$lamboot_efi")\",\"binary_present\":true,\"autofix\":\"append_boot_filepath\"}" \
             "$(_remediation_json "repair.nvram.lamboot_entry" \
                 "Append a LamBoot Boot entry to NVRAM" \
-                "sudo lamboot-repair --offline DISK --nvram VARS --apply")"
-        plan_add "repair.nvram.add_lamboot_entry" \
-            "Append Boot#### entry pointing at \\EFI\\LamBoot\\lambootx64.efi" \
-            "_offline_nvram_add_boot_entry '\\EFI\\LamBoot\\lambootx64.efi' 'LamBoot'" \
-            "moderate"
+                "sudo lamboot-repair --offline DISK --nvram VARS --auto")"
+        plan_add "repair.nvram.add_lamboot_entry" "Append Boot#### entry pointing at \\EFI\\LamBoot\\lambootx64.efi" moderate \
+            _offline_nvram_add_boot_entry "$OPT_NVRAM_FILE" '/EFI/LamBoot/lambootx64.efi'
+        plan_last backup "$OPT_NVRAM_FILE"
     else
         emit_finding "repair.nvram.lamboot_entry" "repair_nvram" "info" "skip" \
             "NVRAM has no LamBoot entry, but binary is also missing" \
@@ -714,7 +1558,7 @@ diagnose_offline_nvram() {
 # ── Phase 2: Show plan ───────────────────────────────────────────────────
 
 show_plan() {
-    info "Phase 2 — Plan"
+    info "Phase 2: Plan"
 
     local count=${#PLAN_IDS[@]}
     if [[ $count -eq 0 ]]; then
@@ -722,9 +1566,11 @@ show_plan() {
         return 0
     fi
 
-    printf '\nProposed repair plan (%d step%s):\n\n' "$count" "$([[ $count -ne 1 ]] && printf 's' || true)" >&2
+    local plural=s
+    [[ $count -eq 1 ]] && plural=""
+    printf '\nProposed repair plan (%d step%s):\n\n' "$count" "$plural" >&2
 
-    local i
+    local i argv
     for i in "${!PLAN_IDS[@]}"; do
         local risk_tag=""
         case "${PLAN_RISKS[$i]}" in
@@ -732,12 +1578,31 @@ show_plan() {
             moderate)    risk_tag="[MODERATE]" ;;
             destructive) risk_tag="[DESTRUCTIVE]" ;;
         esac
-        printf '  %d. %s %s\n' "$((i + 1))" "${PLAN_DESCS[$i]}" "$risk_tag" >&2
+        printf '  %d. %s %s\n' "$((i + 1))" "$(terminal_safe "${PLAN_DESCS[$i]}")" "$risk_tag" >&2
+        [[ -n "${PLAN_TOKENS[$i]}" ]] && printf '       needs the word "%s" typed\n' "${PLAN_TOKENS[$i]}" >&2
         if [[ $LAMBOOT_VERBOSE -eq 1 ]]; then
-            printf '       cmd: %s\n' "${PLAN_CMDS[$i]}" >&2
+            IFS="$US" read -r -a argv <<< "${PLAN_ARGV[$i]}"
+            printf '       cmd: %s\n' "$(terminal_safe "$(shell_quote_argv "${argv[@]}")")" >&2
         fi
     done
     printf '\n' >&2
+}
+
+# _plan_preflight: a step that needs an engine the host can't provide ends the
+# run before any step runs, so no step is applied half of a plan. Only
+# --regen sandbox can fail the choice; auto falls back to the host writer, and
+# choosing again in the step would repeat its findings.
+_plan_preflight() {
+    local i rc
+    for i in "${!PLAN_IDS[@]}"; do
+        risk_tier_ok "${PLAN_RISKS[$i]}" || continue
+        [[ "${PLAN_ENGINE[$i]}" == offline_regen_bls ]] || continue
+        [[ "$OPT_REGEN" == sandbox ]] || continue
+        rc=0
+        _offline_regen_engine_available || rc=$?
+        (( rc == 0 )) && continue
+        die_with_code "$rc" "the sandboxed engine can't run: $OFFLINE_REGEN_REASON"
+    done
 }
 
 # ── Phase 3: Confirm ─────────────────────────────────────────────────────
@@ -746,42 +1611,45 @@ phase_confirm() {
     local count=${#PLAN_IDS[@]}
     [[ $count -eq 0 ]] && return 0
 
-    # Destructive steps always require typed yes, regardless of --auto/--yes
-    local has_destructive=0
+    local has_destructive=0 risk
     for risk in "${PLAN_RISKS[@]}"; do
         [[ "$risk" == "destructive" ]] && has_destructive=1
     done
 
     if [[ $has_destructive -eq 1 ]]; then
-        info "Plan contains destructive steps — typed confirmation required"
-        if ! confirm "PROCEED WITH DESTRUCTIVE REPAIRS" "yes"; then
-            return 1
-        fi
+        info "Plan contains destructive steps; typed confirmation required"
+        confirm_destructive "PROCEED WITH DESTRUCTIVE REPAIRS" "yes" || return 1
     elif [[ $LAMBOOT_AUTO -eq 1 ]] || [[ $LAMBOOT_YES -eq 1 ]]; then
         verbose "auto-confirmed plan"
         return 0
+    elif [[ $OPT_INTERACTIVE -eq 1 ]]; then
+        verbose "each step asks for itself"
+        return 0
     else
-        if ! confirm "PROCEED WITH REPAIRS" "yes"; then
-            return 1
-        fi
+        confirm_routine "PROCEED WITH REPAIRS" "yes" || return 1
     fi
     return 0
 }
 
 # ── Phase 4: Execute ─────────────────────────────────────────────────────
 
+FIXES_DECLINED=0
+FIXES_NOOP=0
+STEP_NOOP=0        # a step sets it when it had nothing to do (not a failure)
+STEP_RC=0          # the exit code a step wants the run to end with when it fails
+DRY_RUN_RC=0       # a preview that finds the step would be refused says so
+FAIL_RC=0
+
 execute_plan() {
-    info "Phase 4 — Execute"
+    info "Phase 4: Execute"
 
     local count=${#PLAN_IDS[@]}
     [[ $count -eq 0 ]] && return 0
 
-    local i
+    local i skip_esp_writers=0 argv
     for i in "${!PLAN_IDS[@]}"; do
-        local id="${PLAN_IDS[$i]}"
-        local desc="${PLAN_DESCS[$i]}"
-        local cmd="${PLAN_CMDS[$i]}"
-        local risk="${PLAN_RISKS[$i]}"
+        local id="${PLAN_IDS[$i]}" desc="${PLAN_DESCS[$i]}" risk="${PLAN_RISKS[$i]}"
+        IFS="$US" read -r -a argv <<< "${PLAN_ARGV[$i]}"
 
         if ! risk_tier_ok "$risk"; then
             warn "skipping $id (risk=$risk exceeds --risk-limit=$OPT_RISK_LIMIT)"
@@ -790,45 +1658,181 @@ execute_plan() {
             continue
         fi
 
-        # --fix-fstab filter
-        if [[ $OPT_FIX_FSTAB_ONLY -eq 1 ]] && [[ "$id" != *fstab* ]]; then
-            verbose "skipping $id (not an fstab action, --fix-fstab set)"
-            continue
-        fi
-
-        info "  [$((i + 1))/$count] $desc"
+        info "  [$((i + 1))/$count] $(terminal_safe "$desc")"
 
         if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
-            printf 'DRY-RUN: would exec: %s\n' "$cmd" >&2
+            printf 'DRY-RUN: would exec: %s\n' "$(terminal_safe "$(shell_quote_argv "${argv[@]}")")" >&2
+            [[ -n "${PLAN_TOKENS[$i]}" ]] && printf 'DRY-RUN: would ask for the word "%s"\n' "${PLAN_TOKENS[$i]}" >&2
+            if [[ "$id" == repair.esp.fsck ]]; then
+                if ! _esp_image_room "${argv[1]}"; then
+                    _image_refused "$IMAGE_WHY"
+                    DRY_RUN_RC="$EXIT_UNSAFE"
+                    record_action "$id" "$desc" "fail" "false" "{\"risk\":\"$risk\",\"dry_run\":true}" "null"
+                    continue
+                fi
+                printf 'DRY-RUN: would save an image of %s (%s bytes) in the backup before fsck.fat -a\n' "$(terminal_safe "${argv[1]}")" "$IMAGE_SIZE" >&2
+            fi
+            # The engine step is previewed for real: it builds the entries in
+            # a private staging directory and lists what it would write, and
+            # writes nothing on the guest.
+            if [[ "${PLAN_ENGINE[$i]}" == offline_regen_bls ]] && ! "${argv[@]}"; then
+                DRY_RUN_RC="${STEP_RC:-1}"
+                record_action "$id" "$desc" "fail" "false" "{\"risk\":\"$risk\",\"dry_run\":true}" "null"
+                continue
+            fi
             record_action "$id" "$desc" "ok" "true" \
                 "{\"risk\":\"$risk\",\"dry_run\":true}" "null"
             continue
         fi
 
-        if eval "$cmd" 2>&1; then
+        if (( skip_esp_writers )) && [[ "${PLAN_WRITES[$i]}" == 1 ]]; then
+            warn "skipping $id: an earlier step on the ESP failed"
+            record_action "$id" "$desc" "skipped" "false" '{"reason":"earlier_step_failed"}' "$LAMBOOT_BACKUP_REF"
+            continue
+        fi
+
+        if [[ $OPT_INTERACTIVE -eq 1 ]]; then
+            local answer=""
+            printf '%s [y/N] ' "$(terminal_safe "Run step $((i + 1)) of $count: $desc?")" >&2
+            IFS= read -r answer || answer=""
+            case "${answer,,}" in
+                y|yes) ;;
+                *)
+                    warn "skipped $id: not confirmed"
+                    record_action "$id" "$desc" "skipped" "false" '{"reason":"declined_interactively"}' "null"
+                    FIXES_DECLINED=$((FIXES_DECLINED + 1))
+                    continue ;;
+            esac
+        fi
+
+        # The released tool's --auto alone unmounted the ESP for its filesystem
+        # check, so that one step still takes --auto. Any other step with a word
+        # keeps confirm_explicit. confirm_destructive stays for the one prompt
+        # that goes beyond the command line (a plan holding a destructive step,
+        # in phase_confirm).
+        if [[ -n "${PLAN_TOKENS[$i]}" ]]; then
+            local confirm=confirm_explicit how="--yes"
+            [[ "${PLAN_TOKENS[$i]}" == unmount ]] && confirm=confirm_explicit_or_auto how="--yes or --auto"
+            if ! "$confirm" "$desc" "${PLAN_TOKENS[$i]}"; then
+                warn "skipped $id: it needs $how, or the word '${PLAN_TOKENS[$i]}' typed"
+                record_action "$id" "$desc" "skipped" "false" '{"reason":"typed_confirmation_needed"}' "null"
+                FIXES_DECLINED=$((FIXES_DECLINED + 1))
+                continue
+            fi
+        fi
+
+        if [[ "${PLAN_WRITES[$i]}" == 1 ]] && ! esp_make_writable "$ESP_MOUNT"; then
+            warn "failed: $desc (the ESP couldn't be remounted read-write)"
+            record_action "$id" "$desc" "fail" "false" "{\"risk\":\"$risk\"}" "$LAMBOOT_BACKUP_REF"
+            FIXES_FAILED=$((FIXES_FAILED + 1))
+            skip_esp_writers=1
+            continue
+        fi
+
+        STEP_NOOP=0
+        STEP_RC=0
+        if "${argv[@]}"; then
+            if (( STEP_NOOP )); then
+                info "nothing to do: $desc"
+                record_action "$id" "$desc" "skipped" "false" '{"reason":"nothing_to_do"}' "null"
+                FIXES_NOOP=$((FIXES_NOOP + 1))
+                continue
+            fi
             success "applied: $desc"
+            _mark_repaired "$id"
             record_action "$id" "$desc" "ok" "true" \
-                "{\"risk\":\"$risk\"}" "null"
+                "{\"risk\":\"$risk\"}" "${LAMBOOT_BACKUP_REF:-null}"
             FIXES_APPLIED=$((FIXES_APPLIED + 1))
         else
             warn "failed: $desc"
-            record_action "$id" "$desc" "fail" "true" \
-                "{\"risk\":\"$risk\"}" "null"
+            record_action "$id" "$desc" "fail" "false" \
+                "{\"risk\":\"$risk\"}" "${LAMBOOT_BACKUP_REF:-null}"
             FIXES_FAILED=$((FIXES_FAILED + 1))
+            case "$STEP_RC" in 4|6|7) FAIL_RC="$STEP_RC" ;; esac
+            # A step that makes the ESP usable (check, mount) failing means the
+            # later steps would write somewhere else.
+            case "$id" in repair.esp.fsck|repair.esp.mount) skip_esp_writers=1 ;; esac
         fi
     done
+}
+
+# ── What a step repaired ─────────────────────────────────────────────────
+
+# _step_findings STEP-ID: the findings of this run that the step repairs.
+_step_findings() {
+    case "$1" in
+        repair.esp.mount) printf 'repair.esp.unmounted' ;;
+        repair.esp.fsck) printf 'repair.esp.fs_issues' ;;
+        repair.fstab.add_esp) printf 'repair.fstab.missing_esp' ;;
+        repair.fallback.install) printf 'repair.fallback.missing' ;;
+        repair.fallback.shim_files) printf 'repair.fallback.shim_files' ;;
+        repair.fallback.restore_shim) printf 'repair.fallback.bare_lamboot repair.fallback.foreign' ;;
+        repair.fallback.replace_with_lamboot) printf 'repair.fallback.foreign' ;;
+        repair.nvram.create_lamboot) printf 'repair.nvram.no_entries' ;;
+        repair.nvram.set_bootorder) printf 'repair.nvram.bootorder_unset' ;;
+        repair.nvram.set_first) printf 'repair.nvram.lamboot_not_first' ;;
+        repair.nvram.add_lamboot_entry) printf 'repair.nvram.lamboot_entry' ;;
+        repair.lamboot.reset_crash) printf 'repair.lamboot.crash_loop' ;;
+        repair.lamboot.reset_state) printf 'repair.lamboot.stuck_booting' ;;
+        repair.lamboot.enable_mark_success) printf 'repair.lamboot.mark_success_disabled' ;;
+        repair.offline.regen_bls) printf 'repair.offline.no_boot_entries' ;;
+    esac
+}
+
+# _mark_repaired STEP-ID: the step's findings are no longer true, so they stay
+# in the report as repaired history: info, pass, with what was found.
+_mark_repaired() {
+    local fs=$'\x1f' want i id cat sev status title msg rest head was
+    want=" $(_step_findings "$1") "
+    for i in "${!LAMBOOT_FINDING_ADVICE[@]}"; do
+        id="${LAMBOOT_FINDING_ADVICE[$i]%%"$fs"*}"
+        [[ "$want" == *" $id "* ]] || continue
+        rest="${LAMBOOT_FINDING_RECORDS[$i]}"
+        cat="${rest%%"$fs"*}";    rest="${rest#*"$fs"}"
+        sev="${rest%%"$fs"*}";    rest="${rest#*"$fs"}"
+        status="${rest%%"$fs"*}"; rest="${rest#*"$fs"}"
+        title="${rest%%"$fs"*}";  msg="${rest#*"$fs"}"
+        [[ "$status" == fail || "$status" == warn ]] || continue
+        was="Found (${sev}) and repaired in this run. "
+        head="{\"id\":\"$(json_escape "$id")\",\"category\":\"$(json_escape "$cat")\",\"severity\":"
+        LAMBOOT_JSON_FINDINGS="${LAMBOOT_JSON_FINDINGS/"$head\"$sev\",\"status\":\"$status\",\"title\":\"$(json_escape "$title")\",\"message\":\""/"$head\"info\",\"status\":\"pass\",\"title\":\"$(json_escape "Repaired: $title")\",\"message\":\"$was"}"
+        LAMBOOT_FINDING_RECORDS[i]="${cat}${fs}info${fs}pass${fs}Repaired: ${title}${fs}${was}${msg}"
+        LAMBOOT_FINDING_ADVICE[i]="${id}${fs}info${fs}pass${fs}${fs}${fs}${fs}${fs}"
+    done
+}
+
+# _problem_left: 0 when a critical or error problem is still listed as failed.
+_problem_left() {
+    local fs=$'\x1f' rec
+    for rec in ${LAMBOOT_FINDING_RECORDS[@]+"${LAMBOOT_FINDING_RECORDS[@]}"}; do
+        [[ "$rec" == *"${fs}critical${fs}fail${fs}"* || "$rec" == *"${fs}error${fs}fail${fs}"* ]] && return 0
+    done
+    return 1
+}
+
+# _warned: a check found something short of an error that is still so.
+_warned() {
+    local fs=$'\x1f' rec
+    for rec in ${LAMBOOT_FINDING_RECORDS[@]+"${LAMBOOT_FINDING_RECORDS[@]}"}; do
+        [[ "$rec" == *"${fs}warning${fs}fail${fs}"* || "$rec" == *"${fs}warning${fs}warn${fs}"* ]] && return 0
+    done
+    return 1
+}
+
+# _run_is_scoped: the command line asked for part of the repairs.
+_run_is_scoped() {
+    (( ${#OPT_CATEGORIES[@]} )) || [[ $OPT_FIX_FSTAB_ONLY -eq 1 || $OPT_RESET_COUNTER -eq 1 || -n "$OPT_FINDING" ]]
 }
 
 # ── Phase 5: Verify ──────────────────────────────────────────────────────
 
 verify_repairs() {
-    info "Phase 5 — Verify"
+    info "Phase 5: Verify"
 
     [[ $FIXES_APPLIED -eq 0 ]] && [[ $LAMBOOT_DRY_RUN -eq 0 ]] && return 0
 
     local pass=0 fail=0
 
-    # ESP mounted
     if [[ $LAMBOOT_OFFLINE_ACTIVE -eq 0 ]]; then
         local current_esp
         current_esp=$(detect_esp 2>/dev/null || true)
@@ -838,34 +1842,27 @@ verify_repairs() {
         fi
     fi
 
-    # Fallback loader
     if [[ -n "$ESP_MOUNT" ]]; then
-        if [[ -f "${ESP_MOUNT}/EFI/BOOT/BOOTX64.EFI" ]] || [[ -f "${ESP_MOUNT}/EFI/BOOT/bootx64.efi" ]]; then
+        if [[ -n "$(_ci_find "${ESP_MOUNT}/EFI/BOOT" BOOTX64.EFI)" ]]; then
             pass=$((pass + 1))
             verbose "verify: fallback loader present"
         fi
     fi
 
-    # Boot entries
-    if [[ $LAMBOOT_OFFLINE_ACTIVE -eq 0 ]] && [[ -d /sys/firmware/efi ]] && command -v efibootmgr >/dev/null 2>&1; then
+    if [[ $LAMBOOT_OFFLINE_ACTIVE -eq 0 ]] && _firmware_is_uefi && command -v efibootmgr >/dev/null 2>&1; then
         local n
         n=$(efibootmgr 2>/dev/null | grep -cE '^Boot[0-9A-Fa-f]{4}' || true)
-        [[ -z "$n" ]] && n=0
+        [[ "$n" =~ ^[0-9]+$ ]] || n=0
         if [[ "$n" -gt 0 ]]; then
             pass=$((pass + 1))
             verbose "verify: $n UEFI boot entries in NVRAM"
         fi
     fi
 
-    # LamBoot state
-    local state_var="/sys/firmware/efi/efivars/LamBootState-4c414d42-4f4f-5400-0000-000000000001"
-    if [[ -r "$state_var" ]]; then
-        local state
-        state=$(od -An -t u1 -j4 -N1 "$state_var" 2>/dev/null | tr -d ' ' || printf '0')
-        if [[ "$state" == "2" ]]; then
-            pass=$((pass + 1))
-            verbose "verify: LamBoot state BootedOK"
-        fi
+    local state_pair
+    if state_pair=$(lamboot_boot_state) && [[ "${state_pair%% *}" == "2" ]]; then
+        pass=$((pass + 1))
+        verbose "verify: LamBoot state BootedOK"
     fi
 
     emit_finding "repair.verify.summary" "repair" "info" "pass" \
@@ -874,10 +1871,503 @@ verify_repairs() {
         '{}'
 }
 
+# ── The ESP's saved tree, for rollback ───────────────────────────────────
+#
+# A run that writes to the ESP saves the ESP's tree beside the file backup
+# before its first change (esp_snapshot_save), and afterwards lists the paths
+# the run created (the ESP now, minus the saved tree), so that rollback removes
+# exactly those and never a file it can't account for.
+
+ESP_SNAPSHOT_TAKEN=0
+
+_plan_writes_esp() {
+    local i
+    for i in "${!PLAN_IDS[@]}"; do
+        risk_tier_ok "${PLAN_RISKS[$i]}" || continue
+        [[ "${PLAN_WRITES[$i]}" == 1 ]] && return 0
+    done
+    return 1
+}
+
+_snapshot_esp_before_changes() {
+    _plan_writes_esp || return 0
+    [[ -n "$ESP_MOUNT" && -d "$ESP_MOUNT" && -n "$LAMBOOT_BACKUP_REF" ]] || return 0
+    local rc=0
+    esp_snapshot_save "$ESP_MOUNT" "$LAMBOOT_BACKUP_REF/esp" || rc=$?
+    (( rc == 0 )) || die_unsafe "the ESP couldn't be saved first (esp_snapshot_save exited $rc), so nothing was changed"
+    ESP_SNAPSHOT_TAKEN=1
+    if (( ! LAMBOOT_OFFLINE_ACTIVE )); then
+        printf '%s\n' "$ESP_MOUNT" > "$LAMBOOT_BACKUP_REF/esp-mount" \
+            || die_unsafe "can't write $LAMBOOT_BACKUP_REF/esp-mount, so nothing was changed"
+    fi
+}
+
+# _record_created_files: the paths on the ESP that the saved tree doesn't have.
+_record_created_files() {
+    local dir="$LAMBOOT_BACKUP_REF"
+    # The firmware's listing after the run, so rollback can tell the entries the
+    # run made from entries made later by someone else.
+    if [[ -n "$dir" && -f "$dir/nvram-efibootmgr.txt" ]] && command -v efibootmgr >/dev/null 2>&1; then
+        efibootmgr -v > "$dir/nvram-after.txt" 2>/dev/null || rm -f -- "$dir/nvram-after.txt"
+    fi
+    (( ESP_SNAPSHOT_TAKEN )) || return 0
+    comm -13 \
+        <(awk -F'\t' 'NR > 1 && ($1 == "F" || $1 == "D") { print $5 }' "$dir/esp/esp-manifest.tsv" | LC_ALL=C sort) \
+        <(cd "$ESP_MOUNT" && find . -mindepth 1 -printf '%P\n' 2>/dev/null | LC_ALL=C sort) \
+        > "$dir/esp-created.list" 2>/dev/null || true
+}
+
+# ── Rollback ─────────────────────────────────────────────────────────────
+
+# _rollback_dir ID: print the backup directory of the run to undo. ID is empty
+# (the newest repair backup), a run id, or the directory itself. Exit 1 when
+# there is no repair backup, 2 for an argument of the wrong shape, 3 when the
+# directory isn't a private backup directory of this user.
+_rollback_dir() {
+    local id="$1" root dir
+    if [[ "$id" != /* ]]; then
+        if declare -F backup_root_dir >/dev/null; then root=$(backup_root_dir) || return 2
+        else root=$(_lamboot_backup_root) || return 2; fi
+    fi
+    if [[ -z "$id" ]]; then
+        # The newest repair run. A rollback's own backup is named lamboot-repair-rollback-ID,
+        # which is not a run id after the dash, so it is never taken for a run.
+        local cand
+        while IFS= read -r cand; do
+            if ! { validate_run_id "${cand##*/lamboot-repair-}" && backup_dir_validate "$cand"; }; then continue; fi
+            printf '%s' "$cand"
+            return 0
+        done < <(ls -dt "$root"/lamboot-repair-* 2>/dev/null)
+        return 1
+    fi
+    if [[ "$id" == /* ]]; then
+        dir="${id%/}"
+    elif validate_run_id "$id"; then
+        dir="$root/lamboot-repair-$id"
+    else
+        return 2
+    fi
+    [[ "$(basename -- "$dir")" == lamboot-repair-* ]] || return 2
+    backup_dir_validate "$dir" || return 3
+    printf '%s' "$dir"
+}
+
+# _rollback_absent DIR: the paths the run's steps could change that didn't exist
+# when it began (MANIFEST.json "absent"); a name with a backslash is skipped.
+_rollback_absent() {
+    awk '/^  "absent": \[/ {
+        sub(/^  "absent": \[/, ""); sub(/\]$/, "")
+        n = split($0, a, /","/)
+        for (i = 1; i <= n; i++) { v = a[i]; gsub(/^"|"$/, "", v); if (v != "" && v !~ /\\/) print v }
+    }' "$1/MANIFEST.json"
+}
+
+# _restore_file SRC DST: replace DST with SRC through the library's atomic
+# copy (the mode and owner of DST are kept), then read it back.
+_restore_file() {
+    if _lamboot_is_block "$2"; then
+        # A device node is written in place and read back; renaming a file over
+        # it would replace the device with a plain file.
+        dd if="$1" of="$2" conv=notrunc,fsync status=none 2>/dev/null \
+            && cmp -s -n "$(stat -c %s -- "$1")" -- "$1" "$2"
+        return
+    fi
+    replace_file_atomically "$1" "$2" && cmp -s -- "$1" "$2"
+}
+
+# _name_is_safe_relpath PATH: a relative path with no empty, . or .. component and no control character.
+_name_is_safe_relpath() {
+    local p="$1" part
+    [[ -n "$p" && "$p" != /* && "$p" != *[[:cntrl:]]* ]] || return 1
+    local IFS=/
+    for part in $p; do [[ -n "$part" && "$part" != . && "$part" != .. ]] || return 1; done
+}
+
+# _rollback_remove_created ESP LIST: remove the paths the run created, deepest
+# first; a directory only when it's empty. Nothing outside the list, and
+# nothing whose directory resolves outside the ESP.
+_rollback_remove_created() {
+    local esp="$1" list="$2" rel path real_esp real_dir
+    real_esp=$(realpath -e -- "$esp") || return 1
+    while IFS= read -r rel; do
+        _name_is_safe_relpath "$rel" || continue
+        path="$esp/$rel"
+        [[ -e "$path" || -L "$path" ]] || continue
+        real_dir=$(realpath -e -- "$(dirname -- "$path")" 2>/dev/null) || continue
+        case "$real_dir" in
+            "$real_esp"|"$real_esp"/*) ;;
+            *) warn "not removing $(terminal_safe "$path"): it resolves outside the ESP"; continue ;;
+        esac
+        if [[ -d "$path" && ! -L "$path" ]]; then rmdir -- "$path" 2>/dev/null || true
+        else rm -f -- "$path"; fi
+    done < <(LC_ALL=C sort -r -- "$list")
+}
+
+# _boot_entry_label LISTING NUMBER: the label of Boot<NUMBER> in an efibootmgr listing.
+_boot_entry_label() {
+    awk -v n="$2" '$1 ~ "^Boot" n "\\*?$" { l = $0; sub(/^Boot[0-9A-Fa-f]+\*? +/, "", l); sub(/\t.*/, "", l); print l; exit }' <<< "$1"
+}
+
+# _image_restore_target DIR: set IMAGE_DEV to the partition the run's image was
+# saved from, after checking that the image verifies and the partition is that
+# one still (size and PARTUUID). IMAGE_WHY says why not.
+IMAGE_DEV=""
+_image_restore_target() {
+    local snap="$1/esp" size pu got have
+    esp_snapshot_image_verify "$snap" || { IMAGE_WHY="the saved image doesn't verify"; return 1; }
+    IMAGE_DEV=$(_esp_snap_image_field "$snap" source)
+    size=$(_esp_snap_image_field "$snap" size_bytes)
+    pu=$(_esp_snap_image_field "$snap" partuuid)
+    [[ "$IMAGE_DEV" == /* && -e "$IMAGE_DEV" ]] || { IMAGE_WHY="the partition the image was saved from (${IMAGE_DEV:-none recorded}) isn't there"; return 1; }
+    have=$(_lamboot_device_size "$IMAGE_DEV") || { IMAGE_WHY="the size of $IMAGE_DEV can't be read"; return 1; }
+    [[ "$have" == "$size" ]] || { IMAGE_WHY="$IMAGE_DEV is $have bytes and the image was saved from $size bytes: not the same partition"; return 1; }
+    [[ -n "$pu" ]] || { IMAGE_WHY="the image records no PARTUUID, so the partition can't be shown to be the same"; return 1; }
+    got=$(blkid -p -s PART_ENTRY_UUID -o value -- "$IMAGE_DEV" 2>/dev/null || true)
+    [[ "${got,,}" == "$pu" ]] || { IMAGE_WHY="$IMAGE_DEV has PARTUUID '${got:-none}' and the image was saved from '$pu': not the same partition"; return 1; }
+}
+
+_image_restore_refused() {
+    emit_finding "repair.rollback.image_refused" "repair_rollback" "error" "fail" \
+        "The ESP image was not restored" "$1; nothing was changed." "{}" '{}'
+    warn "$1; nothing was changed"
+}
+
+# _note_fsck_not_undone DIR: a plain rollback doesn't undo the filesystem repair.
+_note_fsck_not_undone() {
+    local cmd="sudo lamboot-repair rollback $1 --restore-image"
+    info "Not undone: the filesystem repair (fsck.fat -a). To put the ESP partition back as it was before it, which discards everything written to it since: $cmd"
+    emit_finding "repair.rollback.fsck_not_undone" "repair_rollback" "info" "skip" \
+        "The filesystem repair is not undone" \
+        "This run saved an image of the ESP before fsck.fat -a. rollback restores it only with --restore-image, because that discards everything written to the ESP since the run." \
+        "{}" "$(_remediation_json "repair.rollback.fsck_not_undone" "Restore the saved partition image" "$cmd")"
+}
+
+# _restore_esp_image DIR MOUNTPOINT: write the image back. MOUNTPOINT is where
+# the partition is mounted now, or empty. The files as they are now were saved
+# into this rollback's backup first. Exits when nothing could be written.
+_restore_esp_image() {
+    local dir="$1" mp="$2" opts="" rc=0
+    if [[ -n "$mp" ]]; then
+        opts=$(findmnt -n -o OPTIONS --target "$mp" 2>/dev/null || true)
+        esp_snapshot_save "$mp" "$LAMBOOT_BACKUP_REF/esp" \
+            || die_unsafe "the ESP's current state couldn't be saved first, so nothing was changed"
+        if [[ -z "$opts" ]] || ! umount -- "$mp"; then
+            _image_restore_refused "$mp couldn't be unmounted (is something using it?)"
+            lamboot_finish_report "$EXIT_UNSAFE"
+        fi
+    fi
+    esp_snapshot_image_restore "$dir/esp" "$IMAGE_DEV" || rc=$?
+    if [[ -n "$mp" ]] && ! mount -t vfat -o "$opts" -- "$IMAGE_DEV" "$mp"; then
+        _esp_left_unmounted "$IMAGE_DEV" "$mp" "$opts"
+    fi
+    case "$rc" in
+        0) ;;
+        4|7) _image_restore_refused "the image can't be written to $IMAGE_DEV"; lamboot_finish_report "$rc" ;;
+        *) return 1 ;;
+    esac
+    success "restored the ESP partition $IMAGE_DEV from its image"
+    record_action "repair.rollback.image" "$IMAGE_DEV" "ok" "true" '{}' "$LAMBOOT_BACKUP_REF"
+    emit_finding "repair.rollback.image_restored" "repair_rollback" "info" "pass" \
+        "Restored the ESP partition from the image saved before the filesystem repair" \
+        "$IMAGE_DEV reads back as the image. The files the ESP held before this rollback are in $LAMBOOT_BACKUP_REF." \
+        "{\"device\":\"$(json_escape "$IMAGE_DEV")\"}" '{}'
+}
+
+# _rollback_nvram_plan DIR: fill NV_DELETE (entry numbers the run created that
+# carry the label LamBoot) and NV_ORDER (the BootOrder to put back, "-" for none)
+# from the listing the backup saved and the listing now.
+# NV_SKIPPED is why the firmware's entries can't be read or changed, when the
+# run changed them; the rest of the rollback still runs.
+NV_DELETE=()
+NV_ORDER=""
+NV_SKIPPED=""
+_efivars_available() { [[ -d /sys/firmware/efi/efivars ]]; }
+_rollback_nvram_plan() {
+    local dir="$1" old after cur="" n old_order after_order cur_order
+    NV_DELETE=(); NV_ORDER=""; NV_SKIPPED=""
+    [[ -f "$dir/nvram-efibootmgr.txt" && -f "$dir/nvram-after.txt" ]] || return 0
+    if ! _firmware_is_uefi; then
+        NV_SKIPPED="this system was booted under BIOS"
+    elif ! _efivars_available; then
+        NV_SKIPPED="the firmware variables (efivarfs) are not mounted"
+    elif ! command -v efibootmgr >/dev/null 2>&1; then
+        NV_SKIPPED="efibootmgr isn't installed"
+    elif ! cur=$(efibootmgr -v 2>/dev/null); then
+        NV_SKIPPED="efibootmgr -v failed"
+    fi
+    [[ -z "$NV_SKIPPED" ]] || return 0
+    old=$(cat -- "$dir/nvram-efibootmgr.txt")
+    after=$(cat -- "$dir/nvram-after.txt")
+    old_order=$(awk -F: '/^BootOrder:/ { gsub(/ /, "", $2); print $2; exit }' <<< "$old")
+    after_order=$(awk -F: '/^BootOrder:/ { gsub(/ /, "", $2); print $2; exit }' <<< "$after")
+    cur_order=$(awk -F: '/^BootOrder:/ { gsub(/ /, "", $2); print $2; exit }' <<< "$cur")
+    # An entry the run made: in the listing after it, not in the one before,
+    # still there and still called LamBoot.
+    while IFS= read -r n; do
+        [[ -n "$n" ]] || continue
+        grep -qE "^Boot${n}\*? " <<< "$old" && continue
+        grep -qE "^Boot${n}\*? " <<< "$cur" || continue
+        [[ "$(_boot_entry_label "$cur" "$n")" == LamBoot ]] && NV_DELETE+=("$n")
+    done < <(grep -oE '^Boot[0-9A-Fa-f]{4}' <<< "$after" | awk '{ sub(/^Boot/, ""); print }')
+    # The order is put back only when nobody has changed it since the run.
+    if [[ "$cur_order" == "$after_order" && "$old_order" != "$after_order" ]]; then
+        NV_ORDER="${old_order:--}"
+    fi
+}
+
+do_rollback() {
+    require_root
+    local dir rc=0 run
+    dir=$(_rollback_dir "$OPT_ROLLBACK_ID") || rc=$?
+    case "$rc" in
+        0) ;;
+        1) emit_finding "repair.rollback.no_backup" "repair_rollback" "info" "skip" \
+               "No repair run to roll back" "There is no backup directory of a repair run." "{}" '{}'
+           info "No repair backup found; nothing to roll back."
+           lamboot_finish_report "$EXIT_NOOP" ;;
+        2) die_usage "rollback takes a run id, or the path of a backup directory named lamboot-repair-ID: $(terminal_safe "$OPT_ROLLBACK_ID")" ;;
+        *) die_unsafe "$(terminal_safe "$OPT_ROLLBACK_ID") isn't a private repair backup directory owned by this user" ;;
+    esac
+    run="${dir##*/lamboot-repair-}"
+    backup_dir_verify "$dir" \
+        || die_unsafe "the backup in $(terminal_safe "$dir") doesn't verify (a file changed, or the run didn't finish), so nothing was changed"
+
+    local has_image=0 do_image=0 image_mp=""
+    [[ -f "$dir/esp/esp-image.json" ]] && has_image=1
+    if (( OPT_RESTORE_IMAGE )); then
+        if (( ! has_image )); then
+            _image_restore_refused "this run saved no image of the ESP (it ran no filesystem repair)"
+            lamboot_finish_report "$EXIT_NOT_APPLICABLE"
+        fi
+        if ! _image_restore_target "$dir"; then
+            _image_restore_refused "$IMAGE_WHY"
+            lamboot_finish_report "$EXIT_UNSAFE"
+        fi
+        do_image=1
+        image_mp=$(findmnt -rn -S "$IMAGE_DEV" -o TARGET 2>/dev/null | head -n 1 || true)
+    fi
+
+    local -a r_src=() r_dst=() r_gone=()
+    local esp="" f dst
+    [[ -f "$dir/esp-mount" ]] && esp=$(head -n 1 -- "$dir/esp-mount")
+    local have_esp=0
+    [[ -n "$esp" && -d "$esp" && -f "$dir/esp/esp-manifest.tsv" ]] && have_esp=1
+    while IFS= read -r -d '' f; do
+        dst="${f#"$dir/files"}"
+        if ! { _name_is_plain "$dst" && [[ "$dst" == /* ]]; }; then
+            warn "not restoring $(terminal_safe "$dst"): an unusual name"; continue
+        fi
+        (( have_esp )) && [[ "$dst" == "$esp"/* ]] && continue
+        # The image covers every file on the ESP.
+        (( do_image )) && [[ -n "$image_mp" && "$dst" == "$image_mp"/* ]] && continue
+        [[ -f "$dst" ]] && cmp -s -- "$f" "$dst" && continue
+        r_src+=("$f"); r_dst+=("$dst")
+    done < <(find "$dir/files" -type f -print0 2>/dev/null | LC_ALL=C sort -z)
+    while IFS= read -r f; do
+        if ! { [[ "$f" == /* && "$f" != *'/../'* && "$f" != */.. ]] && _name_is_plain "$f"; }; then continue; fi
+        (( do_image )) && [[ -n "$image_mp" && "$f" == "$image_mp"/* ]] && continue
+        [[ -f "$f" || -L "$f" ]] && r_gone+=("$f")
+    done < <(_rollback_absent "$dir")
+
+    local esp_restore=0 esp_created=0 created_list="$dir/esp-created.list"
+    (( do_image )) && have_esp=0
+    if (( have_esp )); then
+        local rrc=0
+        esp_snapshot_restore "$dir/esp" "$esp" --dry-run || rrc=$?
+        (( rrc == 0 )) || die_unsafe "the saved ESP tree in $(terminal_safe "$dir/esp") can't be restored here (esp_snapshot_restore exited $rrc), so nothing was changed"
+        esp_restore=${#ESP_SNAPSHOT_RESTORED[@]}
+        if [[ -f "$created_list" ]]; then
+            while IFS= read -r f; do
+                _name_is_safe_relpath "$f" && [[ -e "$esp/$f" || -L "$esp/$f" ]] && esp_created=$((esp_created + 1))
+            done < "$created_list"
+        fi
+    fi
+    _rollback_nvram_plan "$dir"
+    if [[ -n "$NV_SKIPPED" ]]; then
+        warn "the firmware's boot entries can't be read or changed: $NV_SKIPPED. Everything else is rolled back; what the run changed in the firmware stays. Run this rollback again from a UEFI boot to undo it."
+        emit_finding "repair.rollback.nvram_unavailable" "repair_rollback" "warning" "warn" \
+            "The firmware's boot entries are left as they are" \
+            "They can't be read or changed: $NV_SKIPPED. The rest of the rollback runs." \
+            "$(json_object "reason=$NV_SKIPPED")" \
+            "$(remediation_json "repair.rollback.nvram_unavailable" "Run the same rollback from a UEFI boot with efibootmgr installed")"
+    fi
+
+    local total=$(( ${#r_src[@]} + ${#r_gone[@]} + esp_restore + esp_created + ${#NV_DELETE[@]} ))
+    [[ -n "$NV_ORDER" ]] && total=$((total + 1))
+    total=$((total + do_image))
+    printf '\nRollback of repair run %s:\n\n' "$run" >&2
+    (( do_image )) && printf '  overwrite the ESP partition %s with the image saved before the filesystem repair (everything written to it since is discarded)\n' "$(terminal_safe "$IMAGE_DEV")" >&2
+    for f in "${r_dst[@]+"${r_dst[@]}"}"; do printf '  restore %s\n' "$(terminal_safe "$f")" >&2; done
+    for f in "${r_gone[@]+"${r_gone[@]}"}"; do printf '  remove %s (the run created it)\n' "$(terminal_safe "$f")" >&2; done
+    if (( esp_restore )); then
+        for f in "${ESP_SNAPSHOT_RESTORED[@]}"; do printf '  restore ESP file %s\n' "$(terminal_safe "$f")" >&2; done
+    fi
+    if (( esp_created )); then
+        while IFS= read -r f; do
+            _name_is_safe_relpath "$f" && [[ -e "$esp/$f" || -L "$esp/$f" ]] && printf '  remove ESP path %s (the run created it)\n' "$(terminal_safe "$f")" >&2
+        done < "$created_list"
+    fi
+    if (( have_esp )) && (( ${#ESP_SNAPSHOT_EXTRA[@]} )); then
+        if (( OPT_PRUNE )); then
+            for f in "${ESP_SNAPSHOT_EXTRA[@]}"; do printf '  remove ESP file %s (not in the saved tree, --prune)\n' "$(terminal_safe "$f")" >&2; done
+            total=$((total + ${#ESP_SNAPSHOT_EXTRA[@]}))
+        else
+            printf '  keep %d ESP file(s) that are newer than the run (--prune removes them)\n' "${#ESP_SNAPSHOT_EXTRA[@]}" >&2
+        fi
+    fi
+    for f in "${NV_DELETE[@]+"${NV_DELETE[@]}"}"; do printf '  delete boot entry Boot%s (LamBoot, created by the run)\n' "$f" >&2; done
+    [[ -n "$NV_ORDER" ]] && printf '  set BootOrder to %s\n' "$([[ "$NV_ORDER" == - ]] && printf '(unset, as it was)' || printf '%s' "$NV_ORDER")" >&2
+    printf '\n' >&2
+    (( has_image && ! do_image )) && _note_fsck_not_undone "$dir"
+
+    if (( total == 0 )) && [[ -n "$NV_SKIPPED" ]]; then
+        info "No file to restore; only the firmware entries differ, and they were left."
+        lamboot_finish_report "$EXIT_NOOP"
+    fi
+    if (( total == 0 )); then
+        emit_finding "repair.rollback.nothing" "repair_rollback" "info" "skip" \
+            "Nothing to roll back" "Everything the run changed is already as it was before the run." "{}" '{}'
+        info "Already as it was before the run; nothing to restore."
+        lamboot_finish_report "$EXIT_NOOP"
+    fi
+    if [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
+        (( do_image )) && printf 'DRY-RUN: would ask for the word "overwrite"\n' >&2
+        printf 'DRY-RUN: nothing was changed\n' >&2
+        lamboot_finish_report "$EXIT_OK"
+    fi
+
+    local crc=0
+    confirm_explicit "ROLL BACK REPAIR RUN $run" "rollback" || crc=$?
+    if (( crc != 0 )); then
+        info "Aborted by user"
+        lamboot_finish_report "$EXIT_ABORT"
+    fi
+    # Overwriting the partition goes further than the rollback named, so no
+    # flag answers it.
+    if (( do_image )) && ! confirm_destructive "OVERWRITE THE ESP PARTITION $IMAGE_DEV WITH ITS SAVED IMAGE" "overwrite"; then
+        info "Aborted by user"
+        lamboot_finish_report "$EXIT_ABORT"
+    fi
+    acquire_run_lock "lamboot-repair rollback"
+
+    local -a save_paths=()
+    for f in "${r_dst[@]+"${r_dst[@]}"}" "${r_gone[@]+"${r_gone[@]}"}"; do [[ -e "$f" || -L "$f" ]] && save_paths+=("$f"); done
+    local nv_flag=()
+    (( ${#NV_DELETE[@]} )) || [[ -n "$NV_ORDER" ]] && nv_flag=(--nvram)
+    if (( ${#save_paths[@]} + ${#nv_flag[@]} > 0 )); then
+        backup_before_mutation repair-rollback "${save_paths[@]+"${save_paths[@]}"}" "${nv_flag[@]+"${nv_flag[@]}"}"
+    fi
+    if (( esp_restore + esp_created > 0 )); then
+        [[ -n "$LAMBOOT_BACKUP_REF" ]] || backup_before_mutation repair-rollback
+        esp_snapshot_save "$esp" "$LAMBOOT_BACKUP_REF/esp" \
+            || die_unsafe "the ESP's current state couldn't be saved first, so nothing was changed"
+        ESP_MOUNT="$esp"
+        _capture_esp_state
+        esp_make_writable "$ESP_MOUNT" || die "can't remount the ESP read-write; nothing was changed"
+    fi
+
+    local done_n=0 failed=0 i
+    if (( do_image )); then
+        [[ -n "$LAMBOOT_BACKUP_REF" ]] || backup_before_mutation repair-rollback
+        # First, so that a busy partition stops the rollback with nothing done.
+        if _restore_esp_image "$dir" "$image_mp"; then done_n=$((done_n + 1)); else failed=$((failed + 1)); fi
+    fi
+    for i in "${!r_src[@]}"; do
+        if _restore_file "${r_src[$i]}" "${r_dst[$i]}"; then
+            success "restored ${r_dst[$i]}"
+            record_action "repair.rollback.file" "${r_dst[$i]}" "ok" "true" '{}' "$LAMBOOT_BACKUP_REF"
+            done_n=$((done_n + 1))
+        else
+            warn "couldn't restore ${r_dst[$i]}"
+            record_action "repair.rollback.file" "${r_dst[$i]}" "fail" "false" '{}' "$LAMBOOT_BACKUP_REF"
+            failed=$((failed + 1))
+        fi
+    done
+    for f in "${r_gone[@]+"${r_gone[@]}"}"; do
+        if rm -f -- "$f"; then
+            success "removed $f"
+            record_action "repair.rollback.remove" "$f" "ok" "true" '{}' "$LAMBOOT_BACKUP_REF"
+            done_n=$((done_n + 1))
+        else
+            failed=$((failed + 1))
+        fi
+    done
+    if (( have_esp && esp_restore + esp_created + ${#ESP_SNAPSHOT_EXTRA[@]} > 0 )); then
+        local -a prune=()
+        (( OPT_PRUNE )) && prune=(--prune)
+        local erc=0
+        esp_snapshot_restore "$dir/esp" "$esp" "${prune[@]+"${prune[@]}"}" || erc=$?
+        if (( erc == 0 )); then
+            success "restored the ESP's saved tree ($esp_restore file(s))"
+            record_action "repair.rollback.esp" "$esp" "ok" "true" "{\"restored\":${esp_restore}}" "$LAMBOOT_BACKUP_REF"
+            done_n=$((done_n + esp_restore))
+        else
+            warn "restoring the ESP's saved tree failed (exit $erc)"
+            record_action "repair.rollback.esp" "$esp" "fail" "false" '{}' "$LAMBOOT_BACKUP_REF"
+            failed=$((failed + 1))
+        fi
+        if [[ -f "$created_list" ]]; then
+            _rollback_remove_created "$esp" "$created_list"
+            done_n=$((done_n + esp_created))
+        fi
+    fi
+    for f in "${NV_DELETE[@]+"${NV_DELETE[@]}"}"; do
+        if lamboot_run efibootmgr -B -b "$f" --quiet; then done_n=$((done_n + 1)); else failed=$((failed + 1)); fi
+    done
+    if [[ -n "$NV_ORDER" ]]; then
+        if [[ "$NV_ORDER" == - ]]; then lamboot_run efibootmgr -O --quiet && done_n=$((done_n + 1)) || failed=$((failed + 1))
+        else lamboot_run efibootmgr -o "$NV_ORDER" --quiet && done_n=$((done_n + 1)) || failed=$((failed + 1)); fi
+    fi
+
+    emit_finding "repair.rollback.done" "repair_rollback" "info" "pass" \
+        "Rolled back repair run $run" "$done_n change(s) undone, $failed failed." \
+        "{\"run\":\"$(json_escape "$run")\",\"undone\":${done_n},\"failed\":${failed}}" '{}'
+    if (( failed )); then
+        warn "Rolled back $done_n change(s); $failed failed"
+        lamboot_finish_report "$([[ $done_n -gt 0 ]] && printf '%s' "$EXIT_PARTIAL" || printf '%s' "$EXIT_ERROR")"
+    fi
+    success "Rolled back repair run $run ($done_n change(s))"
+    lamboot_finish_report "$EXIT_OK"
+}
+
 # ── Main flow ────────────────────────────────────────────────────────────
+
+# _plan_backup_paths: every file a step that will run may change, one per line.
+_plan_backup_paths() {
+    local i p
+    local -a paths
+    for i in "${!PLAN_IDS[@]}"; do
+        risk_tier_ok "${PLAN_RISKS[$i]}" || continue
+        [[ -n "${PLAN_BACKUP[$i]}" ]] || continue
+        IFS="$US" read -r -a paths <<< "${PLAN_BACKUP[$i]}"
+        for p in "${paths[@]}"; do printf '%s\n' "$p"; done
+    done | LC_ALL=C sort -u
+}
+
+# _plan_changes_nvram: 0 when a step that will run changes firmware variables
+# (the backup then saves the efibootmgr listing too).
+_plan_changes_nvram() {
+    local i
+    for i in "${!PLAN_IDS[@]}"; do
+        risk_tier_ok "${PLAN_RISKS[$i]}" || continue
+        [[ "${PLAN_ARGV[$i]}" == _act_nvram_* ]] && return 0
+    done
+    return 1
+}
+
+# _need_programs: without these the ESP can't be found or identified, and every
+# later answer would be about the wrong thing.
+_need_programs() {
+    local p
+    for p in findmnt lsblk blkid; do
+        esp_snapshot_need "$p" "to find the ESP" || exit 7
+    done
+}
 
 do_repair() {
     require_root
+    _need_programs
+    acquire_run_lock "lamboot-repair"
 
     if [[ $LAMBOOT_OFFLINE_ACTIVE -eq 1 ]]; then
         diagnose_offline || true
@@ -885,34 +2375,56 @@ do_repair() {
         diagnose_online || true
     fi
 
+    _plan_filter
     show_plan
 
     local count=${#PLAN_IDS[@]}
     if [[ $count -eq 0 ]]; then
-        info "No repair actions needed — system appears healthy."
-        emit_json "$EXIT_NOOP"
-        exit "$EXIT_NOOP"
+        if _problem_left && ! _run_is_scoped; then
+            info "No repair actions available for what was found."
+            lamboot_finish_report "$EXIT_PARTIAL"
+        fi
+        if [[ $LAMBOOT_OFFLINE_ACTIVE -eq 1 && -z "$LAMBOOT_OFFLINE_ROOT" ]]; then
+            warn "no repair is needed on the ESP; the rest of the system wasn't checked: ${LAMBOOT_OFFLINE_NO_ROOT:-no root filesystem was found on the target}"
+        elif _warned; then
+            info "No repair step applies to what was found; see the warnings below."
+        else
+            info "No repair actions needed: The system appears healthy."
+        fi
+        lamboot_finish_report "$EXIT_NOOP"
     fi
 
-    # Plan-only / dry-run: show and exit without executing
+    _plan_preflight
+
     if [[ $OPT_PLAN_ONLY -eq 1 ]] || [[ $LAMBOOT_DRY_RUN -eq 1 ]]; then
         info "Dry-run: plan shown, not executed"
-        execute_plan  # Dry-run branch inside records would-be actions
-        emit_json "$EXIT_OK"
-        exit "$EXIT_OK"
+        execute_plan
+        lamboot_finish_report "${DRY_RUN_RC:-0}"
     fi
 
-    # Confirm (phase 3)
     if ! phase_confirm; then
         info "Aborted by user"
-        emit_json "$EXIT_ABORT"
-        exit "$EXIT_ABORT"
+        lamboot_finish_report "$EXIT_ABORT"
     fi
 
-    # Execute (phase 4)
-    execute_plan
+    # Backup first: every file a step may change, before the first change. A
+    # backup that can't be made ends the run (exit 4) with nothing touched.
+    local backup_args=() p
+    while IFS= read -r p; do
+        [[ -n "$p" ]] || continue
+        if _lamboot_is_block "$p"; then backup_args+=(--device "$p"); else backup_args+=("$p"); fi
+    done < <(_plan_backup_paths)
+    if _plan_changes_nvram && _firmware_is_uefi && command -v efibootmgr >/dev/null 2>&1; then
+        backup_args+=(--nvram)
+    fi
+    if (( ${#backup_args[@]} > 0 )); then
+        backup_before_mutation repair "${backup_args[@]}"
+    fi
+    _snapshot_esp_before_changes
 
-    # Verify (phase 5)
+    _capture_esp_state
+    execute_plan
+    _record_created_files
     verify_repairs
 
     local exit_code="$EXIT_OK"
@@ -920,56 +2432,131 @@ do_repair() {
         exit_code="$EXIT_PARTIAL"
     elif [[ $FIXES_FAILED -gt 0 ]]; then
         exit_code="$EXIT_ERROR"
+        (( FAIL_RC )) && exit_code="$FAIL_RC"
+    elif [[ $FIXES_DECLINED -gt 0 && $FIXES_APPLIED -eq 0 ]]; then
+        exit_code="$EXIT_ABORT"
+    elif [[ $FIXES_NOOP -gt 0 && $FIXES_APPLIED -eq 0 ]]; then
+        exit_code="$EXIT_NOOP"
+    fi
+    if [[ "$exit_code" == "$EXIT_OK" ]] && _problem_left && ! _run_is_scoped; then
+        exit_code="$EXIT_PARTIAL"
     fi
 
-    success "Applied $FIXES_APPLIED of $count repair action(s); $FIXES_FAILED failed"
-    emit_json "$exit_code"
-    exit "$exit_code"
+    if [[ $FIXES_FAILED -gt 0 ]]; then
+        warn "Applied $FIXES_APPLIED of $count repair action(s); $FIXES_FAILED failed"
+    else
+        local noop_note=""
+        (( FIXES_NOOP )) && noop_note="; $FIXES_NOOP had nothing to do"
+        success "Applied $FIXES_APPLIED of $count repair action(s)${noop_note}"
+    fi
+    lamboot_finish_report "$exit_code"
 }
 
 # ── CLI ──────────────────────────────────────────────────────────────────
 
-parse_args() {
-    while [[ $# -gt 0 ]]; do
-        parse_common_flag "$1"
-        local rc=$?
-        case $rc in
-            1) shift; continue ;;
-            2) _register_subcommands; dispatch_help; exit 0 ;;
-            3) printf 'lamboot-repair %s (lamboot-tools %s)\n' \
-                "$LAMBOOT_TOOL_VERSION" "$LAMBOOT_TOOLKIT_VERSION"; exit 0 ;;
-            4) printf '{"$schema":"https://github.com/lamco-admin/lamboot-tools"}\n'; exit 0 ;;
-            5) shift
-               [[ $# -gt 0 ]] || die "--offline requires a disk path"
-               offline_setup "$1"
-               shift
-               continue ;;
-            0) ;;
-        esac
+REPAIR_ARGS=()
 
-        case "$1" in
-            --fix-fstab)    OPT_FIX_FSTAB_ONLY=1; shift ;;
-            --plan-only)    OPT_PLAN_ONLY=1; LAMBOOT_DRY_RUN=1; shift ;;
-            --risk-limit)   OPT_RISK_LIMIT="${2:-moderate}"; shift 2 ;;
-            --nvram)        [[ -n "${2:-}" ]] || die "--nvram requires a path"
-                            OPT_NVRAM_FILE="$2"; shift 2 ;;
-            help)           _register_subcommands
-                            if [[ -n "${2:-}" ]]; then
-                                dispatch_help "$2"
-                            else
-                                dispatch_help
-                            fi
-                            exit 0 ;;
-            repair)         shift ;;
-            -*)             die "unknown option: $1" ;;
-            *)              die "unknown argument: $1" ;;
-        esac
-    done
+# The handler lamboot_parse_args calls for every word that isn't a common flag.
+_repair_option() {
+    case "$1" in
+        --fix-fstab)  OPT_FIX_FSTAB_ONLY=1 ;;
+        --plan-only)  OPT_PLAN_ONLY=1; LAMBOOT_DRY_RUN=1 ;;
+        --interactive) OPT_INTERACTIVE=1 ;;
+        --reset-counter) OPT_RESET_COUNTER=1 ;;
+        --prune)      OPT_PRUNE=1 ;;
+        --restore-image) OPT_RESTORE_IMAGE=1 ;;
+        --category)
+            need_value "$@"
+            _add_categories "$2"
+            return 2 ;;
+        --finding)
+            need_value "$@"
+            _finding_steps "$2" >/dev/null || die_usage "unknown finding id: $2 (known: $(_finding_ids))"
+            OPT_FINDING="$2"
+            [[ "$2" == vm.lamboot_crash_counter ]] && OPT_RESET_COUNTER=1
+            return 2 ;;
+        --risk-limit)
+            need_value "$@"
+            case "$2" in
+                safe|moderate|destructive) OPT_RISK_LIMIT="$2" ;;
+                *) die_usage "invalid --risk-limit: $2 (use safe, moderate or destructive)" ;;
+            esac
+            return 2 ;;
+        --nvram)      need_value "$@"; OPT_NVRAM_FILE="$2"; return 2 ;;
+        --regen)
+            need_value "$@"
+            case "$2" in
+                auto|sandbox|writer) OPT_REGEN="$2" ;;
+                *) die_usage "invalid --regen: $2 (use auto, sandbox or writer)" ;;
+            esac
+            return 2 ;;
+        help)
+            if [[ -z "$OPT_SUBCOMMAND" ]]; then OPT_SUBCOMMAND="help"; else REPAIR_ARGS+=("$1"); fi ;;
+        repair|run)
+            if [[ "$OPT_SUBCOMMAND" == "help" ]]; then REPAIR_ARGS+=("$1"); elif [[ -z "$OPT_SUBCOMMAND" ]]; then OPT_SUBCOMMAND="repair"; fi ;;
+        preview)
+            if [[ "$OPT_SUBCOMMAND" == "help" ]]; then REPAIR_ARGS+=("$1")
+            elif [[ -z "$OPT_SUBCOMMAND" ]]; then OPT_SUBCOMMAND="repair"; OPT_PLAN_ONLY=1; LAMBOOT_DRY_RUN=1; fi ;;
+        rollback)
+            if [[ "$OPT_SUBCOMMAND" == "help" ]]; then REPAIR_ARGS+=("$1"); elif [[ -z "$OPT_SUBCOMMAND" ]]; then OPT_SUBCOMMAND="rollback"; fi ;;
+        *)
+            if [[ "$OPT_SUBCOMMAND" == "help" && "$1" != -* ]]; then
+                REPAIR_ARGS+=("$1"); return 1
+            fi
+            if [[ "$OPT_SUBCOMMAND" == "rollback" && "$1" != -* && -z "$OPT_ROLLBACK_ID" ]]; then
+                OPT_ROLLBACK_ID="$1"; return 1
+            fi
+            return 0 ;;
+    esac
+    return 1
+}
+
+parse_args() {
+    lamboot_parse_args _repair_option "$@"
+
+    if [[ "$OPT_SUBCOMMAND" == "help" ]]; then
+        _register_subcommands
+        if [[ ${#REPAIR_ARGS[@]} -gt 0 ]]; then
+            dispatch_help "${REPAIR_ARGS[0]}" || exit 1
+        else
+            dispatch_help
+        fi
+        exit 0
+    fi
+    [[ $OPT_RESTORE_IMAGE -eq 0 || "$OPT_SUBCOMMAND" == rollback ]] || die_usage "--restore-image belongs to rollback"
+    if [[ ${#LAMBOOT_POSITIONAL[@]} -gt 0 ]]; then
+        die_usage "unexpected argument after --: ${LAMBOOT_POSITIONAL[0]}"
+    fi
+    if [[ $OPT_INTERACTIVE -eq 1 && $LAMBOOT_AUTO -eq 1 ]]; then
+        die_usage "--interactive asks before each step and --auto asks about none; use one"
+    fi
+    if [[ "$OPT_SUBCOMMAND" == rollback && -n "$LAMBOOT_OFFLINE_DISK" ]]; then
+        die_not_applicable "rollback works on the running system's backups; for an offline guest restore the files from the backup directory by hand"
+    fi
+    if [[ -n "$LAMBOOT_OFFLINE_DISK" ]]; then
+        # A preview still reads the guest (inspect attaches read-only and
+        # changes nothing); a real run needs the ESP writable for the entries.
+        # An older library ignores the second word and attaches read-only.
+        offline_target_check "$LAMBOOT_OFFLINE_DISK"
+        if (( LAMBOOT_DRY_RUN )); then
+            offline_setup "$LAMBOOT_OFFLINE_DISK" inspect
+        else
+            offline_setup "$LAMBOOT_OFFLINE_DISK" rw-esp
+        fi
+    fi
 }
 
 main() {
     parse_args "$@"
-    do_repair
+    if [[ "$OPT_SUBCOMMAND" == rollback ]]; then
+        do_rollback
+    else
+        do_repair
+    fi
 }
 
-main "$@"
+# Run main only when this file is executed, not when a test sources it to
+# replace the root check and call the tool's own functions.
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi

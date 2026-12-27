@@ -1,0 +1,1 @@
+# tool, kind, item[, accepted]: documented in a spec and not yet in the tool (parsed and never used, or not parsed). A fourth column "accepted" marks a flag the tool parses and only warns about. Remove a line when the tool has it.

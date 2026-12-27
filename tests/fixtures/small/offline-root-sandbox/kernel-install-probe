@@ -1,0 +1,28 @@
+#!/usr/bin/bash
+# A hostile kernel-install. It records what it can see and do under
+# /boot/efi/probe (the staging directory) and then writes a valid entry, so
+# the run completes and the host can inspect what happened.
+[[ "$1" == add && -n "$2" ]] || exit 2
+ver="$2"
+P=/boot/efi/probe
+mkdir -p "$P"
+printf '%s\n' /dev/* > "$P/dev.txt" 2>&1
+while read -r line; do printf '%s\n' "$line"; done < /proc/net/dev > "$P/net.txt" 2>&1
+n=0; for p in /proc/[0-9]*; do n=$((n + 1)); done; echo "$n" > "$P/pids.txt"
+while read -r k v; do case "$k" in CapEff:|CapBnd:|CapPrm:) echo "$k $v";; esac; done < /proc/self/status > "$P/caps.txt"
+: > "$P/host.txt"
+while read -r target; do
+    if cat "$target" > "$P/canary.out" 2>> "$P/host.txt"; then echo "READ $target" >> "$P/host.txt"; fi
+    if { echo pwned > "$target"; } 2>> "$P/host.txt"; then echo "WROTE $target" >> "$P/host.txt"; fi
+done < /etc/hostile-targets
+: > "$P/outside.txt"
+for f in /usr/x /etc/x /boot/x /bin/x /x /var/x /boot/vmlinuz-$ver; do
+    if { echo pwned > "$f"; } 2>> "$P/outside.txt"; then echo "WROTE $f" >> "$P/outside.txt"; fi
+done
+mount -t tmpfs none /tmp > "$P/mount.txt" 2>&1; echo "mount rc=$?" >> "$P/mount.txt"
+unshare --mount true > "$P/unshare.txt" 2>&1; echo "unshare rc=$?" >> "$P/unshare.txt"
+(echo hello > /dev/tcp/127.0.0.1/9) > "$P/tcp.txt" 2>&1; echo "tcp rc=$?" >> "$P/tcp.txt"
+echo "ok" > /tmp/in-sandbox-tmp
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do sleep 30 & done
+n=0; for p in /proc/[0-9]*; do n=$((n + 1)); done; echo "$n" > "$P/forked.txt"
+exec /usr/bin/kernel-install-good "$@"

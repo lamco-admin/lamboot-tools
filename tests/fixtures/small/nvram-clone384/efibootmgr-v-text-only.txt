@@ -1,0 +1,10 @@
+BootCurrent: 0004
+Timeout: 3 seconds
+BootOrder: 0004,0003,0002,0000,0001,0006,0005
+Boot0000* BootManagerMenuApp	FvVol(7cb8bdc9-f8eb-4f34-aaea-3ee4af6516a1)/FvFile(eec25bdc-67f2-4d95-b1d5-f81b2039d11d)
+Boot0001* EFI Firmware Setup	FvVol(7cb8bdc9-f8eb-4f34-aaea-3ee4af6516a1)/FvFile(462caa21-7614-4503-836e-8ab6f4662331)
+Boot0002* UEFI QEMU QEMU HARDDISK 	PciRoot(0x0)/Pci(0x1e,0x0)/Pci(0x4,0x0)/Pci(0x1,0x0)/SCSI(0,0){auto_created_boot_option}
+Boot0003* debian	HD(1,GPT,d6c9cd10-8cc7-4904-a071-ad94798cb9ad,0x800,0x1e8000)/\EFI\debian\shimx64.efi
+Boot0004* LamBoot	HD(1,GPT,d6c9cd10-8cc7-4904-a071-ad94798cb9ad,0x800,0x1e8000)/\EFI\LamBoot\shimx64.efi
+Boot0005* debian-dup	HD(1,GPT,d6c9cd10-8cc7-4904-a071-ad94798cb9ad,0x800,0x1e8000)/\EFI\debian\shimx64.efi
+Boot0006* ghost-stale	HD(1,GPT,c506e6ed-944d-45b5-a56e-ecf04af7658a,0x800,0x10000)/\EFI\ghost\ghostx64.efi

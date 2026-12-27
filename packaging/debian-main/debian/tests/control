@@ -1,0 +1,3 @@
+Test-Command: lamboot-toolkit --version && lamboot-toolkit status && lamboot-diagnose --help >/dev/null && lamboot-nvram --version
+Depends: lamboot-tools
+Restrictions: superficial

@@ -1,0 +1,2 @@
+SecureBoot 1
+SetupMode 0

@@ -1,0 +1,12 @@
+lamboot-backup	restore	no-such-backup.json
+lamboot-pve-setup	setup	100
+lamboot-pve-setup	teardown	100
+lamboot-pve-migrate	snapshot	100
+lamboot-pve-migrate	prep-uefi	100
+lamboot-pve-migrate	finalize-uefi	100
+lamboot-pve-migrate	rollback	100
+lamboot-esp	clean	--apply
+lamboot-doctor	clean	--apply
+lamboot-pve-migrate	run	100
+lamboot-esp	mount
+lamboot-repair	rollback

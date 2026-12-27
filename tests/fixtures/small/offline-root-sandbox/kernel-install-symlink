@@ -1,0 +1,6 @@
+#!/usr/bin/bash
+# Replaces the entries directory with a link to a host path from /etc/hostile-targets.
+read -r target < /etc/hostile-targets
+/usr/bin/kernel-install-good "$@"
+rm -rf /boot/efi/loader/entries
+ln -s "$target" /boot/efi/loader/entries

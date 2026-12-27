@@ -1,10 +1,10 @@
 # Mirror checksums for lamboot-tools core
-# Generated: 2026-12-02T15:07:17Z
-# Source: /home/greg/lamboot-dev
-# Source commit: 47a245a2e6791673fe4c086f85fd86e285e1258c
+# Generated: 2026-12-26T13:37:13Z
+# Source: the LamBoot source repository, at the commit below
+# Source commit: 3660b956f05fb1976c4d85c9498dc12ae7b4761c
 
 4f1dfe07470d1da580040063826becf5ab25fb9003fd584dd68dfc2494a7c87a  lamboot-inspect  (from tools/lamboot-inspect)
 123dd1cb7f8f39b4a46532425a01cf929c46e59bce7da9fd9ef3bb98d42a171b  lamboot-inspect-alternative  (from tools/lamboot-inspect-alternative)
-71ab343685225e916a0cd0df6419fcb70436703761d52fb50087e0fba38f9cbc  lamboot_inspect/  (tree hash from tools/lamboot_inspect)
-8aa3661db2984ac29a6186789074a6329386308d63b45c3cb75bd7f70475c5a6  man/lamboot-inspect.1  (generated from tools/lamboot-inspect)
-df272dedb7491ef5d6f9c779b69430aacf67afd457bbb651b2394976dac2edb5  lib/esp-deploy.sh  (from lib/esp-deploy.sh)
+ef98c662ed7279726d6bc8a4fdef690b6835d2f1120599196cdef4dfe64a0e3f  lamboot_inspect/  (tree hash from tools/lamboot_inspect)
+c41539e3bbebed426c0fbe4c843de7a0f6cb4c66c522e38fb89526640ded2257  man/lamboot-inspect.1  (generated from tools/lamboot-inspect)
+31a4b09f4a19b857ddf8a3b2ef333b725ccd4c46027ca261d4a9096dd0e00f6f  lib/esp-deploy.sh  (from lib/esp-deploy.sh)

@@ -6,7 +6,7 @@ setup() {
     TOOL="$BATS_TEST_DIRNAME/../tools/lamboot-pve-fleet"
     LIB_DIR="$BATS_TEST_DIRNAME/../../lib"
     [ -x "$TOOL" ] || skip "lamboot-pve-fleet not executable"
-    command -v python3 >/dev/null 2>&1 || skip "python3 not installed"
+    lbt_need python3
     export LAMBOOT_LIB_DIR="$LIB_DIR"
 
     QBIN="$BATS_TEST_TMPDIR/bin"; mkdir -p "$QBIN"

@@ -1,6 +1,6 @@
 # Fixture disk images
 
-Disk images used by bats integration tests. Not committed to git directly (4 GB images exceed git-lfs budget); managed via the download script + SHA verification pattern.
+Disk images used by bats integration tests. Not committed to git directly (the images are 100 to 524 MB each, more than git should carry); managed via the download script + SHA verification pattern.
 
 ## Catalog
 

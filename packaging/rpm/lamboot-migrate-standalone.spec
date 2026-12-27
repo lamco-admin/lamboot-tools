@@ -1,10 +1,14 @@
+# The tag of the lamboot-tools release that carries the standalone tarball as an
+# asset (the lamboot-migrate repository this spec once pointed at doesn't exist).
+%global toolkit_version 0.10.0
+
 Name:           lamboot-migrate
-Version:        0.7.3
+Version:        0.8.0
 Release:        1%{?dist}
 Summary:        Automated Linux BIOS to UEFI and cross-bootloader migration tool
 License:        MIT OR Apache-2.0
 URL:            https://lamco.ai/products/lamboot-tools/
-Source0:        https://github.com/lamco-admin/%{name}/archive/v%{version}/%{name}-%{version}.tar.gz
+Source0:        https://github.com/lamco-admin/lamboot-tools/releases/download/v%{toolkit_version}/%{name}-%{version}.tar.gz
 
 BuildArch:      noarch
 
@@ -12,12 +16,13 @@ BuildRequires:  make
 BuildRequires:  bash
 BuildRequires:  coreutils
 
-Requires:       bash >= 4.0
+Requires:       bash >= 4.3
 Requires:       gdisk
 Requires:       dosfstools
 Requires:       efibootmgr
 Requires:       util-linux
 Requires:       rsync
+Requires:       /usr/bin/awk
 
 # Optional deps for the more thorough preflight checks
 Recommends:     file
@@ -94,7 +99,30 @@ fi
 %{_bindir}/lamboot-migrate
 %{_mandir}/man1/lamboot-migrate.1*
 
+%preun
+if [ "$1" -eq 0 ]; then
+    # A waiting boot-entry one-shot would call a program that is gone.
+    entry=/var/lib/lamboot-tools/boot-entry.armed
+    if [ -f "$entry" ] && grep -qx 'tool /usr/bin/lamboot-migrate' "$entry"; then
+        /usr/bin/lamboot-migrate boot-entry-armed --disarm ||
+            echo "warning: the automatic boot entry could not be canceled; remove $entry" >&2
+    fi
+    # An armed GRUB removal runs this program at the next boot: cancel it, which
+    # removes nothing from the system.
+    armed=/var/lib/lamboot-tools/remove-grub.armed.json
+    if [ -f "$armed" ] && grep -qF '"/usr/bin/lamboot-migrate"' "$armed"; then
+        /usr/bin/lamboot-migrate remove-grub --disarm ||
+            echo "warning: the armed GRUB removal could not be canceled; remove $armed" >&2
+    fi
+fi
+
 %changelog
+* Fri Dec 25 2026 Lamco Development LLC <office@lamco.io> - 0.8.0-1
+- Version aligned to the lamboot-migrate tool version
+
+* Sun Dec 20 2026 Lamco Development LLC <office@lamco.io> - 0.7.6-1
+- Version aligned to the lamboot-migrate tool version again; the spec had stayed
+  at 0.7.3 while the tool moved to 0.7.6
 * Wed Jun 03 2026 Lamco Development LLC <office@lamco.io> - 0.7.3-1
 - Version aligned to the lamboot-migrate tool version (shipped alongside the
   lamboot-tools 0.8.0 umbrella release)

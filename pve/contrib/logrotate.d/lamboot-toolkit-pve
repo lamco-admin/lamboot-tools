@@ -1,0 +1,11 @@
+# The monitor appends one line per run to fleet.jsonl and the VM hookscript
+# appends to hookscript.log: about 1.3 GB a year across 50 VMs unrotated.
+/var/log/lamboot/fleet.jsonl /var/log/lamboot/hookscript.log {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}

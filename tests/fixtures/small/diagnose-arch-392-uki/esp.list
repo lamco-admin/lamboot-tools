@@ -1,0 +1,6 @@
+vmlinuz-linux
+EFI/Linux/arch-linux.efi	size33370624
+EFI/systemd/systemd-bootx64.efi	size189440
+EFI/BOOT/BOOTX64.EFI	size189440
+loader/loader.conf
+loader/entries.srel

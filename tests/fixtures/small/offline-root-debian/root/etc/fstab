@@ -1,0 +1,2 @@
+UUID=4A9F-0001 /boot/efi vfat umask=0077 0 1
+UUID=4a9f6c93-f81e-4736-982a-bea00129918b / ext4 errors=remount-ro 0 1

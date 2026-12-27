@@ -1,8 +1,7 @@
-.\" lamboot-esp(1) — auto-generated from help registry
-.\" Source: tools/lamboot-esp
-.\" Generated: 2026-12-02T15:07:53Z
-.\" DO NOT EDIT — regenerate via `make man` or `scripts/registry-to-man`.
-.TH "LAMBOOT-ESP" "1" "2026-12-02" "lamboot-esp 0.7.2" "lamboot-tools"
+.\" lamboot-esp(1): auto-generated from help registry
+.\" Source: the help registry of lamboot-esp
+.\" DO NOT EDIT: regenerate via `make man` or `scripts/registry-to-man`.
+.TH "LAMBOOT-ESP" "1" "2026-12-27" "lamboot-esp 0.8.0" "lamboot-tools"
 .SH NAME
 lamboot-esp \- part of the lamboot-tools suite
 .SH SYNOPSIS
@@ -20,8 +19,11 @@ registry. Every subcommand is also accessible via
 at runtime.
 .SH SUBCOMMANDS
 .SS check
+.B Aliases:
+status
 .PP
-.I Run ESP health checks
+.PP
+.I Run ESP health checks (also called status)
 .PP
 .B Category:
 Diagnostics
@@ -69,13 +71,16 @@ inventory, clean, lamboot\-diagnose
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-esp/
 .UE
 .RE
 .PP
 .SS inventory
+.B Aliases:
+list
 .PP
-.I Show structured ESP contents inventory
+.PP
+.I Show structured ESP contents inventory (also called list); \-\-files lists every file
 .PP
 .B Category:
 Diagnostics
@@ -87,8 +92,16 @@ stable
 .PP
 .RS 4
 .nf
-lamboot\-esp inventory [\-\-esp PATH] [\-\-offline DISK] [\-\-json]
+lamboot\-esp inventory [\-\-files] [\-\-esp PATH] [\-\-offline DISK] [\-\-json]
 .fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-files
+Print every file on the ESP, one per line with its size in bytes, sorted by path
 .RE
 .PP
 .B EXAMPLES
@@ -98,6 +111,7 @@ lamboot\-esp inventory [\-\-esp PATH] [\-\-offline DISK] [\-\-json]
 lamboot\-esp inventory
 lamboot\-esp inventory \-\-json 
  jq .findings
+lamboot\-esp list \-\-files
 .fi
 .RE
 .PP
@@ -122,7 +136,7 @@ check, clean
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-esp/
 .UE
 .RE
 .PP
@@ -140,7 +154,7 @@ stable
 .PP
 .RS 4
 .nf
-lamboot\-esp clean [\-\-apply] [\-\-keep\-backups] [\-\-esp PATH] [\-\-offline DISK] [\-\-json]
+lamboot\-esp clean [\-\-apply] [\-\-include\-bak] [\-\-keep\-backups] [\-\-category LIST] [\-\-exclude LIST] [\-\-esp PATH] [\-\-offline DISK] [\-\-json]
 .fi
 .RE
 .PP
@@ -151,8 +165,17 @@ lamboot\-esp clean [\-\-apply] [\-\-keep\-backups] [\-\-esp PATH] [\-\-offline D
 .B \-\-apply
 Actually remove files (default: preview only)
 .TP
+.B \-\-category LIST
+Comma\-separated categories to clean: install\-temp, lamboot\-backups, macos\-remnants, bak\-files, orphan\-vendor\-dirs, dead\-bls, duplicate\-loaders, empty\-dirs, or all. Default: the first three. The last four need \-\-category named, so a plain clean never removes them
+.TP
+.B \-\-exclude LIST
+Comma\-separated categories to leave out of the selection
+.TP
+.B \-\-include\-bak
+Also list and remove *.bak files (kept by default)
+.TP
 .B \-\-keep\-backups
-Don\'t remove .bak files even if stale
+Keep *.bak files, which is the default; accepted for scripts written for 0.9.2
 .RE
 .PP
 .B EXAMPLES
@@ -161,14 +184,16 @@ Don\'t remove .bak files even if stale
 .nf
 sudo lamboot\-esp clean
 sudo lamboot\-esp clean \-\-apply
-sudo lamboot\-esp clean \-\-keep\-backups \-\-apply
+sudo lamboot\-esp clean \-\-include\-bak \-\-apply
+sudo lamboot\-esp clean \-\-category dead\-bls,empty\-dirs
+sudo lamboot\-esp clean \-\-category all \-\-exclude orphan\-vendor\-dirs
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Targets: macOS remnants (mach_kernel, System/), LamBoot backup files (*.lamboot\-backup), interrupted\-install temp files (*.lamboot\-tmp.*). NEVER removes bootloader binaries, BLS entries, or UKIs.
+With \-\-apply, \-\-yes, \-\-auto or \-\-force removes temporary files, LamBoot backups, macOS remnants and .bak files; the other categories need \-\-yes or the word remove. Categories: install\-temp, lamboot\-backups and macos\-remnants are the default. orphan\-vendor\-dirs (EFI/VENDOR directories no firmware boot entry names, never the running or default loader\(aqs, BOOT, LamBoot, Linux or Microsoft) and duplicate\-loaders (a bootloader binary that is byte\-identical to a copy a boot entry or EFI/BOOT keeps) need the firmware\(aqs boot entries, so they are listed only on the running system. dead\-bls (a loader entry whose kernel or initrd isn\(aqt on the ESP or the root, never the running kernel\(aqs) and empty\-dirs (empty directories under EFI, never EFI itself, BOOT or Linux) are listed whenever they are asked for. Targets: interrupted\-install temp files (*.lamboot\-tmp.*, *.lamboot\-esp\-deploy.*), LamBoot backup files (*.lamboot\-backup), macOS remnants (mach_kernel, System/), and *.bak files only with \-\-include\-bak. Names are compared without regard to case, as the filesystem does. Never removes anything under EFI/BOOT, a bootloader binary, a BLS entry or a UKI, and never follows a symlink. Its own temporary files need a yes (\-\-yes, \-\-auto or \-\-force answer it); every other file needs \-\-yes or the word \(aqremove\(aq typed (\-\-auto and \-\-force alone don\(aqt answer it). A backup of what it removes is taken first.
 .RE
 .PP
 .B OFFLINE:
@@ -180,13 +205,13 @@ Requires root (sudo)
 .B SEE ALSO
 .PP
 .RS 4
-check, inventory
+check, inventory, lamboot\-nvram
 .RE
 .PP
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-esp/
 .UE
 .RE
 .PP
@@ -225,17 +250,17 @@ Skip diagnostic modules (LamBoot still boots without them)
 Deploy a UEFI FS driver (e.g. ext4_x64.efi). Repeatable. Default: none.
 .TP
 .B \-\-manifest\-version VER
-Override the manifest\'s Version field (default: dist/EFI/LamBoot/lamboot\-version or \'unknown\')
+Override the manifest\(aqs Version field (default: dist/EFI/LamBoot/.version, then lamboot\-version, or \(aqunknown\(aq)
 .TP
 .B \-\-manifest\-distro ID
-Override the manifest\'s Distro field (default: \'offline\-deploy\')
+Override the manifest\(aqs Distro field (default: \(aqoffline\-deploy\(aq)
 .RE
 .PP
 .B EXAMPLES
 .PP
 .RS 4
 .nf
-sudo lamboot\-esp deploy \-\-offline /dev/vg/vm\-201\-disk\-1 \-\-src ~/lamboot\-dev/dist \-\-signed
+sudo lamboot\-esp deploy \-\-offline /dev/vg/vm\-201\-disk\-1 \-\-src dist \-\-signed
 sudo lamboot\-esp deploy \-\-esp /boot/efi \-\-src dist \-\-signed \-\-driver ext4_x64.efi
 .fi
 .RE
@@ -243,7 +268,7 @@ sudo lamboot\-esp deploy \-\-esp /boot/efi \-\-src dist \-\-signed \-\-driver ex
 .B NOTES
 .PP
 .RS 4
-Uses the esp\-deploy.sh canonical lib (mirrored from lamboot\-dev) so file layout matches lamboot\-install exactly. Source files named *\-signed.efi are renamed to canonical names on the ESP — that rule lives in the lib so online/offline deploys can never drift. Does NOT touch NVRAM Boot#### entries; pair with lamboot\-repair \-\-nvram or virt\-fw\-vars \-\-append\-boot\-filepath. Does NOT regenerate BLS entries; pair with lamboot\-repair \-\-offline \-\-apply.
+Uses the esp\-deploy.sh canonical lib (mirrored from LamBoot) so file layout matches lamboot\-install exactly. Source files named *\-signed.efi are renamed to canonical names on the ESP; that rule lives in the lib so online/offline deploys can never drift. Does NOT touch NVRAM Boot#### entries; pair with lamboot\-repair \-\-offline DISK \-\-nvram VARS \-\-auto. Does NOT regenerate BLS entries; use lamboot\-repair \-\-offline DISK \-\-regen auto for that.
 .RE
 .PP
 .B OFFLINE:
@@ -261,52 +286,253 @@ check, inventory, clean, lamboot\-repair
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-esp/
 .UE
 .RE
 .PP
+.SS mount
+.PP
+.I Mount the ESP when it isn\(aqt mounted
+.PP
+.B Category:
+Maintenance
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-esp mount [\-\-esp MOUNTPOINT] [\-\-force] [\-\-dry\-run] [\-\-json]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-esp MOUNTPOINT
+Where to mount it (default: the mount point of its fstab line, else /boot/efi)
+.TP
+.B \-\-force
+Mount even when fsck.fat \-n reports problems on the partition
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-esp mount
+sudo lamboot\-esp mount \-\-esp /efi \-\-dry\-run
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Finds the partition by the ESP type GUID and mounts it with the options of its fstab line, or umask=0077 when it has none. Already mounted is exit 3 and changes nothing. A partition that fails fsck.fat \-n is refused with exit 4 unless \-\-force; lamboot\-esp repair is the way to fix it. More than one ESP is refused unless fstab names one for the mount point.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+check, repair, lamboot\-repair
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-esp/
+.UE
+.RE
+.PP
+.SS repair
+.PP
+.I Fix the ESP\(aqs mount and filesystem problems (runs lamboot\-repair \-\-category esp)
+.PP
+.B Category:
+Maintenance
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-esp repair [lamboot\-repair options]
+.fi
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-esp repair \-\-dry\-run
+sudo lamboot\-esp repair \-\-auto \-\-yes
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Runs lamboot\-repair \-\-category esp with the options you add, so there is one repair engine, one backup, one confirmation model and one set of exit codes. It does not repair a damaged filesystem by itself and doesn\(aqt recreate or resize the ESP. With \-\-offline it doesn\(aqt restore a missing fallback loader or an fstab line, or check the filesystem; run it on the system itself for these.
+.RE
+.PP
+.B OFFLINE:
+Yes \- supports \fB\-\-offline\fR \fIDISK\fR
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+check, mount, lamboot\-repair
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-esp/
+.UE
+.RE
+.PP
+.SH OPTIONS
+Each option is listed once. A subcommand's own entry above shows the options it takes.
+.TP
+.B \-\-files
+Print every file on the ESP, one per line with its size in bytes, sorted by path
+.TP
+.B \-\-apply
+Actually remove files (default: preview only)
+.TP
+.B \-\-category LIST
+Comma\-separated categories to clean: install\-temp, lamboot\-backups, macos\-remnants, bak\-files, orphan\-vendor\-dirs, dead\-bls, duplicate\-loaders, empty\-dirs, or all. Default: the first three. The last four need \-\-category named, so a plain clean never removes them
+.TP
+.B \-\-exclude LIST
+Comma\-separated categories to leave out of the selection
+.TP
+.B \-\-include\-bak
+Also list and remove *.bak files (kept by default)
+.TP
+.B \-\-keep\-backups
+Keep *.bak files, which is the default; accepted for scripts written for 0.9.2
+.TP
+.B \-\-src DIR
+Path to a LamBoot dist/ tree (must contain EFI/LamBoot/lambootx64{,\-signed}.efi etc.)
+.TP
+.B \-\-signed
+Use the \-signed.efi binaries from dist/ (rename rule applied)
+.TP
+.B \-\-no\-modules
+Skip diagnostic modules (LamBoot still boots without them)
+.TP
+.B \-\-driver NAME
+Deploy a UEFI FS driver (e.g. ext4_x64.efi). Repeatable. Default: none.
+.TP
+.B \-\-manifest\-version VER
+Override the manifest\(aqs Version field (default: dist/EFI/LamBoot/.version, then lamboot\-version, or \(aqunknown\(aq)
+.TP
+.B \-\-manifest\-distro ID
+Override the manifest\(aqs Distro field (default: \(aqoffline\-deploy\(aq)
+.TP
+.B \-\-esp MOUNTPOINT
+Where to mount it (default: the mount point of its fstab line, else /boot/efi)
+.TP
+.B \-\-force
+Mount even when fsck.fat \-n reports problems on the partition
+.SH EXAMPLES
+.SS check
+.nf
+sudo lamboot\-esp check
+lamboot\-esp check \-\-json | jq .summary
+sudo lamboot\-esp check \-\-offline /dev/pve/vm\-201\-disk\-1
+.fi
+.SS inventory
+.nf
+lamboot\-esp inventory
+lamboot\-esp inventory \-\-json | jq .findings
+lamboot\-esp list \-\-files
+.fi
+.SS clean
+.nf
+sudo lamboot\-esp clean
+sudo lamboot\-esp clean \-\-apply
+sudo lamboot\-esp clean \-\-include\-bak \-\-apply
+sudo lamboot\-esp clean \-\-category dead\-bls,empty\-dirs
+sudo lamboot\-esp clean \-\-category all \-\-exclude orphan\-vendor\-dirs
+.fi
+.SS deploy
+.nf
+sudo lamboot\-esp deploy \-\-offline /dev/vg/vm\-201\-disk\-1 \-\-src dist \-\-signed
+sudo lamboot\-esp deploy \-\-esp /boot/efi \-\-src dist \-\-signed \-\-driver ext4_x64.efi
+.fi
+.SS mount
+.nf
+sudo lamboot\-esp mount
+sudo lamboot\-esp mount \-\-esp /efi \-\-dry\-run
+.fi
+.SS repair
+.nf
+sudo lamboot\-esp repair \-\-dry\-run
+sudo lamboot\-esp repair \-\-auto \-\-yes
+.fi
 .SH GLOBAL FLAGS
 Every subcommand accepts these universal flags (documented in
 .BR lamboot-tools (7)):
 .TP
-.BR \-\-help ", " \-h
-Show inline help
+.B \-\-help, \-h
+Show this help
 .TP
 .B \-\-version
-Print tool and toolkit version
+Print tool + toolkit version
 .TP
 .B \-\-json
-Emit unified JSON output (schema v1)
+Emit unified JSON output
 .TP
-.B \-\-json-schema
+.B \-\-json\-schema
 Print the JSON schema this tool emits
 .TP
-.BR \-\-verbose ", " \-v
-Informational output beyond the default
+.B \-\-verbose, \-v
+Informational output beyond default
 .TP
-.BR \-\-quiet ", " \-q
+.B \-\-quiet, \-q
 Only warnings and errors
 .TP
-.B \-\-no-color
-Disable ANSI color (auto on non-TTY)
+.B \-\-no\-color
+Disable ANSI color (auto on non\-TTY)
 .TP
-.B \-\-dry-run
+.B \-\-dry\-run
 Print planned actions without executing
 .TP
-.BR \-\-yes ", " \-y
-Answer yes to interactive prompts
-.TP
-.B \-\-force
-Skip safety checks (per-subcommand semantics)
+.B \-\-yes, \-y
+Answer the confirmation of the operation you named
 .TP
 .B \-\-auto
-Non-interactive full automation (implies \fB\-\-yes\fR)
+Run routine steps unattended; it doesn\(aqt answer that confirmation unless the command says so
 .TP
-.BI \-\-offline " DISK"
-Operate on an unmounted disk or image
+.B \-\-force
+Answer routine questions (see each command for what else it does)
 .TP
-.B \-\-suggest-next-command
-Print the recommended follow-up command
+.B \-\-offline DISK
+Operate on an unmounted disk or image, where a command has an offline form. A VM\(aqs disk needs the VM off, on every node of a cluster
+.TP
+.B \-\-backup\-dir DIR
+Where backups go, for commands that make one
+.TP
+.B \-\-with\-remediation
+Show the full remediation of each finding
+.TP
+.B \-\-suggest\-next\-command
+Print the recommended follow\-up command (changes nothing)
 .SH EXIT STATUS
 .TP
 .B 0
@@ -332,6 +558,12 @@ Operation does not apply to this system
 .TP
 .B 7
 Required tool or capability is missing
+.TP
+.B 8
+Another lamboot run holds the lock
+.TP
+.B 127
+The shared library couldn't be loaded
 .SH FILES
 .TP
 .I /usr/lib/lamboot-tools/lamboot-toolkit-lib.sh

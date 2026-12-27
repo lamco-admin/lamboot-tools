@@ -19,42 +19,44 @@
 #   error              error                   manual (probe failed; can't act)
 #
 #   capcheck quirk severity → doctor severity
-#   critical → critical (policy=confirm always)
+#   critical → critical (typed confirmation always)
 #   major    → error
 #   high     → error
 #   minor    → warning
+#   low      → info (benign; every Q35 guest matches one)
 #   info     → info (filtered)
 #
 # Finding ID prefixes:
 #   capcheck.domain.<domain>.<check>   for check results
 #   capcheck.quirk.<quirk-id>          for quirk matches
 #
-# Remediation command field: copied from the capcheck check's
-# `remediation` string (capcheck currently emits prose, not a literal
-# command, so doctor's _map_action_from_command will downgrade these to
-# "manual" — printed-only). When capcheck v0.8+ ships structured
-# remediation actions, doctor will be able to auto-act on them.
+# Remediation: `command` is text for people. What the doctor may run is
+# `remediation.action`, the argv array of capcheck's own run_command action,
+# with `remediation.risk` beside it (the schema's form). A check whose probe
+# errored has neither: there is nothing to act on until the probe works.
+#
+# A GRUB regeneration step (update-grub, grub2-mkconfig and the like) is
+# offered only to a system GRUB manages. CAPCHECK_BOOTLOADERS is the
+# comma-separated list of loaders diagnose found (bootloader.layout); empty
+# means unknown, and nothing is left out.
 
 CAPCHECK_BIN_OVERRIDE="${CAPCHECK_BIN_OVERRIDE:-}"
 CAPCHECK_BRIDGE_DEBUG="${CAPCHECK_BRIDGE_DEBUG:-0}"
+CAPCHECK_BOOTLOADERS="${CAPCHECK_BOOTLOADERS:-}"
 
 # ── Discovery ────────────────────────────────────────────────────────────
 
-# capcheck_available — returns 0 if lamboot-capcheck is on PATH (or override).
+# capcheck_available — returns 0 if lamboot-capcheck can be found. An override
+# must be an executable that no other user can replace (resolve_helper_binary
+# checks it), and a refused override never falls back to PATH. Without the
+# shared library there is no trust check, so nothing is available.
 capcheck_available() {
-    if [[ -n "$CAPCHECK_BIN_OVERRIDE" ]]; then
-        [[ -x "$CAPCHECK_BIN_OVERRIDE" ]]
-        return $?
-    fi
-    command -v lamboot-capcheck >/dev/null 2>&1
+    declare -F resolve_helper_binary >/dev/null 2>&1 || return 1
+    resolve_helper_binary "$CAPCHECK_BIN_OVERRIDE" lamboot-capcheck >/dev/null
 }
 
 _capcheck_bin() {
-    if [[ -n "$CAPCHECK_BIN_OVERRIDE" ]]; then
-        printf '%s' "$CAPCHECK_BIN_OVERRIDE"
-    else
-        command -v lamboot-capcheck
-    fi
+    resolve_helper_binary "$CAPCHECK_BIN_OVERRIDE" lamboot-capcheck
 }
 
 # capcheck_version — prints "lamboot-capcheck X.Y.Z" or empty on failure.
@@ -74,7 +76,14 @@ capcheck_run_audit() {
         return 2
     }
     local bin args=()
-    bin=$(_capcheck_bin)
+    bin=$(_capcheck_bin) || return 2
+
+    # An offline target that wasn't mounted would be audited as the host:
+    # the host's firmware and shim say nothing about the target's disk.
+    if [[ -n "${LAMBOOT_OFFLINE_DISK:-}" && -z "${LAMBOOT_OFFLINE_MOUNT:-}" ]]; then
+        [[ "$CAPCHECK_BRIDGE_DEBUG" == "1" ]] && echo "capcheck-bridge: offline target with no mounted root; not auditing the host" >&2
+        return 3
+    fi
 
     # Offline-mode forwarding: the diagnose tool exposes the disk mount
     # point in $LAMBOOT_OFFLINE_MOUNT after attaching; if present, point
@@ -119,7 +128,7 @@ capcheck_to_findings_jq() {
         echo "capcheck-bridge: jq not available; install jq to integrate capcheck" >&2
         return 2
     }
-    jq -c '
+    jq -c --arg loaders "$CAPCHECK_BOOTLOADERS" '
       def sev_check(s):
         if   s == "fail"  then "error"
         elif s == "warn"  then "warning"
@@ -135,7 +144,6 @@ capcheck_to_findings_jq() {
         elif s == "major"    then "error"
         elif s == "high"     then "error"
         elif s == "minor"    then "warning"
-        elif s == "low"      then "warning"
         else "info" end ;
       def strip_domain_prefix(n):
         n | tostring | sub("^[^.]*\\.";"") ;
@@ -146,46 +154,70 @@ capcheck_to_findings_jq() {
         else "'\''" + (. | gsub("'\''"; "'\''\\'\'''\''")) + "'\''" end ;
       def join_argv(argv):
         argv | map(shellq) | join(" ") ;
-      # Pick the first auto-applicable action: RunCommand with risk=safe and
-      # idempotent=true; fall back to first RunCommand of any risk; else "".
-      def first_safe_command(actions):
+      # A GRUB step is meaningless on a system GRUB does not manage.
+      def grub_step(a):
+        (a.argv[0] // "") | IN("update-grub", "grub-mkconfig", "grub2-mkconfig", "grub-install", "grub2-install") ;
+      def grub_absent:
+        ($loaders | split(",") | map(select(. != ""))) as $l
+        | ($l | length) > 0 and (($l | index("grub")) == null) ;
+      def offered(actions):
         (actions // [])
         | map(select(.kind == "run_command"))
+        | map(select((grub_absent and grub_step(.)) | not)) ;
+      def left_out(actions):
+        (actions // [])
+        | map(select(.kind == "run_command"))
+        | any(grub_absent and grub_step(.)) ;
+      # Pick the first auto-applicable action: RunCommand with risk=safe and
+      # idempotent=true; fall back to first RunCommand of any risk; else null.
+      def first_safe_action(actions):
+        offered(actions)
         | (
             (map(select(.risk == "safe" and (.idempotent // false)))) +
             (map(select(.risk == "moderate"))) +
             .
           )
-        | first
-        | (if . == null then "" else join_argv(.argv) end) ;
+        | first ;
+      def command_text(action):
+        if action == null then "" else join_argv(action.argv) end ;
+      # What the doctor may run, as an argument vector with its risk beside it.
+      # The command text above is only for people to read; it is never handed
+      # to a shell. No action means neither key.
+      def action_fields(action; risk):
+        if action == null then {}
+        else {action: action.argv, risk: (if risk == "none" then (action.risk // "moderate") else risk end)} end ;
       # Risk classifier: highest risk across all actions present.
       def highest_risk(actions):
-        (actions // [])
-        | map(select(.kind == "run_command") | .risk)
+        offered(actions)
+        | map(.risk)
         | (if any(. == "destructive") then "destructive"
            elif any(. == "moderate")  then "moderate"
            elif any(. == "safe")      then "safe"
            else "none" end) ;
+      def summary_for(c; actions):
+        (c.remediation // "")
+        + (if left_out(actions) then " (A GRUB step capcheck suggests is left out, because GRUB does not manage this system boot entries.)" else "" end) ;
       [
         .domains[] as $d
         | $d.checks[]
-        | select(.status == "fail" or .status == "warn")
+        | select(.status == "fail" or .status == "warn" or .status == "error")
         | . as $c
+        | (if $c.status == "error" then null else first_safe_action($c.actions) end) as $act
+        | "capcheck.domain.\($d.name).\(strip_domain_prefix($c.name))" as $fid
         | {
-            id: "capcheck.domain.\($d.name).\(strip_domain_prefix($c.name))",
+            id: $fid,
             category: "capcheck/\($d.name)",
             severity: sev_check($c.status),
-            status: (if $c.status == "fail" then "fail" else "warn" end),
+            status: (if $c.status == "warn" then "warn" else "fail" end),
             title: $c.human,
             description: ($c.human + (if $c.remediation then "\nRemediation: \($c.remediation)" else "" end)),
             evidence: ($c.evidence // {}),
             actions: ($c.actions // []),
-            remediation: {
-              summary: ($c.remediation // ""),
-              command: first_safe_command($c.actions),
-              risk: highest_risk($c.actions),
-              doc_url: "https://github.com/lamco-admin/lamboot-tools\($d.name)"
-            }
+            remediation: ({
+              summary: summary_for($c; $c.actions),
+              command: command_text($act),
+              doc_url: ""
+            } + (if $c.status == "error" then {} else action_fields($act; highest_risk($c.actions)) end))
           }
       ]
       +
@@ -204,12 +236,31 @@ capcheck_to_findings_jq() {
             remediation: {
               summary: ($q.remediation_short // ""),
               command: "",
-              risk: "none",
               doc_url: $q.doc_url
             }
           }
       ]
-    '
+    ' | _capcheck_fill_doc_urls
+}
+
+# _capcheck_fill_doc_urls: read the findings array on stdin and print it with
+# each check finding's doc_url set from finding_doc_url, which knows which page
+# documents an id. jq can't call the library, so the program above leaves the
+# URL empty. A quirk keeps the doc_url capcheck's database gave it.
+_capcheck_fill_doc_urls() {
+    local findings id map="" sep=""
+    findings=$(cat)
+    if ! declare -F finding_doc_url >/dev/null; then
+        printf '%s\n' "$findings"
+        return 0
+    fi
+    while IFS= read -r id; do
+        [[ -n "$id" ]] || continue
+        map+="${sep}\"$(json_escape "$id")\":\"$(json_escape "$(finding_doc_url "$id")")\""
+        sep=","
+    done < <(printf '%s' "$findings" | jq -r '.[] | select(.remediation.doc_url == "") | .id')
+    printf '%s' "$findings" | jq -c --argjson urls "{${map}}" \
+        'map(if .remediation.doc_url == "" and ($urls[.id] != null) then .remediation.doc_url = $urls[.id] else . end)'
 }
 
 # capcheck_emit_diagnose_findings — high-level entry point. Runs audit,

@@ -5,63 +5,448 @@
 # entry points. Matches rdpdo's two-model help structure (spec §6.6 + §10).
 #
 # Subcommands:
-#   status            List tools present + their versions + maturity
+#   list [--json]     Every tool of the suite, with version, maturity and path
+#   status [--json]   The same, grouped, with a note when versions are mixed
 #   help [<tool>]     Show suite help, or a tool's help
-#   run <tool> [...]  Invoke a tool (scripting uniformity)
+#   run <tool> [...]  Invoke a lamboot-* tool (scripting uniformity)
+#   doctor [...]      The same as lamboot-doctor
+#   explain <id>      Print the findings page of a finding id
+#   update --check    Not available in this build
 #   version           Print toolkit version and every tool's version
 #   verify            Sanity-check the install
 #
 # Governed by SPEC-LAMBOOT-TOOLKIT-V1.md §6.6.
 
+# The library is code that runs as root under sudo, so it is loaded only from a
+# directory no other user can write to (copied from lib/lamboot-toolkit-lib.sh).
+lamboot_path_trusted() {
+    local p="${1:-}" mode="${2:-}" real cur st owner perms
+    [[ -n "$p" ]] || return 1
+    if [[ -z "$mode" ]]; then
+        if [[ $EUID -eq 0 ]]; then mode=strict; else mode=lenient; fi
+    fi
+    real=$(realpath -e -- "$p" 2>/dev/null) || return 1
+    cur="$real"
+    while :; do
+        st=$(stat -c '%u %a' -- "$cur" 2>/dev/null) || return 1
+        owner=${st% *}
+        perms=$(( 8#${st#* } ))
+        if [[ "$mode" == strict ]]; then
+            [[ "$owner" == 0 ]] || return 1
+        else
+            [[ "$owner" == 0 || "$owner" == "$EUID" ]] || return 1
+        fi
+        if (( perms & 2 )) || { [[ "$mode" == strict ]] && (( perms & 16 )); }; then
+            if [[ "$cur" == "$real" ]] || (( ! (perms & 512) )); then
+                return 1
+            fi
+        fi
+        [[ "$cur" == / ]] && break
+        cur=$(dirname -- "$cur")
+    done
+    return 0
+}
+
+lamboot_require_trusted_lib_dir() {
+    if ! lamboot_path_trusted "$1"; then
+        printf '%s: refusing to load the library from %s: the directory or a file in it is missing or writable by other users\n' "${0##*/}" "$1" >&2
+        return 1
+    fi
+}
+
+_lamboot_lib_dir="${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}"
+[[ -r "$_lamboot_lib_dir/lamboot-toolkit-lib.sh" ]] \
+    || { echo "${0##*/}: can't load lamboot-toolkit-lib.sh from $_lamboot_lib_dir; the installation is incomplete" >&2; exit 127; }
+lamboot_require_trusted_lib_dir "$_lamboot_lib_dir" || exit 7
 # shellcheck source=../lib/lamboot-toolkit-lib.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-lib.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-lib.sh"
+# shellcheck source=../lib/lamboot-toolkit-help.sh
+source "$_lamboot_lib_dir/lamboot-toolkit-help.sh"
+# Without the library the functions below don't exist, and argument parsing
+# would spin forever on "command not found".
+declare -F die >/dev/null || { echo "${0##*/}: can't load lamboot-toolkit-lib.sh from $_lamboot_lib_dir; the installation is incomplete" >&2; exit 127; }
 
 LAMBOOT_TOOL_NAME="lamboot-toolkit"
-LAMBOOT_TOOL_VERSION="0.7.2"
+LAMBOOT_TOOL_VERSION="0.8.0"
 
-readonly KNOWN_CORE_TOOLS=(
-    "lamboot-diagnose"
-    "lamboot-esp"
-    "lamboot-backup"
-    "lamboot-repair"
-    "lamboot-migrate"
-    "lamboot-doctor"
-    "lamboot-inspect"
-    "lamboot-uki-build"
-    "lamboot-signing-keys"
+# The suite's tools: name, package, one line. Eighteen, the dispatcher included.
+readonly TOOL_TABLE=(
+    "lamboot-diagnose|core|Scan the UEFI boot chain for issues"
+    "lamboot-esp|core|ESP health, inventory, cleanup"
+    "lamboot-backup|core|UEFI boot configuration save and restore"
+    "lamboot-repair|core|Online and offline boot repair"
+    "lamboot-migrate|core|BIOS to UEFI and cross-bootloader migration"
+    "lamboot-doctor|core|Guided diagnose, repair and verify"
+    "lamboot-inspect|core|LamBoot-specific deep introspection"
+    "lamboot-uki-build|core|Host-side Unified Kernel Image builder"
+    "lamboot-signing-keys|core|Secure Boot key lifecycle helper"
+    "lamboot-nvram|core|UEFI boot entry inventory and hygiene"
+    "lamboot-capcheck|core|Capability and quirk audit (bundled)"
+    "lamboot-reader|core|GRUB and boot entry reader (bundled)"
+    "lamboot-toolkit|core|This dispatcher"
+    "lamboot-pve-setup|pve|Per-VM LamBoot integration setup"
+    "lamboot-pve-fleet|pve|Fleet-wide inventory, setup and reporting"
+    "lamboot-pve-migrate|pve|Fleet BIOS to UEFI migration"
+    "lamboot-pve-monitor|pve|Host-side NVRAM health reader"
+    "lamboot-pve-ovmf-vars|pve|OVMF VARS builder with certificate enrollment"
 )
 
-readonly KNOWN_PVE_TOOLS=(
-    "lamboot-pve-setup"
-    "lamboot-pve-fleet"
-    "lamboot-pve-monitor"
-    "lamboot-pve-ovmf-vars"
-)
+_register_subcommands() {
+    register_subcommand \
+        --name "list" \
+        --category "Suite" \
+        --summary "List every tool of the suite with version, maturity, path and package" \
+        --syntax "lamboot-toolkit list [--json]" \
+        --arg "--json:Print the schema envelope, with the tools in data.tools" \
+        --example "lamboot-toolkit list" \
+        --example "lamboot-toolkit list --json | jq '.data.tools[].name'" \
+        --notes "Read-only. A tool that isn't installed is listed with installed false." \
+        --offline-capable "false" \
+        --requires-root "false" \
+        --see-also "status, verify" \
+        --maturity "stable"
+    register_subcommand \
+        --name "status" \
+        --category "Suite" \
+        --summary "Show the suite by package, and say when tool versions are mixed" \
+        --syntax "lamboot-toolkit status [--json]" \
+        --arg "--json:Print the schema envelope, with the tools in data.tools and any mixed-versions finding" \
+        --example "lamboot-toolkit status" \
+        --example "lamboot-toolkit status --json" \
+        --notes "Read-only. Exit 0 whatever it finds; verify is the check that fails." \
+        --offline-capable "false" \
+        --requires-root "false" \
+        --see-also "list, verify" \
+        --maturity "stable"
+    register_subcommand \
+        --name "run" \
+        --category "Suite" \
+        --summary "Run a lamboot-* tool by name, with or without the lamboot- prefix" \
+        --syntax "lamboot-toolkit run <tool> [args...]" \
+        --example "lamboot-toolkit run diagnose --json" \
+        --notes "Only lamboot-* tools run; any other name is refused with exit 1." \
+        --offline-capable "false" \
+        --requires-root "false" \
+        --see-also "doctor" \
+        --maturity "stable"
+    register_subcommand \
+        --name "doctor" \
+        --category "Suite" \
+        --summary "Run lamboot-doctor (the same as lamboot-doctor with these arguments)" \
+        --syntax "lamboot-toolkit doctor [args...]" \
+        --example "lamboot-toolkit doctor --dry-run" \
+        --offline-capable "false" \
+        --requires-root "false" \
+        --see-also "run" \
+        --maturity "stable"
+    register_subcommand \
+        --name "explain" \
+        --category "Suite" \
+        --summary "Print the findings page for a finding id" \
+        --syntax "lamboot-toolkit explain <finding-id> [--json] | lamboot-toolkit explain --list [--json]" \
+        --arg "--list:Print every id that has a page, one per line" \
+        --arg "--json:Print the schema envelope, with the page in data (or the ids with --list)" \
+        --example "lamboot-toolkit explain esp.free_space" \
+        --example "lamboot-toolkit explain fleet.vm.101.integration" \
+        --example "lamboot-toolkit explain --list" \
+        --notes "Reads the installed findings pages. An id that is an instance of a family, such as fleet.vm.101.integration, shows the family's page. Exit 1 for an id with no page (the nearest ids are named), 6 when no pages are installed." \
+        --offline-capable "false" \
+        --requires-root "false" \
+        --see-also "lamboot-diagnose" \
+        --maturity "experimental"
+    register_subcommand \
+        --name "update" \
+        --category "Suite" \
+        --summary "Check for a newer release (not available in this build)" \
+        --syntax "lamboot-toolkit update --check" \
+        --arg "--check:Print the current version and say that the check isn't available" \
+        --example "lamboot-toolkit update --check" \
+        --notes "Makes no network connection. Exits 6. Package installs update through their package manager." \
+        --offline-capable "false" \
+        --requires-root "false" \
+        --see-also "version" \
+        --maturity "experimental"
+    register_subcommand \
+        --name "verify" \
+        --category "Suite" \
+        --summary "Check the installation: libraries present, core tools present and answering" \
+        --syntax "lamboot-toolkit verify [--json]" \
+        --example "lamboot-toolkit verify" \
+        --notes "Exit 2 when a core tool is missing or doesn't answer --version." \
+        --offline-capable "false" \
+        --requires-root "false" \
+        --see-also "status" \
+        --maturity "stable"
+    register_subcommand \
+        --name "version" \
+        --category "Suite" \
+        --summary "Print the toolkit version and every installed tool's version" \
+        --syntax "lamboot-toolkit version" \
+        --example "lamboot-toolkit version" \
+        --offline-capable "false" \
+        --requires-root "false" \
+        --see-also "list" \
+        --maturity "stable"
+    register_subcommand \
+        --name "help" \
+        --category "Suite" \
+        --summary "Show the suite's help, one of its subcommands' pages, or a tool's help" \
+        --syntax "lamboot-toolkit help [<subcommand> | <tool> [<tool-subcommand>]]" \
+        --arg "<subcommand>:One of this dispatcher's own subcommands (list, status, run, doctor, explain, update, verify, version, help)" \
+        --arg "<tool>:A tool of the suite, with or without the lamboot- prefix: the Python tools, the Proxmox companions and the bundled lamboot-capcheck and lamboot-reader too" \
+        --arg "<tool-subcommand>:A subcommand of that tool, for its page" \
+        --example "lamboot-toolkit help" \
+        --example "lamboot-toolkit help explain" \
+        --example "lamboot-toolkit help diagnose" \
+        --example "lamboot-toolkit help diagnose scan" \
+        --notes "A tool that has its own help is asked for it; a tool that only publishes a registry (--dump-registry) gets the page built from that; any other tool shows its --help text. The word doctor is both a subcommand and a tool: its page here is followed by the tool's listing." \
+        --offline-capable "false" \
+        --requires-root "false" \
+        --see-also "list" \
+        --maturity "stable"
+}
 
-cmd_status() {
-    printf 'lamboot-toolkit %s\n' "$LAMBOOT_TOOLKIT_VERSION"
-    printf 'schema: %s\n\n' "$LAMBOOT_TOOLKIT_SCHEMA_VERSION"
 
-    printf 'Core tools:\n'
-    for tool in "${KNOWN_CORE_TOOLS[@]}"; do
-        _status_line "$tool"
-    done
+# ── The inventory: every tool of the suite, found once ───────────────────
 
-    printf '\nProxmox VE companion tools:\n'
-    for tool in "${KNOWN_PVE_TOOLS[@]}"; do
-        _status_line "$tool"
+INV_DONE=0
+INV_NAME=(); INV_PKG=(); INV_DESC=(); INV_PATH=(); INV_VER=(); INV_TKV=(); INV_MAT=()
+
+# _tool_path NAME: where NAME is: lamboot_find_tool's answer (PATH, then beside
+# this dispatcher in a development tree), then the bundled programs a
+# development tree keeps per architecture in vendor/bin. Not for root, which
+# trusts a sibling only from the library's checked places, and not under
+# LAMBOOT_TOOLKIT_NO_SIBLINGS or LAMBOOT_TOOLKIT_TOOL_PATH.
+_tool_path() {
+    local name="$1" p dir
+    lamboot_find_tool "$name" && return 0
+    [[ "${LAMBOOT_TOOLKIT_NO_SIBLINGS:-0}" != 1 && -z "${LAMBOOT_TOOLKIT_TOOL_PATH+x}" && $EUID -ne 0 && "$name" != */* ]] || return 1
+    dir=$(cd "$(dirname -- "$0")" 2>/dev/null && pwd) || return 1
+    p="$dir/../vendor/bin/$(uname -m)/$name"
+    [[ -f "$p" && -x "$p" ]] || return 1
+    printf '%s' "$p"
+}
+
+# _collect_tools: fill the INV_* arrays. Each installed tool is asked for
+# --version (tool version and the toolkit version it was built for) and for its
+# registry (maturity).
+_collect_tools() {
+    [[ $INV_DONE -eq 0 ]] || return 0
+    INV_DONE=1
+    local row name pkg desc path out ver tkv mat reg
+    for row in "${TOOL_TABLE[@]}"; do
+        IFS='|' read -r name pkg desc <<< "$row"
+        path=""; ver=""; tkv=""; mat=""
+        if [[ "$name" == lamboot-toolkit ]]; then
+            path=$(realpath -- "$0" 2>/dev/null || printf '%s' "$0")
+            ver="$LAMBOOT_TOOL_VERSION"; tkv="$LAMBOOT_TOOLKIT_VERSION"; mat="stable"
+        elif path=$(_tool_path "$name"); then
+            out=$(timeout 10 "$path" --version 2>/dev/null </dev/null | head -n 1 || true)
+            [[ "$out" =~ ([0-9]+(\.[0-9]+)+) ]] && ver="${BASH_REMATCH[1]}"
+            [[ "$out" =~ lamboot-tools[[:space:]]+([0-9]+(\.[0-9]+)+) ]] && tkv="${BASH_REMATCH[1]}"
+            reg=$(timeout 10 "$path" --dump-registry 2>/dev/null </dev/null | head -c 20000 || true)
+            [[ "$reg" =~ \"maturity\":[[:space:]]*\"([a-z]+)\" ]] && mat="${BASH_REMATCH[1]}"
+        fi
+        INV_NAME+=("$name"); INV_PKG+=("$pkg"); INV_DESC+=("$desc"); INV_PATH+=("$path")
+        INV_VER+=("$ver"); INV_TKV+=("$tkv"); INV_MAT+=("$mat")
     done
 }
 
-_status_line() {
-    local tool="$1"
-    local ver maturity
-    if command -v "$tool" >/dev/null 2>&1; then
-        ver=$("$tool" --version 2>/dev/null | head -1 || printf 'version unknown')
-        printf '  %-26s installed   %s\n' "$tool" "$ver"
-    else
-        printf '  %-26s not present\n' "$tool"
+# _mixed_versions: the tools built for another toolkit version than this one.
+_mixed_versions() {
+    local i out=""
+    for i in "${!INV_NAME[@]}"; do
+        [[ -n "${INV_TKV[$i]}" && "${INV_TKV[$i]}" != "$LAMBOOT_TOOLKIT_VERSION" ]] \
+            && out+="${out:+, }${INV_NAME[$i]} (toolkit ${INV_TKV[$i]})"
+    done
+    printf '%s' "$out"
+}
+
+_json_or_null() {
+    if [[ -n "$1" ]]; then printf '"%s"' "$(json_escape "$1")"; else printf 'null'; fi
+}
+
+# _tools_json: the inventory as the data.tools array.
+_tools_json() {
+    local i out="" inst
+    for i in "${!INV_NAME[@]}"; do
+        [[ -n "${INV_PATH[$i]}" ]] && inst=true || inst=false
+        out+="${out:+,}{\"name\":\"${INV_NAME[$i]}\",\"package\":\"${INV_PKG[$i]}\",\"description\":\"$(json_escape "${INV_DESC[$i]}")\",\"installed\":${inst},\"path\":$(_json_or_null "${INV_PATH[$i]}"),\"version\":$(_json_or_null "${INV_VER[$i]}"),\"toolkit_version\":$(_json_or_null "${INV_TKV[$i]}"),\"maturity\":$(_json_or_null "${INV_MAT[$i]}")}"
+    done
+    printf '[%s]' "$out"
+}
+
+# _finish_with_tools RC: the envelope with data.tools, or nothing in text mode
+# (the caller printed the text and the findings).
+_finish_with_tools() {
+    local rc="$1" out
+    if [[ $LAMBOOT_JSON -eq 1 ]]; then
+        out=$(emit_json "$rc")
+        printf '%s,"data":{"tools":%s}}\n' "${out%\}}" "$(_tools_json)"
     fi
+    exit "$rc"
+}
+
+# _take_common_flags WORD...: the common flags among WORD (--json and friends)
+# are handled, the rest lands in TK_ARGS. A subcommand that passes its words to
+# another tool must not call this: those flags are that tool's.
+TK_ARGS=()
+_take_common_flags() {
+    TK_ARGS=()
+    local rc
+    while [[ $# -gt 0 ]]; do
+        parse_common_flag "$1"
+        rc=$?
+        case $rc in
+            1) shift ;;
+            0) TK_ARGS+=("$1"); shift ;;
+            2) cmd_help; exit 0 ;;
+            3) cmd_version; exit 0 ;;
+            6) shift; TK_ARGS+=("$@"); break ;;
+            *) die_usage "$1 isn't an option of lamboot-toolkit" ;;
+        esac
+    done
+}
+
+# ── Commands ─────────────────────────────────────────────────────────────
+
+cmd_list() {
+    _take_common_flags "$@"
+    [[ ${#TK_ARGS[@]} -eq 0 ]] || die_usage "list takes no arguments (got '${TK_ARGS[0]}')"
+    _collect_tools
+    if [[ $LAMBOOT_JSON -eq 0 ]]; then
+        local i
+        printf '%-24s %-9s %-13s %-5s %s\n' TOOL VERSION MATURITY PKG PATH
+        for i in "${!INV_NAME[@]}"; do
+            printf '%-24s %-9s %-13s %-5s %s\n' "${INV_NAME[$i]}" "${INV_VER[$i]:--}" "${INV_MAT[$i]:--}" \
+                "${INV_PKG[$i]}" "$(terminal_safe "${INV_PATH[$i]:-not installed}")"
+        done
+    fi
+    _finish_with_tools 0
+}
+
+_status_line() {
+    local i="$1"
+    if [[ -n "${INV_PATH[$i]}" ]]; then
+        printf '  %-26s installed   %s%s\n' "${INV_NAME[$i]}" "${INV_VER[$i]:-version unknown}" "${INV_MAT[$i]:+ (${INV_MAT[$i]})}"
+    else
+        printf '  %-26s not present\n' "${INV_NAME[$i]}"
+    fi
+}
+
+cmd_status() {
+    _take_common_flags "$@"
+    [[ ${#TK_ARGS[@]} -eq 0 ]] || die_usage "status takes no arguments (got '${TK_ARGS[0]}')"
+    _collect_tools
+    local i mixed
+    mixed=$(_mixed_versions)
+    if [[ -n "$mixed" ]]; then
+        emit_finding "toolkit.mixed_versions" "toolkit" "warning" "warn" \
+            "Tool versions are mixed" \
+            "These tools were built for another toolkit version than this dispatcher's $LAMBOOT_TOOLKIT_VERSION: $mixed." \
+            "{\"toolkit_version\":\"$(json_escape "$LAMBOOT_TOOLKIT_VERSION")\"}" \
+            "$(remediation_json "toolkit.mixed_versions" "Update every tool from one package set")"
+    fi
+    if [[ $LAMBOOT_JSON -eq 0 ]]; then
+        printf 'lamboot-toolkit %s\n' "$LAMBOOT_TOOLKIT_VERSION"
+        printf 'schema: %s\n\n' "$LAMBOOT_TOOLKIT_SCHEMA_VERSION"
+        printf 'Core tools:\n'
+        for i in "${!INV_NAME[@]}"; do [[ "${INV_PKG[$i]}" == core ]] && _status_line "$i"; done
+        printf '\nProxmox VE companion tools:\n'
+        for i in "${!INV_NAME[@]}"; do [[ "${INV_PKG[$i]}" == pve ]] && _status_line "$i"; done
+        print_findings_human
+    fi
+    _finish_with_tools 0
+}
+
+# _registry_help JSON_TEXT TOOL [SUB]: the listing of a tool's registry, or
+# the page of one subcommand, in the layout of the tool's own `help`. For a
+# tool that publishes a registry through --dump-registry and has no help
+# subcommand of its own (the Python tools).
+read -r -d '' TK_REGISTRY_RENDERER <<'PYEOF' || true
+import json, sys, textwrap
+tool, want = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else ""
+try:
+    reg = json.load(sys.stdin)
+    subs = reg["subcommands"]
+except Exception:
+    sys.exit(3)
+def clean(t):
+    return "".join(c if c in "\n\t" or ord(c) >= 32 else "?" for c in str(t))
+if not want:
+    print("%s: subcommand reference\n" % tool)
+    cats = []
+    for s in subs:
+        if s.get("category") not in cats:
+            cats.append(s.get("category"))
+    for c in cats:
+        print("%s:" % clean(c))
+        for s in subs:
+            if s.get("category") == c:
+                print("  %-28s %s" % (clean(s["name"]), clean(s.get("summary", ""))))
+        print()
+    sys.exit(0)
+for s in subs:
+    if want == s["name"] or want in s.get("aliases", []):
+        break
+else:
+    sys.exit(4)
+print(tool, clean(s["name"]))
+if s.get("aliases"):
+    print("Aliases:", ", ".join(clean(a) for a in s["aliases"]))
+print("Category: %s\nMaturity: %s\n\n  %s\n" % (clean(s.get("category")), clean(s.get("maturity")), clean(s.get("summary"))))
+print("SYNTAX:\n  %s\n" % clean(s.get("syntax")))
+if s.get("args"):
+    print("ARGUMENTS:")
+    for a in s["args"]:
+        print("  %-22s %s" % (clean(a["name"]), clean(a.get("description", ""))))
+    print()
+if s.get("examples"):
+    print("EXAMPLES:")
+    for e in s["examples"]:
+        print("  " + clean(e))
+    print()
+if s.get("notes"):
+    print("NOTES:\n" + textwrap.indent(textwrap.fill(clean(s["notes"]), 76), "  ") + "\n")
+print("OFFLINE:\n  %s\n" % ("Yes" if s.get("offline_capable") else "No"))
+print("PRIVILEGE:\n  %s\n" % ("Needs root" if s.get("requires_root") is True else "Runs unprivileged" if s.get("requires_root") is False else clean(s.get("requires_root"))))
+if s.get("see_also"):
+    print("SEE ALSO:\n  " + ", ".join(clean(x).strip() for x in s["see_also"]) + "\n")
+if s.get("doc_url"):
+    print("DOCUMENTATION:\n  " + clean(s["doc_url"]))
+PYEOF
+
+# _tool_help PATH NAME [SUB]: the help of a suite tool, from the first of
+# these that answers: the tool's own `help`, the registry it prints with
+# --dump-registry (for a tool with no help subcommand of its own), or its
+# --help text. A tool that has none of them is the one failure.
+_tool_help() {
+    local path="$1" name="$2" sub="${3:-}" out reg rc
+    if out=$(timeout 20 "$path" help ${sub:+"$sub"} 2>/dev/null </dev/null) && [[ -n "$out" ]]; then
+        printf '%s\n' "$out"
+        return 0
+    fi
+    if command -v python3 >/dev/null 2>&1 && reg=$(timeout 20 "$path" --dump-registry 2>/dev/null </dev/null) && [[ "$reg" == "{"* ]]; then
+        rc=0
+        out=$(printf '%s' "$reg" | python3 -I -c "$TK_REGISTRY_RENDERER" "$name" "$sub" 2>/dev/null) || rc=$?
+        if [[ $rc -eq 0 && -n "$out" ]]; then
+            printf '%s\n' "$out"
+            return 0
+        fi
+        [[ $rc -eq 4 ]] && die_usage "$name has no subcommand '$(terminal_safe "$sub")' (lamboot-toolkit help ${name#lamboot-} lists them)"
+    fi
+    if out=$(timeout 20 "$path" --help 2>&1 </dev/null) && [[ -n "$out" ]]; then
+        [[ -z "$sub" ]] || printf '%s has no page of its own for %s; its --help text follows.\n\n' "$name" "$(terminal_safe "$sub")"
+        printf '%s\n' "$out"
+        return 0
+    fi
+    die "$name has no help to show"
+}
+
+# _is_own_subcommand WORD: one of this dispatcher's own subcommands.
+_is_own_subcommand() {
+    case "$1" in list|status|run|doctor|explain|update|verify|version|help) return 0 ;; esac
+    return 1
 }
 
 cmd_help() {
@@ -70,27 +455,38 @@ cmd_help() {
         return 0
     fi
 
-    local target="$1"
+    local target="$1" path sub="${2:-}"
     shift
+    [[ $# -le 1 ]] || die_usage "help takes a tool and a subcommand at most"
+    _register_subcommands
 
-    # Resolve short-form ("migrate" → "lamboot-migrate") and also try the
-    # script-relative path for dev-tree invocation before install.
-    local candidates=("$target" "lamboot-$target")
-    local script_dir
-    script_dir=$(cd "$(dirname "$0")" && pwd)
-    candidates+=("$script_dir/$target" "$script_dir/lamboot-$target")
+    if [[ "$target" == --help || "$target" == -h ]]; then
+        dispatch_help help
+        return 0
+    fi
 
-    for candidate in "${candidates[@]}"; do
-        if command -v "$candidate" >/dev/null 2>&1 || [[ -x "$candidate" ]]; then
-            exec "$candidate" help "$@"
-        fi
-    done
+    # The dispatcher's own pages: `help <subcommand>`, and `help toolkit [<subcommand>]`.
+    if [[ "$target" == toolkit || "$target" == lamboot-toolkit ]]; then
+        dispatch_help ${sub:+"$sub"}
+        return 0
+    fi
+    if [[ -z "$sub" ]] && _is_own_subcommand "$target"; then
+        dispatch_help "$target"
+        # "doctor" is also a tool; its listing follows the dispatcher's page.
+        [[ "$target" == doctor ]] || return 0
+        printf '\n'
+    fi
 
-    die "unknown tool: $target"
+    # "migrate" is "lamboot-migrate"; only the suite's own tools have help here.
+    [[ "$target" == lamboot-* ]] || target="lamboot-$target"
+    if ! [[ "$target" =~ ^lamboot-[a-z0-9-]+$ ]] || ! path=$(_tool_path "$target"); then
+        die "unknown tool: ${target#lamboot-}"
+    fi
+    _tool_help "$path" "$target" "$sub"
 }
 
 _suite_help() {
-    cat <<'EOF'
+    cat <<'HELP'
 lamboot-toolkit — The Linux UEFI boot toolkit
 
 USAGE:
@@ -98,11 +494,15 @@ USAGE:
     lamboot-<tool> [args...]
 
 SUBCOMMANDS:
-    status              List installed tools with versions and maturity
-    help [<tool>]       Show suite help, or per-tool help
-    run <tool> [...]    Invoke a tool (scripting uniformity)
+    list [--json]       List every tool with version, maturity, path and package
+    status [--json]     Show the suite by package; says when versions are mixed
+    help [<word>]       Show suite help, a subcommand's page, or per-tool help (help <tool> <subcommand>)
+    run <tool> [...]    Run a lamboot-* tool (scripting uniformity)
+    doctor [...]        The same as lamboot-doctor
+    explain <id>        Print the findings page for a finding id (explain --list names every id)
+    update --check      Not available in this build (exit 6)
     version             Print toolkit + per-tool versions
-    verify              Sanity-check the installation
+    verify              Sanity-check the installation (exit 2 when a core tool is missing)
     --help, -h          This help
 
 CORE TOOLS (install `lamboot-tools`):
@@ -115,99 +515,307 @@ CORE TOOLS (install `lamboot-tools`):
     lamboot-inspect     LamBoot-specific deep introspection
     lamboot-uki-build   Host-side Unified Kernel Image builder
     lamboot-signing-keys Secure Boot key lifecycle helper
+    lamboot-nvram       UEFI boot entry inventory + hygiene
+    lamboot-capcheck    Capability + quirk audit (bundled)
+    lamboot-reader      GRUB + boot entry reader (bundled)
 
 PROXMOX VE COMPANION (install `lamboot-toolkit-pve`):
     lamboot-pve-setup     Per-VM LamBoot integration setup
     lamboot-pve-fleet     Fleet-wide inventory + setup + reporting
+    lamboot-pve-migrate   Fleet BIOS→UEFI migration
     lamboot-pve-monitor   Host-side NVRAM health reader
     lamboot-pve-ovmf-vars OVMF VARS builder with cert enrollment
 
 Each tool has its own `help`, `--help`, and man page. Start with:
 
-    lamboot-toolkit status              # see what's installed
+    lamboot-toolkit list                # see what's installed
     lamboot-diagnose --help             # diagnose help
     lamboot-toolkit help diagnose       # same, via dispatcher
     man lamboot-tools                   # suite overview
 
 Documentation: https://github.com/lamco-admin/lamboot-tools
-EOF
+HELP
 }
 
 cmd_run() {
-    [[ $# -ge 1 ]] || die "run: tool name required"
-    local tool="$1"
+    [[ $# -ge 1 ]] || die_usage "run: tool name required"
+    local tool="$1" path
+    if [[ "$tool" == --help || "$tool" == -h ]]; then
+        _register_subcommands
+        dispatch_help run
+        return 0
+    fi
     shift
+    [[ "$tool" == lamboot-* ]] || tool="lamboot-$tool"
+    # Only the suite's own tools run, never an arbitrary program or path.
+    if ! [[ "$tool" =~ ^lamboot-[a-z0-9-]+$ ]] || ! path=$(_tool_path "$tool"); then
+        die "unknown tool: ${tool#lamboot-} (run starts lamboot-* tools only)"
+    fi
+    exec "$path" "$@"
+}
 
-    local candidate
-    for candidate in "$tool" "lamboot-$tool"; do
-        if command -v "$candidate" >/dev/null 2>&1; then
-            exec "$candidate" "$@"
+cmd_doctor() {
+    local path
+    path=$(_tool_path lamboot-doctor) || die "lamboot-doctor isn't installed"
+    exec "$path" "$@"
+}
+
+# ── explain ID: a finding's page, from the installed pages or the checkout ─────
+
+# _explain_dirs: where the pages may be, in the order they're tried. A
+# LAMBOOT_FINDINGS_DIR replaces the installed directory. The checkout this tool
+# runs from comes last (LAMBOOT_TOOLKIT_NO_SIBLINGS=1 leaves it out, for tests).
+_explain_dirs() {
+    local here
+    printf '%s\n' "${LAMBOOT_FINDINGS_DIR:-/usr/share/lamboot-tools/findings}"
+    if [[ "${LAMBOOT_TOOLKIT_NO_SIBLINGS:-0}" != 1 ]]; then
+        here=$(cd "$(dirname "$0")" 2>/dev/null && pwd) || return 0
+        printf '%s\n' "$here/../docs/findings"
+    fi
+}
+
+# _explain_family_page DIR ID: the page of the family whose variable word (an
+# upper-case word in the page's name, such as bls.ENTRY.valid) ID fills.
+_explain_family_page() {
+    local f name pat
+    for f in "$1"/*.md; do
+        name="${f##*/}"; name="${name%.md}"
+        case "$name" in INDEX|README) continue ;; esac
+        [[ "$name" =~ [A-Z] ]] || continue
+        pat=$(printf '%s' "$name" | LC_ALL=C awk '{ gsub(/\./, "\\."); gsub(/[A-Z]+/, ".+"); printf "^%s$", $0 }')
+        if [[ "$2" =~ $pat ]]; then
+            printf '%s' "$f"
+            return 0
         fi
     done
+    return 1
+}
 
-    die "unknown tool: $tool"
+# _explain_locate DIR ID: the page file that documents ID. The id's own page,
+# then the page the library's table names for it (an instance of a family,
+# such as fleet.vm.101.integration, has the family's page), then, for a tree
+# whose table isn't installed, a page whose upper-case word ID fills.
+_explain_locate() {
+    local dir="$1" id="$2" pid
+    if [[ -f "$dir/$id.md" ]]; then printf '%s' "$dir/$id.md"; return 0; fi
+    if [[ -f "$dir/${id%%.*}/${id#*.}.md" ]]; then printf '%s' "$dir/${id%%.*}/${id#*.}.md"; return 0; fi
+    pid=$(finding_page_id "$id" 2>/dev/null) || pid=""
+    if [[ -n "$pid" && "$pid" != "$id" && -f "$dir/$pid.md" ]]; then printf '%s' "$dir/$pid.md"; return 0; fi
+    _explain_family_page "$dir" "$id"
+}
+
+# _explain_list: every id that has a page, one per line, from the first pages
+# directory that exists. With --json the same in data.ids. Exit 6 when no pages
+# are installed.
+_explain_list() {
+    local dir listed="" name
+    while IFS= read -r dir; do
+        [[ -d "$dir" ]] || continue
+        while IFS= read -r name; do
+            case "$name" in INDEX.md|README.md) continue ;; esac
+            listed+="${name%.md}"$'\n'
+        done < <(cd "$dir" && LC_ALL=C ls -1 -- *.md 2>/dev/null)
+        if [[ $LAMBOOT_JSON -ne 1 ]]; then
+            printf '%s' "$listed"
+            return 0
+        fi
+        local out json=""
+        while IFS= read -r name; do
+            [[ -n "$name" ]] && json+="${json:+,}\"$(json_escape "$name")\""
+        done <<< "$listed"
+        out=$(emit_json 0)
+        printf '%s,"data":{"count":%d,"ids":[%s]}}\n' "${out%\}}" "$(printf '%s' "$listed" | grep -c .)" "$json"
+        return 0
+    done < <(_explain_dirs)
+    die_not_applicable "the findings pages aren't installed; they ship with the lamboot-tools package"
+}
+
+# _explain_near DIR ID: up to five page names close to ID, the ones that share
+# its first word and its first letters first.
+_explain_near() {
+    local f name first="${2%%.*}" last="${2##*.}"
+    for f in "$1"/*.md; do
+        name="${f##*/}"
+        printf '%s\n' "${name%.md}"
+    done | LC_ALL=C awk -v id="$2" -v first="$first" -v last="$last" '
+        function common(a, b,   i, n) {
+            n = (length(a) < length(b)) ? length(a) : length(b)
+            for (i = 1; i <= n; i++) if (substr(a, i, 1) != substr(b, i, 1)) break
+            return i - 1
+        }
+        $0 == "INDEX" || $0 == "README" { next }
+        { split($0, p, ".")
+          s = common($0, id)
+          if (p[1] == first) s += 100
+          else if (last != "" && index($0, last) > 0) s += 50
+          else next
+          printf "%d %s\n", s, $0 }' | sort -k1,1nr -k2,2 | head -n 5 | cut -d' ' -f2 | paste -sd' ' -
+}
+
+# _explain_page ID: print the page, or with --json the envelope with its fields
+# in data (id, page, path, url, summary, meta, markdown). Every byte that
+# reaches the terminal goes through terminal_safe.
+_explain_page() {
+    local id="${1:-}" dir page="" have_dir="" tried="" near name text url summary meta data out
+    [[ -n "$id" ]] || die_usage "explain needs a finding id (for example: ${LAMBOOT_TOOL_NAME:-lamboot-diagnose} explain esp.free_space)"
+    [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ && "$id" != *..* ]] \
+        || die_usage "'$(terminal_safe "$id")' isn't a finding id (an id is letters, digits, dots, dashes and underscores)"
+    while IFS= read -r dir; do
+        tried+="${tried:+, }$dir"
+        [[ -d "$dir" ]] || continue
+        have_dir=1
+        page=$(_explain_locate "$dir" "$id") || page=""
+        [[ -z "$page" ]] || break
+    done < <(_explain_dirs)
+    url=$(finding_doc_url "$id")
+    if [[ -z "$have_dir" ]]; then
+        die_not_applicable "the findings pages aren't installed (looked in $tried). They ship with the lamboot-tools package, and this finding's page is at $url"
+    fi
+    if [[ -z "$page" ]]; then
+        near=$(_explain_near "${tried%%,*}" "$id")
+        die "no findings page for '$(terminal_safe "$id")'${near:+. Nearest ids: $near}. \`${LAMBOOT_TOOL_NAME:-lamboot-toolkit} explain --list\` lists every id that has a page"
+    fi
+
+    text=$(terminal_safe "$(< "$page")" multi)
+    if [[ $LAMBOOT_JSON -ne 1 ]]; then
+        printf '%s\n' "$text"
+        return 0
+    fi
+    name="${page##*/}"
+    summary=$(awk '/^-->/ { f = 1; next } f && NF { print; exit }' "$page")
+    meta=$(awk '/^<!-- finding-meta/ { getline; print; exit }' "$page")
+    json_valid "$meta" >/dev/null 2>&1 && [[ "$meta" == "{"* ]] || meta=null
+    data=$(printf '{"id":"%s","page":"%s","path":"%s","url":"%s","summary":"%s","meta":%s,"markdown":"%s"}' \
+        "$(json_escape "$id")" "$(json_escape "${name%.md}")" "$(json_escape "$page")" "$(json_escape "$url")" \
+        "$(json_escape "$(terminal_safe "$summary")")" "$meta" "$(json_escape "$text")")
+    out=$(emit_json 0)
+    printf '%s,"data":%s}\n' "${out%\}}" "$data"
+}
+
+cmd_explain() {
+    local list=0 a
+    local -a rest=()
+    for a in "$@"; do
+        if [[ "$a" == --list ]]; then list=1; else rest+=("$a"); fi
+    done
+    _take_common_flags ${rest[@]+"${rest[@]}"}
+    if [[ $list -eq 1 ]]; then
+        [[ ${#TK_ARGS[@]} -eq 0 ]] || die_usage "explain --list takes no id (got '$(terminal_safe "${TK_ARGS[0]}")')"
+        _explain_list
+        return 0
+    fi
+    [[ ${#TK_ARGS[@]} -le 1 ]] || die_usage "explain: one finding id is required"
+    _explain_page "${TK_ARGS[0]:-}"
+}
+
+# update --check: the design (09, T2) needs one network connection, which the
+# spec forbids until its exception is written. Nothing here connects anywhere.
+cmd_update() {
+    _take_common_flags "$@"
+    [[ ${#TK_ARGS[@]} -eq 1 && "${TK_ARGS[0]}" == --check ]] || die_usage "update: the only form is 'update --check'"
+    printf 'lamboot-toolkit %s\n' "$LAMBOOT_TOOLKIT_VERSION"
+    die_not_applicable "update --check is not available in this build, and the toolkit makes no network connections. Package installs update through apt, dnf or pacman."
 }
 
 cmd_version() {
     printf 'lamboot-toolkit %s (schema %s)\n' \
         "$LAMBOOT_TOOLKIT_VERSION" "$LAMBOOT_TOOLKIT_SCHEMA_VERSION"
     printf '\nInstalled tool versions:\n'
-    for tool in "${KNOWN_CORE_TOOLS[@]}" "${KNOWN_PVE_TOOLS[@]}"; do
-        if command -v "$tool" >/dev/null 2>&1; then
-            local ver
-            ver=$("$tool" --version 2>/dev/null | head -1 || printf 'version unknown')
-            printf '  %-26s %s\n' "$tool" "$ver"
-        fi
+    _collect_tools
+    local i
+    for i in "${!INV_NAME[@]}"; do
+        [[ -n "${INV_PATH[$i]}" ]] || continue
+        printf '  %-26s %s\n' "${INV_NAME[$i]}" "${INV_VER[$i]:-version unknown}"
     done
 }
 
 cmd_verify() {
-    local exit_code=0
-
-    local lib="${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-lib.sh"
+    _take_common_flags "$@"
+    [[ ${#TK_ARGS[@]} -eq 0 ]] || die_usage "verify takes no arguments (got '${TK_ARGS[0]}')"
+    local exit_code=0 i dir="${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}" lib help_lib missing="" silent="" found=0 optional="" left_out=" "
+    lib="$dir/lamboot-toolkit-lib.sh"
+    help_lib="$dir/lamboot-toolkit-help.sh"
     if [[ ! -f "$lib" ]]; then
         printf 'fail: shared library not found at %s\n' "$lib" >&2
         exit_code=1
     else
-        printf 'ok: shared library present (%s)\n' "$lib"
+        [[ $LAMBOOT_JSON -eq 1 ]] || printf 'ok: shared library present (%s)\n' "$lib"
     fi
-
-    local help_lib="${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-help.sh"
     if [[ ! -f "$help_lib" ]]; then
         printf 'fail: help registry library not found at %s\n' "$help_lib" >&2
         exit_code=1
     else
-        printf 'ok: help registry library present (%s)\n' "$help_lib"
+        [[ $LAMBOOT_JSON -eq 1 ]] || printf 'ok: help registry library present (%s)\n' "$help_lib"
     fi
-
-    local found=0
-    for tool in "${KNOWN_CORE_TOOLS[@]}"; do
-        if command -v "$tool" >/dev/null 2>&1; then
+    # A package that leaves tools out on purpose writes their names here
+    # (Debian main: packaging/debian-main/debian/rules).
+    [[ ! -r "$dir/tools-left-out" ]] || left_out=" $(tr '\n' ' ' < "$dir/tools-left-out") "
+    _collect_tools
+    for i in "${!INV_NAME[@]}"; do
+        [[ "${INV_PKG[$i]}" == core ]] || continue
+        if [[ -z "${INV_PATH[$i]}" && "$left_out" == *" ${INV_NAME[$i]} "* ]]; then
+            optional+="${optional:+, }${INV_NAME[$i]}"
+            emit_finding "toolkit.verify.tool_left_out" "toolkit" "info" "skip" \
+                "${INV_NAME[$i]} is optional here" \
+                "This package leaves ${INV_NAME[$i]} out on purpose. It comes in a package of its own where there is one." \
+                "{\"tool\":\"${INV_NAME[$i]}\"}" '{}'
+        elif [[ -z "${INV_PATH[$i]}" ]]; then
+            missing+="${missing:+, }${INV_NAME[$i]}"
+            emit_finding "toolkit.verify.tool_missing" "toolkit" "error" "fail" \
+                "${INV_NAME[$i]} is not installed" \
+                "A core tool of the suite isn't on PATH." \
+                "{\"tool\":\"${INV_NAME[$i]}\"}" \
+                "$(remediation_json "toolkit.verify.tool_missing" "Install the lamboot-tools package")"
+        elif [[ -z "${INV_VER[$i]}" ]]; then
+            silent+="${silent:+, }${INV_NAME[$i]}"
+            emit_finding "toolkit.verify.tool_unresponsive" "toolkit" "error" "fail" \
+                "${INV_NAME[$i]} doesn't answer --version" \
+                "${INV_PATH[$i]} printed no version." \
+                "{\"tool\":\"${INV_NAME[$i]}\"}" \
+                "$(remediation_json "toolkit.verify.tool_unresponsive" "Reinstall the tool")"
+        else
             found=$((found + 1))
-            if ! "$tool" --version >/dev/null 2>&1; then
-                printf 'fail: %s --version failed\n' "$tool" >&2
-                exit_code=1
-            fi
         fi
     done
-    printf 'ok: %d core tools installed and responsive\n' "$found"
-
-    return $exit_code
+    [[ -n "$missing" ]] && printf 'fail: core tools missing: %s\n' "$missing" >&2
+    [[ -n "$silent" ]] && printf 'fail: core tools that did not answer --version: %s\n' "$silent" >&2
+    [[ -n "$missing$silent" && $exit_code -eq 0 ]] && exit_code=$EXIT_PARTIAL
+    [[ $LAMBOOT_JSON -eq 1 ]] || printf 'ok: %d core tools installed and responsive\n' "$found"
+    [[ $LAMBOOT_JSON -eq 1 || -z "$optional" ]] || printf 'ok: optional, left out of this package on purpose: %s\n' "$optional"
+    _finish_with_tools "$exit_code"
 }
 
 main() {
-    local subcommand="${1:-help}"
+    lamboot_declare_readonly
+    local rc sub
+    while [[ $# -gt 0 ]]; do
+        parse_common_flag "$1"
+        rc=$?
+        case $rc in
+            1) shift ;;
+            2) cmd_help; exit 0 ;;
+            3) cmd_version; exit 0 ;;
+            6) shift; break ;;
+            0) break ;;
+            *) die_usage "$1 isn't an option of lamboot-toolkit" ;;
+        esac
+    done
+    sub="${1:-help}"
     [[ $# -gt 0 ]] && shift
 
-    case "$subcommand" in
+    case "$sub" in
+        list)      cmd_list "$@" ;;
         status)    cmd_status "$@" ;;
         help)      cmd_help "$@" ;;
         --help|-h) cmd_help "$@" ;;
         run)       cmd_run "$@" ;;
+        doctor)    cmd_doctor "$@" ;;
+        explain)   cmd_explain "$@" ;;
+        update)    cmd_update "$@" ;;
         version|--version) cmd_version ;;
         verify)    cmd_verify "$@" ;;
         *)
-            die "unknown subcommand: $subcommand (try: lamboot-toolkit help)"
+            die_usage "unknown subcommand: $sub (try: lamboot-toolkit help)"
             ;;
     esac
 }

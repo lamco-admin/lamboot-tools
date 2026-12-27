@@ -6,21 +6,96 @@
 # "Next steps") into commands: snapshot → prep-uefi → (run guest migrate) →
 # finalize-uefi, with rollback.
 #
-# Power discipline (ABSOLUTE): this tool changes VM *configuration* and offline
-# *efidisk* state only. It NEVER starts, stops, resets, or reboots a VM — power
+# Power discipline: this tool changes VM *configuration* and offline *efidisk*
+# state, and by default it NEVER starts, stops, resets, or reboots a VM — power
 # transitions are the operator's. Operations needing a stopped VM (firmware
 # change, snapshot rollback) refuse with EXIT_UNSAFE rather than powering off.
+# Every qm change goes through pve_qm_write, which has no power verb. The one
+# exception is `run --manage-power`, whose power calls go through a second
+# wrapper, pve_qm_power: start and shutdown only, and only for a VM whose
+# typed word was given in this run. No other code path can issue a power verb.
 #
+# The library runs as root, so it is loaded only from a directory no other user
+# can write to (a hostile LAMBOOT_LIB_DIR under sudo -E would be code execution
+# as root). The function below is the same text as lamboot_path_trusted in
+# lib/lamboot-toolkit-lib.sh; tests/lib-trust.bats fails when the two differ.
+lamboot_path_trusted() {
+    local p="${1:-}" mode="${2:-}" real cur st owner perms
+    [[ -n "$p" ]] || return 1
+    if [[ -z "$mode" ]]; then
+        if [[ $EUID -eq 0 ]]; then mode=strict; else mode=lenient; fi
+    fi
+    real=$(realpath -e -- "$p" 2>/dev/null) || return 1
+    cur="$real"
+    while :; do
+        st=$(stat -c '%u %a' -- "$cur" 2>/dev/null) || return 1
+        owner=${st% *}
+        perms=$(( 8#${st#* } ))
+        if [[ "$mode" == strict ]]; then
+            [[ "$owner" == 0 ]] || return 1
+        else
+            [[ "$owner" == 0 || "$owner" == "$EUID" ]] || return 1
+        fi
+        if (( perms & 2 )) || { [[ "$mode" == strict ]] && (( perms & 16 )); }; then
+            if [[ "$cur" == "$real" ]] || (( ! (perms & 512) )); then
+                return 1
+            fi
+        fi
+        [[ "$cur" == / ]] && break
+        cur=$(dirname -- "$cur")
+    done
+    return 0
+}
+
+lamboot_require_trusted_lib_dir() {
+    if ! lamboot_path_trusted "$1"; then
+        printf '%s: refusing to load the library from %s: the directory or a file in it is missing or writable by other users\n' "${0##*/}" "$1" >&2
+        return 1
+    fi
+}
+
+# The toolkit's own standard places, when LAMBOOT_LIB_DIR isn't set. A node
+# where the library isn't installed gets a message that says what to do, not
+# a bare exit 127.
+if [[ -n "${LAMBOOT_LIB_DIR:-}" ]]; then
+    _lamboot_lib_dirs=("$LAMBOOT_LIB_DIR")
+else
+    _lamboot_lib_dirs=(/usr/lib/lamboot-tools /usr/local/lib/lamboot-tools)
+fi
+# The installer puts its own directory first, and the standard list may end
+# with the same one: each directory is looked in, and named, once.
+_lamboot_seen=" "
+_lamboot_uniq=()
+for _lamboot_d in "${_lamboot_lib_dirs[@]}"; do
+    case "$_lamboot_seen" in
+        *" $_lamboot_d "*) ;;
+        *) _lamboot_seen+="$_lamboot_d "; _lamboot_uniq+=("$_lamboot_d") ;;
+    esac
+done
+_lamboot_lib_dirs=("${_lamboot_uniq[@]}")
+_lamboot_lib_dir=""
+for _lamboot_d in "${_lamboot_lib_dirs[@]}"; do
+    [[ -r "$_lamboot_d/lamboot-toolkit-lib.sh" ]] && { _lamboot_lib_dir="$_lamboot_d"; break; }
+done
+if [[ -z "$_lamboot_lib_dir" ]]; then
+    echo "${0##*/}: can't find lamboot-toolkit-lib.sh in ${_lamboot_lib_dirs[*]}. Install lamboot-tools (the library goes in /usr/lib/lamboot-tools), or set LAMBOOT_LIB_DIR to the directory that holds it" >&2
+    exit 7
+fi
+lamboot_require_trusted_lib_dir "$_lamboot_lib_dir" || exit 7
 # shellcheck source=../../lib/lamboot-toolkit-lib.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-lib.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-lib.sh"
 # shellcheck source=../../lib/lamboot-toolkit-help.sh
-source "${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}/lamboot-toolkit-help.sh"
+source "$_lamboot_lib_dir/lamboot-toolkit-help.sh"
+# Without the library the functions below don't exist, and argument parsing
+# would spin forever on "command not found".
+declare -F die >/dev/null || { echo "${0##*/}: can't load the toolkit library from $_lamboot_lib_dir; the installation is incomplete" >&2; exit 7; }
 
 LAMBOOT_TOOL_NAME="lamboot-pve-migrate"
-LAMBOOT_TOOL_VERSION="0.1.0"
+LAMBOOT_TOOL_VERSION="0.2.0"
 
 OPT_SUBCOMMAND=""
 OPT_VMID=""
+OPT_NAME_GIVEN=0
 OPT_NAME="pre_uefi_migration"
 OPT_METHOD="B"
 OPT_STORAGE=""
@@ -30,16 +105,678 @@ OPT_NO_SNAPSHOT=0
 OPT_BOOT_DISK=""
 OPT_SEED_FALLBACK="auto"
 OPT_KEEP_ISO=0
+OPT_METHOD_GIVEN=0
+OPT_CARRIER=""
+OPT_MACHINE=""
+OPT_RESUME=0
+OPT_GUEST_DONE=0
+OPT_MANAGE_POWER=0
+MIGRATE_POSITIONAL=()
 
-DOC_BASE="https://github.com/lamco-admin/lamboot-tools"
-_remediation_json() {
-    local id="$1" summary="$2" cmd="${3:-}"
-    local doc="${DOC_BASE}/${id//.//}"
-    local cmd_field="\"\""
-    [[ -n "$cmd" ]] && cmd_field="\"$(json_escape "$cmd")\""
-    printf '{"summary":"%s","command":%s,"doc_url":"%s"}' \
-        "$(json_escape "$summary")" "$cmd_field" "$doc"
+# One state file per VM for Method C: what prep-uefi added and what comes
+# next. Root owns it and nobody else can write it; a file that names another
+# VM, or that others can write, is refused.
+MIGRATE_STATE_DIR="/var/lib/lamboot/migrate"
+
+# An efidisk is 528 KiB (4m) or 4 MiB on LVM; nothing bigger is one.
+readonly MAX_EFIDISK_BYTES=16777216
+
+# BEGIN pve-shared
+# The same text in lamboot-pve-setup, lamboot-pve-fleet and lamboot-pve-migrate
+# (pve/tests/pve-shared.bats fails when the copies differ). It holds the two
+# places these tools talk to qm, and the readers of a VM's configuration.
+
+PVE_CONF_DIR="/etc/pve/qemu-server"
+
+# What a write does when the VM is running: "refuse" (the default) or "allow".
+# A change to a running VM's config takes effect at its next start; a tool
+# that wants that says so with --running-ok.
+PVE_RUNNING_POLICY="refuse"
+
+# A VMID ends up in file names (/var/lib/lamboot/<VMID>.json) that a root
+# process writes, so it is a number and nothing else.
+pve_valid_vmid() { [[ "${1:-}" =~ ^[1-9][0-9]{2,8}$ ]]; }
+
+pve_require_vmid() {
+    pve_valid_vmid "${1:-}" || die_usage "VMID must be a number of 3 to 9 digits, got '$(terminal_safe "${1:-}")'"
 }
+
+pve_vm_running() { qm status "$1" 2>/dev/null | grep -q '^status: running'; }
+
+# pve_vm_lookup VMID: 0 the VM exists, 1 it doesn't, 2 qm failed for another
+# reason (no permission, no cluster quorum). PVE_VM_ERR holds qm's message.
+pve_vm_lookup() {
+    PVE_VM_ERR=""
+    local err
+    if err=$(qm status "$1" 2>&1 >/dev/null); then
+        return 0
+    fi
+    PVE_VM_ERR="$err"
+    [[ "$err" == *"does not exist"* ]] && return 1
+    return 2
+}
+
+# pve_vm_must_exist VMID: continue when the VM exists; otherwise say which of
+# the two things is wrong, because "not found" for a permissions failure
+# sends the operator looking for a VM that is there.
+pve_vm_must_exist() {
+    local node
+    pve_vm_lookup "$1"
+    case $? in
+        0) return 0 ;;
+        1) node=$(pve_vm_node "$1")
+           if [[ -n "$node" && "$node" != "$(pve_node_name)" ]]; then
+               die_prerequisite "VM $1 is on node $(terminal_safe "$node"), not this one: run this command on $(terminal_safe "$node")"
+           fi
+           die_prerequisite "VM $1 not found (qm status failed)" ;;
+        *) die_prerequisite "qm can't read VM $1: $(terminal_safe "${PVE_VM_ERR:-no message}"). On a Proxmox host qm needs root, and a quorum" ;;
+    esac
+}
+
+# pve_node_name: this node's short name.
+pve_node_name() { hostname -s 2>/dev/null || lamboot_hostname; }
+
+# pve_pvesh_vms: every VM the cluster knows, as "vmid<TAB>node<TAB>status"
+# lines, or failure when the API can't be asked (no quorum, no pvesh).
+pve_pvesh_vms() {
+    local raw
+    raw=$(pvesh get /cluster/resources --type vm --output-format json 2>/dev/null) || return 1
+    printf '%s' "$raw" | python3 -I -c '
+import json, sys
+def clean(v):
+    return "".join("?" if ord(c) < 32 or ord(c) == 127 else c for c in str(v))
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+if not isinstance(d, list):
+    sys.exit(1)
+for r in d:
+    if isinstance(r, dict) and r.get("type") == "qemu" and isinstance(r.get("vmid"), int) and r.get("node"):
+        print("%d\t%s\t%s" % (r["vmid"], clean(r["node"]), clean(r.get("status", "unknown"))))
+' | sort -n
+}
+
+# pve_vm_node VMID: the node the cluster says holds the VM, or nothing.
+pve_vm_node() { pve_pvesh_vms 2>/dev/null | awk -F'\t' -v id="$1" '$1 == id { print $2; exit }'; }
+
+# Where the Lamco hook dispatcher (lamco-pve-rdp) records the hookscript a
+# guest had before it. Proxmox gives a guest one hookscript; the dispatcher
+# takes that slot and runs the others itself. Only the one line read below is
+# used, and nothing here ever writes that file: it is another product's.
+PVE_LAMCO_STATE_DIR="/etc/pve/lamco/vms"
+
+# pve_snippet_path VOLID: the file behind a snippets volume id, or failure.
+pve_snippet_path() {
+    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*:snippets/[A-Za-z0-9._-]+$ ]] || return 1
+    local p
+    p=$(pvesm path "$1" 2>/dev/null) || return 1
+    [[ "$p" == /* && "$p" != *$'\n'* ]] || return 1
+    printf '%s' "$p"
+}
+
+# pve_hookscript_available VOLID: Proxmox refuses to start a guest whose
+# hookscript volume doesn't exist on the node ("script ... does not exist"),
+# and an offline migration doesn't check for it.
+pve_hookscript_available() {
+    local p
+    p=$(pve_snippet_path "$1") && [[ -f "$p" ]]
+}
+
+# pve_require_named_hookscript: a --hookscript the operator typed has to
+# exist. Falling back to a default copy would attach a different script than
+# the one asked for, without saying so.
+pve_require_named_hookscript() {
+    local named="${OPT_HOOKSCRIPT:-}" path
+    [[ -n "$named" ]] || return 0
+    path="$named"
+    [[ "$named" == *:* && "$named" != /* ]] && path=$(pve_snippet_path "$named" 2>/dev/null || true)
+    [[ -n "$path" && -f "$path" ]] && return 0
+    die_prerequisite "--hookscript $(terminal_safe "$named") doesn't exist on this node. Pass a file on a snippets storage, or a volume id such as local:snippets/lamboot-hookscript.pl ('pvesm status --content snippets' lists the storages)"
+}
+
+# pve_hook_kind VMID VALUE: what a guest's hookscript: line is.
+#   none        no hookscript
+#   lamboot     LamBoot's own, set directly
+#   chained     a hook dispatcher whose recorded prior hookscript is LamBoot's
+#   dispatcher  a hook dispatcher that doesn't chain LamBoot's
+#   other       any other hookscript
+pve_hook_kind() {
+    local vmid="$1" value="$2" prior=""
+    [[ -n "$value" ]] || { printf none; return; }
+    if [[ "${value##*/}" == lamboot-hookscript.pl ]]; then
+        printf lamboot
+    elif [[ "${value##*/}" == lamco-hook-dispatcher.pl ]]; then
+        [[ -r "$PVE_LAMCO_STATE_DIR/$vmid.cfg" ]] \
+            && prior=$(awk '/^prior_hookscript:/ { sub(/^prior_hookscript:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit }' "$PVE_LAMCO_STATE_DIR/$vmid.cfg")
+        if [[ "${prior##*/}" == lamboot-hookscript.pl ]]; then printf chained; else printf dispatcher; fi
+    else
+        printf other
+    fi
+}
+
+PVE_NO_QUORUM_TEXT="This node has no quorum, so the cluster configuration (/etc/pve) is read-only."
+
+# pve_no_quorum: this node is in a cluster that has no quorum. A member whose
+# corosync isn't running prints no "Quorate:" line, only the CMAP error. A node
+# in no cluster, or a host without pvecm, doesn't count.
+pve_no_quorum() {
+    local out
+    out=$(LC_ALL=C pvecm status 2>&1) || true
+    grep -qE '^Quorate:[[:space:]]+No|Cannot initialize CMAP service' <<< "$out"
+}
+
+# pve_qm_said SEP: SEP and what qm printed when the last write failed, or nothing.
+pve_qm_said() {
+    [[ -n "${PVE_QM_ERR:-}" ]] || return 0
+    printf '%sqm said: %s' "$1" "$(terminal_safe "$PVE_QM_ERR")"
+}
+
+# pve_qm_write VMID VERB ARGS...: the one function that changes a VM's
+# configuration. Only set, snapshot and rollback pass. A tool that stops,
+# starts or resets a VM has no way to do it from here: power is the
+# operator's. Under --dry-run it prints the exact command and runs nothing.
+pve_qm_write() {
+    local vmid="${1:-}" verb="${2:-}"
+    shift 2 || die "internal error: pve_qm_write needs a VMID and a verb"
+    case "$verb" in
+        set|snapshot|rollback) ;;
+        *) die "internal error: these tools never run 'qm $verb'; a VM's power state is the operator's" ;;
+    esac
+    pve_require_vmid "$vmid"
+    if [[ "$verb" != snapshot && "$PVE_RUNNING_POLICY" == refuse ]] && pve_vm_running "$vmid"; then
+        die_unsafe "VM $vmid is running; this change needs it powered off, and these tools never stop a VM"
+    fi
+    if (( LAMBOOT_DRY_RUN )); then
+        printf 'DRY-RUN: would run: qm %s %s %s\n' "$verb" "$vmid" "$(shell_quote_argv "$@")" >&2
+        return 0
+    fi
+    verbose "exec: qm $verb $vmid"
+    # qm prints its own progress on standard output; under --json the tool's
+    # document has to be the only thing there. Its errors are held back, and
+    # for set its echo of the change too: a caller whose write failed puts
+    # them behind its own message. snapshot and rollback report progress.
+    PVE_QM_ERR=""
+    local errfile="" outfile="" rc=0 to=2
+    make_temp_file errfile "qm-err"
+    make_temp_file outfile "qm-out"
+    [[ "$verb" != set ]] || exec {to}>"$outfile"
+    qm "$verb" "$vmid" "$@" 1>&"$to" 2>"$errfile" || rc=$?
+    (( to == 2 )) || exec {to}>&-
+    if (( rc == 0 )); then
+        cat "$outfile" "$errfile" >&2
+    else
+        PVE_QM_ERR=$(awk 'NF { printf "%s%s", sep, $0; sep = "; " }' "$errfile" "$outfile")
+    fi
+    return "$rc"
+}
+
+# pve_cfg_value VMID KEY [current] (and pve_cfg_pick KEY [current], which reads
+# the config text on stdin: a config from `pvesh` is read the same way): the value KEY has for the VM's next
+# start, from `qm config`. Only the settings count: not a "#" note, not a
+# snapshot section, and a [PENDING] section overrides the current value (its
+# "delete:" line removes it). With "current" the pending section is ignored,
+# which is what the hookscript reads at the next start for tags and the name.
+# Keys are anchored to the start of the line.
+pve_cfg_pick() {
+    awk -v key="$1" -v cur_only="${2:-}" '
+        BEGIN { sec = "cur" }
+        /^#/ { next }
+        /^\[[^]]*\][ \t\r]*$/ { sec = ($0 ~ /^\[PENDING\][ \t\r]*$/) ? "pend" : "other"; next }
+        sec == "other" { next }
+        sec == "pend" && cur_only != "" { next }
+        {
+            i = index($0, ":")
+            if (i < 2) next
+            k = substr($0, 1, i - 1)
+            if (k !~ /^[A-Za-z][A-Za-z0-9_]*$/) next
+            v = substr($0, i + 1)
+            sub(/^[ \t]+/, "", v); sub(/[ \t\r]+$/, "", v)
+            if (sec == "cur") { if (k == key) { cur = v; have = 1 } }
+            else if (k == "delete") { n = split(v, d, /[ ,;]+/); for (j = 1; j <= n; j++) if (d[j] == key) del = 1 }
+            else if (k == key) { pend = v; havep = 1 }
+        }
+        END { if (havep) print pend; else if (!del && have) print cur }'
+}
+
+pve_cfg_value() {
+    pve_valid_vmid "${1:-}" || return 1
+    qm config "$1" 2>/dev/null | pve_cfg_pick "$2" "${3:-}"
+}
+
+# pve_tags_of VMID: the VM's tags, one per line. Proxmox separates them with
+# ";"; a comma or a space is accepted too.
+pve_tags_of() {
+    pve_cfg_value "$1" tags current | tr ';, \t' '\n\n\n\n' | awk 'NF'
+}
+
+# pve_toml MODE FILE [ARG]: fleet.toml through Python's TOML parser, with the
+# comments, quoting and types a hand-written parser gets wrong.
+#   check        0 valid, 3 schema_version isn't 1, 4 unreadable, 5 no TOML parser
+#   rules        the Appendix C validation rules: one "rule<TAB>message" line per
+#                violation, exit 4 when there is one, 0 when none, 5 no parser
+#   fleet-id     [fleet].id
+#   role VMID    [roles]."VMID"
+#   tag-roles    one "role<TAB>tag tag" line per [tags] entry
+# Values with control characters or of the wrong type are left out.
+pve_toml() {
+    python3 -I -c '
+import sys
+mode, path = sys.argv[1], sys.argv[2]
+try:
+    import tomllib
+except ImportError:
+    try:
+        import tomli as tomllib
+    except ImportError:
+        sys.exit(5)
+try:
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+except (OSError, ValueError):
+    sys.exit(4)
+if mode == "rules":
+    import re
+    bad = []
+    def shown(v):
+        text = "".join("?" if ord(c) < 32 or ord(c) == 127 else c for c in str(v))
+        return text if len(text) <= 60 else text[:59] + "?"
+    def add(rule, message):
+        bad.append(rule + "\t" + message)
+    def is_int(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+    sv = data.get("schema_version")
+    if sv is None:
+        add("schema_version", "schema_version is required and must be 1")
+    elif not is_int(sv) or sv != 1:
+        add("schema_version", "schema_version is %s; this release reads schema 1 only" % shown(sv))
+    fleet = data.get("fleet")
+    fleet = fleet if isinstance(fleet, dict) else {}
+    fid = fleet.get("id")
+    if not isinstance(fid, str) or not fid:
+        add("fleet_id", "[fleet].id is required")
+    elif not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", fid):
+        add("fleet_id", "[fleet].id must be 1 to 64 characters from letters, digits, - and _")
+    cn = fleet.get("cluster_name")
+    if cn is not None and (not isinstance(cn, str) or len(cn) > 256):
+        add("cluster_name", "[fleet].cluster_name must be a string of at most 256 characters")
+    roles = data.get("roles")
+    if roles is not None and not isinstance(roles, dict):
+        add("roles", "[roles] must be a table of VMID = role")
+    elif isinstance(roles, dict):
+        for k, v in roles.items():
+            if not re.fullmatch(r"[1-9][0-9]{2,8}", k):
+                add("roles_key", "[roles] key %s is not a VMID" % shown(k))
+            elif not isinstance(v, str) or not v:
+                add("roles_value", "[roles] %s needs a role name" % k)
+    tags = data.get("tags")
+    if tags is not None and not isinstance(tags, dict):
+        add("tags", "[tags] must be a table of role = [tags]")
+    elif isinstance(tags, dict):
+        for role, values in tags.items():
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*", role):
+                add("tag_role_name", "[tags] role name %s cannot be used as a Proxmox tag (letters, digits, _ . + -)" % shown(role))
+            if not isinstance(values, list) or not all(isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*", x) for x in values):
+                add("tag_values", "[tags] %s must be a list of Proxmox tags" % shown(role))
+    mon = data.get("monitor")
+    mon = mon if isinstance(mon, dict) else {}
+    pi = mon.get("poll_interval_seconds")
+    if pi is not None and (not is_int(pi) or pi < 60):
+        add("poll_interval", "[monitor].poll_interval_seconds must be a whole number of at least 60")
+    hook = mon.get("alert_webhook")
+    if hook is not None and not (isinstance(hook, str) and hook.startswith("https://")):
+        add("alert_webhook", "[monitor].alert_webhook must be an https:// URL")
+    ct = mon.get("crash_threshold")
+    if ct is not None and (not is_int(ct) or not 1 <= ct <= 255):
+        add("crash_threshold", "[monitor].crash_threshold must be a whole number from 1 to 255")
+    hs = data.get("hookscript")
+    hs = hs if isinstance(hs, dict) else {}
+    cd = hs.get("config_dir")
+    if cd is not None:
+        import os
+        try:
+            st = os.stat(cd) if isinstance(cd, str) else None
+        except OSError:
+            st = None
+        if st is None or not os.path.isdir(cd):
+            add("config_dir", "[hookscript].config_dir must be a directory that exists")
+        elif st.st_uid not in (0, os.geteuid()) or st.st_mode & 0o022:
+            add("config_dir", "[hookscript].config_dir must be owned by root and closed to group and others")
+    for key in ("inject_fleet_id", "inject_role", "inject_vmid"):
+        if key in hs and not isinstance(hs[key], bool):
+            add(key, "[hookscript].%s must be true or false" % key)
+    print("\n".join(bad))
+    sys.exit(4 if bad else 0)
+if data.get("schema_version") not in (None, 1):
+    sys.exit(3)
+def clean(v):
+    if not isinstance(v, str) or not v:
+        return None
+    if any(ord(c) < 32 or ord(c) == 127 for c in v):
+        return None
+    return v
+if mode == "fleet-id":
+    f = data.get("fleet")
+    v = clean(f.get("id")) if isinstance(f, dict) else None
+    if v:
+        print(v)
+elif mode == "role":
+    r = data.get("roles")
+    v = clean(r.get(sys.argv[3])) if isinstance(r, dict) else None
+    if v:
+        print(v)
+elif mode == "tag-roles":
+    t = data.get("tags")
+    if isinstance(t, dict):
+        for role, tags in t.items():
+            if isinstance(tags, list) and clean(role):
+                ok = [x for x in tags if clean(x) and not any(c in x for c in " \t;,")]
+                if ok:
+                    print(role + "\t" + " ".join(ok))
+' "$@"
+}
+
+# pve_json_field FILE KEY: a string field of a per-VM JSON file, however the
+# writer spaced it.
+pve_json_field() {
+    python3 -I -c '
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+        v = json.load(f).get(sys.argv[2])
+    print(v if isinstance(v, str) else "")
+except Exception:
+    pass
+' "$1" "$2"
+}
+
+# pve_cfg_disks: the disks of a config read from stdin (current settings only),
+# one "key<TAB>value" line each, in the order boot preference looks at them,
+# with CD-ROMs and empty drives left out. The first line is the root disk.
+pve_cfg_disks() {
+    awk '
+        /^#/ { next }
+        /^\[[^]]*\][ \t\r]*$/ { stop = 1 }
+        stop { next }
+        {
+            i = index($0, ":")
+            if (i < 2) next
+            k = substr($0, 1, i - 1)
+            v = substr($0, i + 1)
+            sub(/^[ \t]+/, "", v); sub(/[ \t\r]+$/, "", v)
+            if (k ~ /^(scsi|virtio|sata|ide)[0-9]+$/) disk[k] = v
+        }
+        END {
+            for (n = 0; n <= 30; n++) show("scsi" n)
+            for (n = 0; n <= 15; n++) show("virtio" n)
+            for (n = 0; n <= 5; n++) show("sata" n)
+            for (n = 0; n <= 3; n++) show("ide" n)
+        }
+        function show(key) {
+            if (!(key in disk)) return
+            if (disk[key] ~ /^none/ || disk[key] ~ /media=cdrom/) return
+            printf "%s\t%s\n", key, disk[key]
+        }'
+}
+
+# pve_ovmf_package_version: the installed pve-edk2-firmware version, or nothing.
+pve_ovmf_package_version() {
+    command -v dpkg-query >/dev/null 2>&1 || return 0
+    local pkg v
+    for pkg in pve-edk2-firmware-ovmf pve-edk2-firmware; do
+        v=$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null) || continue
+        [[ -n "$v" && "$v" =~ ^[A-Za-z0-9.+:~_-]{1,64}$ ]] && { printf '%s' "$v"; return 0; }
+    done
+    return 0
+}
+
+# pve_storage_load: PVE_STORAGE_TYPE[name] and PVE_STORAGE_FREE_KIB[name] from
+# `pvesm status` on this node.
+declare -A PVE_STORAGE_TYPE=() PVE_STORAGE_FREE_KIB=()
+pve_storage_load() {
+    local name type _status _total _used avail
+    while read -r name type _status _total _used avail _; do
+        [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$avail" =~ ^[0-9]+$ ]] || continue
+        PVE_STORAGE_TYPE[$name]="$type"
+        PVE_STORAGE_FREE_KIB[$name]="$avail"
+    done < <(pvesm status 2>/dev/null | awk 'NR > 1')
+}
+
+# pve_storage_can_snapshot STORAGE VOLUME: 0 yes, 1 no, 2 can't tell. File
+# storage (dir, nfs, cifs) snapshots only qcow2 files.
+pve_storage_can_snapshot() {
+    local type="${PVE_STORAGE_TYPE[$1]:-}"
+    case "$type" in
+        "") return 2 ;;
+        lvmthin|zfspool|rbd|btrfs) return 0 ;;
+        dir|nfs|cifs|glusterfs|cephfs) [[ "$2" == *.qcow2 ]] ;;
+        *) return 1 ;;
+    esac
+}
+
+# pve_vm_can_snapshot VMID NODE: Proxmox's own answer, over all of the VM's
+# disks: 0 yes, 1 no, 2 it couldn't be asked.
+pve_vm_can_snapshot() {
+    local out
+    out=$(pvesh get "/nodes/$2/qemu/$1/feature" --feature snapshot --output-format json 2>/dev/null) || return 2
+    case "$out" in
+        *'"hasFeature":1'*) return 0 ;;
+        *'"hasFeature":0'*) return 1 ;;
+    esac
+    return 2
+}
+
+# pve_snapshot_blockers VMID NODE CONFIG: 1 when the VM can't be snapshotted,
+# printing the disks and their storage. Needs pve_storage_load. Proxmox
+# decides; the storage types only name the disk, and stand in where Proxmox
+# can't be asked.
+pve_snapshot_blockers() {
+    local answer=0 key value storage rc named=""
+    pve_vm_can_snapshot "$1" "$2" || answer=$?
+    (( answer != 0 )) || return 0
+    while IFS=$'\t' read -r key value; do
+        [[ -n "$key" ]] || continue
+        value="${value%%,*}"; storage="${value%%:*}"; rc=0
+        pve_storage_can_snapshot "$storage" "${value#*:}" || rc=$?
+        (( rc != 1 )) || named+="${named:+, }$key on storage $storage (${PVE_STORAGE_TYPE[$storage]})"
+    done <<< "$(pve_cfg_disks <<< "$3")"
+    if [[ -z "$named" ]]; then
+        (( answer == 1 )) || return 0
+        named="one of its disks"
+    fi
+    printf '%s' "$named"
+    return 1
+}
+
+# Seconds `qm guest exec` waits for the guest command to finish.
+PVE_GUEST_TIMEOUT=60
+
+# Run a command inside a guest via the QEMU guest agent. Echoes the guest's
+# output with every control character but newline and tab replaced (the
+# guest is untrusted and the output goes to a terminal and into JSON), and
+# returns the guest command's exit code: 70 if the agent call failed, 124 if
+# the command was still running when the time limit was reached (qm then
+# answers with the pid alone and exits 0), 128+N if signal N ended it. With
+# PVE_GUEST_STDERR=1 (exec) the guest's stderr, and why there is no answer, go
+# to stderr; the others read stdout alone.
+guest_exec() {
+    local vmid="$1"; shift
+    local raw out rc why
+    why=$(mktemp) || return 70
+    if ! raw=$(qm guest exec "$vmid" --timeout "$PVE_GUEST_TIMEOUT" -- "$@" 2>"$why"); then
+        [[ -z "${PVE_GUEST_STDERR:-}" ]] || printf '%s\n' "$(terminal_safe "$(< "$why")" multi)" >&2
+        rm -f -- "$why"
+        return 70
+    fi
+    rm -f -- "$why"
+    out=$(LAMBOOT_GE_RAW="$raw" LAMBOOT_GE_LIMIT="$PVE_GUEST_TIMEOUT" PVE_GUEST_STDERR="${PVE_GUEST_STDERR:-}" python3 -I -c '
+import json, os, sys
+sys.stdout.reconfigure(errors="replace")
+raw = os.environ.get("LAMBOOT_GE_RAW", "")
+try:
+    d = json.loads(raw)
+except ValueError:
+    sys.stdout.write(raw)
+    sys.exit(70)
+if not isinstance(d, dict):
+    sys.exit(70)
+sys.stdout.write(str(d.get("out-data") or d.get("err-data") or ""))
+wanted = os.environ.get("PVE_GUEST_STDERR") == "1"
+def say(text):
+    sys.stderr.write("".join(c if c.isprintable() or c in "\n\t" else "?" for c in text))
+if wanted and d.get("out-data") and d.get("err-data"):
+    say(str(d["err-data"]))
+if "exitcode" not in d and not d.get("exited") and "pid" in d:
+    if wanted:
+        say("the command is still running in the guest after %s seconds; it was not stopped\n" % os.environ["LAMBOOT_GE_LIMIT"])
+    sys.exit(124)
+sig = d.get("signal")
+code = d.get("exitcode", 128 + sig if isinstance(sig, int) else 0)
+sys.exit(code if isinstance(code, int) and 0 <= code <= 255 else 70)
+') && rc=0 || rc=$?
+    terminal_safe "$out" multi
+    return "$rc"
+}
+
+# What the firmware (OVMF as Proxmox VE builds it) can read, measured by
+# booting each: a disk behind virtio-scsi or pvscsi on scsi0 to scsi7, and none
+# behind lsi or megasas. SeaBIOS reads more, so a guest can work and still not
+# boot once it's switched.
+PVE_FIRMWARE_MAX_SCSI=7
+pve_scsihw() { local hw; hw=$(pve_cfg_pick scsihw <<< "$1"); printf '%s' "${hw:-lsi}"; }
+pve_firmware_reads_scsihw() {
+    case "$1" in virtio-scsi-pci|virtio-scsi-single|pvscsi) return 0 ;; esac
+    return 1
+}
+
+# pve_esp_slot CONFIG: the highest free scsi slot the firmware reads, so the
+# low ones stay free.
+pve_esp_slot() {
+    local i
+    for (( i = PVE_FIRMWARE_MAX_SCSI; i >= 0; i-- )); do
+        [[ -z "$(pve_cfg_pick "scsi$i" <<< "$1")" ]] && { printf 'scsi%d' "$i"; return 0; }
+    done
+    return 1
+}
+
+# pve_boot_disk CONFIG [NOT]: the first disk of the boot order, else the first
+# disk, passing over NOT (the ESP disk).
+pve_boot_disk() {
+    local disks entry order
+    disks=$(pve_cfg_disks <<< "$1" | cut -f1 | grep -vxF -- "${2:-}")
+    [[ -n "$disks" ]] || return 1
+    order=$(pve_cfg_pick boot <<< "$1" | sed -n 's/^.*order=\([^,]*\).*$/\1/p')
+    local IFS=';'
+    for entry in $order; do
+        grep -qxF -- "$entry" <<< "$disks" && { printf '%s' "$entry"; return 0; }
+    done
+    printf '%s' "${disks%%$'\n'*}"
+}
+
+# pve_iso_slot CONFIG MACHINE: a free IDE or SATA slot for the live ISO. A
+# q35 machine takes only ide0 and ide2.
+pve_iso_slot() {
+    local keys="ide2 ide0 ide1 ide3" key
+    [[ "$2" != *q35* ]] || keys="ide2 ide0"
+    for key in $keys sata0 sata1 sata2 sata3 sata4 sata5; do
+        [[ -z "$(pve_cfg_pick "$key" <<< "$1")" ]] && { printf '%s' "$key"; return 0; }
+    done
+    return 1
+}
+
+# pve_uefi_blocker VMID CONFIG [METHOD]: 1, printing why and what to do, when
+# the VM couldn't boot under UEFI. Method C adds a SCSI disk; Method B adds
+# none, so only the boot disk matters there. No disk the VM has is ever moved.
+pve_uefi_blocker() {
+    local hw root
+    hw=$(pve_scsihw "$2")
+    root=$(pve_boot_disk "$2") || return 0
+    if [[ "${3:-C}" == C || "$root" == scsi* ]] && ! pve_firmware_reads_scsihw "$hw"; then
+        printf "UEFI firmware in Proxmox VE can't read the SCSI controller %s. Switch to virtio-scsi-single. First check that the guest's initrd has its driver: run lsinitramfs /boot/initrd.img-\$(uname -r) | grep virtio_scsi (Debian, Ubuntu) or lsinitrd | grep virtio_scsi (Fedora, openSUSE) in the guest, and add the driver if nothing prints and the kernel doesn't have it built in. Then shut the guest down, run: qm set %s --scsihw virtio-scsi-single, start it, check that it boots, and try again. Method B doesn't get around this" "$hw" "$1"
+        return 1
+    fi
+    if [[ "$root" =~ ^scsi([0-9]+)$ ]] && (( BASH_REMATCH[1] > PVE_FIRMWARE_MAX_SCSI )); then
+        printf "the boot disk is %s, and UEFI firmware reads only scsi0 to scsi%d: move it to a lower slot, then try again" "$root" "$PVE_FIRMWARE_MAX_SCSI"
+        return 1
+    fi
+    [[ "${3:-C}" != C ]] || pve_esp_slot "$2" > /dev/null || {
+        printf "scsi0 to scsi%d are all in use, and UEFI firmware reads no higher slot: free one of them for the ESP disk" "$PVE_FIRMWARE_MAX_SCSI"
+        return 1
+    }
+}
+
+# The oldest lamboot-tools in a guest that has what run calls there.
+PVE_GUEST_TOOLS_MIN=0.10.0
+
+# pve_guest_preflight VMID: the one judgement of a guest for Method C, which
+# preflight, run and audit all ask. Prints one line about it. 0 it can be
+# converted, 1 it needs lamboot-tools installed or updated, 4 something in it
+# blocks. The ESP disk doesn't exist yet when the host asks, so a refusal for
+# that disk alone isn't a blocker.
+pve_guest_preflight() {
+    local vmid="$1" out rc=0 have=""
+    out=$(guest_exec "$vmid" lamboot-migrate --version) || rc=$?
+    [[ "$out" =~ \(lamboot-tools\ ([0-9]+\.[0-9]+\.[0-9]+) ]] && have="${BASH_REMATCH[1]}"
+    if (( rc != 0 )) || [[ -z "$have" ]]; then
+        printf "lamboot-migrate didn't run in the guest: install lamboot-tools %s or later there" "$PVE_GUEST_TOOLS_MIN"
+        return 1
+    fi
+    if [[ "$(printf '%s\n' "$PVE_GUEST_TOOLS_MIN" "$have" | sort -V | head -n 1)" != "$PVE_GUEST_TOOLS_MIN" ]]; then
+        printf 'the guest has lamboot-tools %s: update it there to %s or later' "$have" "$PVE_GUEST_TOOLS_MIN"
+        return 1
+    fi
+    # Disks behind virtio-scsi carry their slot as serial. Where the agent
+    # can't say, the host's checks of the boot disk stand alone.
+    local slot
+    out=$(guest_exec "$vmid" sh -c 'for m in / /boot; do lsblk -snro SERIAL "$(findmnt -nvo SOURCE -T "$m")"; done') || out=""
+    while IFS= read -r slot; do
+        [[ "$slot" =~ ^drive-scsi([0-9]+)$ ]] && (( BASH_REMATCH[1] > PVE_FIRMWARE_MAX_SCSI )) || continue
+        printf "the guest's / or /boot is on %s, and UEFI firmware reads only scsi0 to scsi%d: move that disk to a lower slot" "${slot#drive-}" "$PVE_FIRMWARE_MAX_SCSI"
+        return 4
+    done <<< "$out"
+    rc=0
+    out=$(guest_exec "$vmid" lamboot-migrate preflight --method C --json) || rc=$?
+    LAMBOOT_GE_RAW="$out" LAMBOOT_GE_RC="$rc" python3 -I -c '
+import json, os, sys
+rc = int(os.environ["LAMBOOT_GE_RC"])
+failed = None
+for line in os.environ["LAMBOOT_GE_RAW"].splitlines():
+    try:
+        found = json.loads(line)["findings"]
+        failed = [f for f in found if f.get("status") == "fail" and f.get("id") != "migrate.preflight.not_ready"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        continue
+blockers = [f for f in failed or [] if (f.get("context") or {}).get("step") != "carrier"]
+if rc == 0:
+    print("the guest preflight passed", end="")
+elif rc == 4 and failed and not blockers:
+    print("the guest preflight passed; it has no ESP disk yet, and run adds one", end="")
+else:
+    why = "; ".join(str(f.get("message") or f.get("title")) for f in blockers)
+    print(("the guest preflight failed (exit %d) %s" % (rc, " ".join(why.split())))[:400].rstrip(), end="")
+    sys.exit(4)
+'
+}
+
+# pve_finish_with_data KEY JSON EXIT_CODE: lamboot_finish_report with one more
+# top-level member in the JSON envelope (the website's `jq '.vms[]'` reads one).
+# Only the envelope's own text is touched: its last brace is moved past the new
+# member. Under --suggest-next-command it behaves as lamboot_finish_report.
+pve_finish_with_data() {
+    local key="$1" data="$2" rc="${3:-0}" envelope
+    if [[ $LAMBOOT_SUGGEST_NEXT -eq 1 ]]; then
+        suggest_next_command
+        exit $?
+    fi
+    print_findings_human
+    print_findings_summary "$rc" || die "pve_finish_with_data: bad exit code '$rc'"
+    if [[ $LAMBOOT_JSON -eq 1 ]]; then
+        envelope=$(emit_json "$rc")
+        printf '%s,"%s":%s}\n' "${envelope%\}}" "$key" "$data"
+    fi
+    exit "$rc"
+}
+# END pve-shared
 
 # ── Help registry ─────────────────────────────────────────────────────────────
 _register_subcommands() {
@@ -50,246 +787,1437 @@ _register_subcommands() {
         --arg "VMID:Proxmox VMID" \
         --arg "--name NAME:Snapshot name (default: pre_uefi_migration)" \
         --example "sudo lamboot-pve-migrate snapshot 129" \
-        --notes "Quiesces via the guest agent when available. The hypervisor snapshot is the reliable migration rollback." \
+        --notes "Quiesces via the guest agent when available. The hypervisor snapshot is the reliable migration rollback. An existing snapshot is recognized by its exact name, not by words in its description." \
         --offline-capable "false" --requires-root "true" \
         --see-also "prep-uefi, rollback" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" --maturity "draft"
+        --maturity "experimental"
     register_subcommand \
         --name "prep-uefi" --category "Migration" \
         --summary "Prepare a VM for BIOS→UEFI migration (snapshot + OVMF/efidisk + method scaffolding)" \
-        --syntax "lamboot-pve-migrate prep-uefi VMID [--method B|C] [--storage POOL] [--esp-size MB] [--iso VOLID] [--no-snapshot] [--dry-run] [--yes] [--json]" \
-        --arg "VMID:Proxmox VMID (must be powered off)" \
+        --syntax "lamboot-pve-migrate prep-uefi VMID [--method B|C] [--storage POOL] [--esp-size MB] [--iso VOLID] [--machine q35] [--no-snapshot] [--name NAME] [--dry-run] [--json]" \
+        --arg "VMID:Proxmox VMID (Method B needs it powered off; Method C hot-adds the disk, so it can be running)" \
         --arg "--method B|C:Migration method to scaffold for (default: B, live-ISO chroot)" \
-        --arg "--storage POOL:Storage for the efidisk / ESP disk (default: derive from scsi0)" \
+        --arg "--storage POOL:Storage for the efidisk / ESP disk (default: derive from the first disk)" \
         --arg "--esp-size MB:Method C ESP disk size in MB (default: 550)" \
         --arg "--iso VOLID:Method B live ISO volume to attach + boot first" \
+        --arg "--machine q35:Method B: also set the machine type to q35 (it stays as it is otherwise)" \
         --arg "--no-snapshot:Skip the pre-migration snapshot (not recommended)" \
+        --arg "--name NAME:Snapshot name (default: pre_uefi_migration)" \
         --example "sudo lamboot-pve-migrate prep-uefi 129 --method B --iso local:iso/ubuntu-25.10-desktop-amd64.iso" \
-        --notes "Sets machine=q35, bios=ovmf, adds efidisk0 (efitype=4m,pre-enrolled-keys=0). Method B attaches the ISO + boots it first; Method C adds a separate ESP disk. Requires the VM powered off; never powers it on." \
+        --notes "Method B sets bios=ovmf, adds efidisk0 (efitype=4m,pre-enrolled-keys=0) and puts the live ISO, booted first, in a free IDE or SATA slot, and then makes it the boot order; it needs the VM powered off, and records the slot and the boot order in /var/lib/lamboot/migrate/VMID.json for finalize-uefi to put back. Method C adds a separate ESP disk in the highest free slot of scsi0 to scsi7 (an occupied slot is never replaced) and leaves the firmware, the machine type and the boot order alone, so a guest with an MBR-only root disk keeps booting under BIOS until its own lamboot-migrate has run; it records the slot in /var/lib/lamboot/migrate/VMID.json and prints the guest command with --esp-disk. Saves the VM's config first. Never powers a VM on or off." \
         --offline-capable "false" --requires-root "true" \
         --see-also "snapshot, finalize-uefi" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" --maturity "draft"
+        --maturity "experimental"
     register_subcommand \
         --name "finalize-uefi" --category "Migration" \
         --summary "Finalize a VM after conversion (detach ISO, set boot order, seed fallback if needed)" \
-        --syntax "lamboot-pve-migrate finalize-uefi VMID [--boot-disk DEV] [--seed-fallback auto|always|never] [--keep-iso] [--dry-run] [--yes] [--json]" \
+        --syntax "lamboot-pve-migrate finalize-uefi VMID [--method B|C] [--carrier scsiN] [--machine q35] [--boot-disk DEV] [--seed-fallback auto|always|never] [--keep-iso] [--dry-run] [--json]" \
         --arg "VMID:Proxmox VMID (must be powered off)" \
-        --arg "--boot-disk DEV:Disk to boot (default: auto-detect the converted root disk)" \
+        --arg "--boot-disk DEV:Disk to boot (default: auto-detect the converted root disk: the first disk that isn't a CD-ROM or the efidisk)" \
         --arg "--seed-fallback MODE:Seed \\EFI\\BOOT\\BOOTX64.EFI into the efidisk NVRAM — auto (only if empty), always, never (default: auto)" \
         --arg "--keep-iso:Leave the live ISO attached (default: detach)" \
+        --arg "--method C:Finalize a Method C migration (the default when prep-uefi --method C left a state file): sets bios=ovmf, an efidisk0 (4m, no pre-enrolled keys) and boot order carrier;root" \
+        --arg "--carrier scsiN:The ESP disk's slot (default: the state file's)" \
+        --arg "--machine q35:Also set the machine type to q35 (Method C leaves it alone otherwise)" \
         --example "sudo lamboot-pve-migrate finalize-uefi 129" \
-        --notes "Detaches the live ISO, sets boot order to the converted disk, and — only when the efidisk NVRAM carries no boot entry — seeds the firmware-removable fallback via virt-fw-vars. Requires the VM powered off; never powers it on." \
+        --notes "Method B: Takes the live ISO out of the slot prep-uefi put it in and restores the boot order from before (without that record: ejects an ISO from ide2, and puts the boot disk first). Then, and — only when the efidisk NVRAM carries no boot entry — seeds the firmware-removable fallback into a copy of the NVRAM and writes the copy back after saving the original. Raw efidisks only, and only when the volume is active (a stopped VM's LVM-thin volume may not be: not lab-verified). Requires the VM powered off; never powers it on." \
         --offline-capable "false" --requires-root "true" \
         --see-also "prep-uefi, lamboot-nvram" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" --maturity "draft"
+        --maturity "experimental"
+    register_subcommand \
+        --name "preflight" --category "Migration" \
+        --summary "Check a BIOS VM host-side before anything is changed (read only)" \
+        --syntax "lamboot-pve-migrate preflight VMID... [--storage POOL] [--esp-size MB] [--json]" \
+        --arg "VMID:One or more Proxmox VMIDs" \
+        --example "lamboot-pve-migrate preflight 102 103" \
+        --notes "Reads only, and needs no root beyond what qm needs. Checks that the VM exists and boots SeaBIOS (a UEFI VM exits 3), that Proxmox can snapshot its disks, that the storage has room for the ESP disk, that a scsi slot is free, and, for a running guest whose agent answers, that it has lamboot-tools 0.10.0 or later and that its own lamboot-migrate preflight --method C passes. Exit 0 when all pass, 3 when every VM is already UEFI, 4 when something blocks." \
+        --offline-capable "false" --requires-root "false" \
+        --see-also "run, prep-uefi" \
+        --maturity "experimental"
+    register_subcommand \
+        --name "run" --category "Migration" \
+        --summary "Convert BIOS VMs to UEFI, step by step, stopping at every power change unless told otherwise" \
+        --syntax "lamboot-pve-migrate run VMID... [--resume] [--guest-done] [--manage-power] [--esp-size MB] [--storage POOL] [--dry-run] [--yes] [--json]" \
+        --arg "VMID:One or more Proxmox VMIDs, converted one after the other" \
+        --arg "--resume:Continue a run from the step its state file records" \
+        --arg "--guest-done:With --resume: the conversion inside the guest was done by hand" \
+        --arg "--manage-power:Let run shut the VM down and start it itself (typed word per VM; refused with --auto)" \
+        --example "sudo lamboot-pve-migrate run 102" \
+        --example "sudo lamboot-pve-migrate run 102 --resume" \
+        --example "sudo lamboot-pve-migrate run 102 --yes --manage-power" \
+        --notes "Method C. Steps: host preflight, snapshot, a new ESP disk, lamboot-migrate to-uefi --method C --esp-disk inside the guest through the guest agent, finalize-uefi, then lamboot-diagnose after the guest is back. Without --manage-power it never starts, stops or reboots a VM: it stops with the exact command at each power change (exit 2) and continues with --resume. With --manage-power it runs qm shutdown --timeout 180 and qm start, each only after the word power-VMID is typed (--yes doesn't answer it), and never qm stop. The named operation is confirmed with --yes or by typing the word convert. State is in /var/lib/lamboot/migrate/VMID.json." \
+        --offline-capable "false" --requires-root "true" \
+        --see-also "preflight, prep-uefi, finalize-uefi, rollback" \
+        --maturity "experimental"
     register_subcommand \
         --name "rollback" --category "Migration" \
         --summary "Roll a VM back to its pre-migration snapshot" \
-        --syntax "lamboot-pve-migrate rollback VMID [--name NAME] [--yes] [--json]" \
+        --syntax "lamboot-pve-migrate rollback VMID [--name NAME] [--json]" \
         --arg "VMID:Proxmox VMID (must be powered off)" \
         --arg "--name NAME:Snapshot to roll back to (default: pre_uefi_migration)" \
         --example "sudo lamboot-pve-migrate rollback 129" \
-        --notes "Restores the entire VM (disk + efidisk NVRAM) to the pre-migration snapshot. Requires the VM powered off; never powers it off itself." \
+        --notes "Restores the entire VM (disk + efidisk NVRAM) to the pre-migration snapshot, after --yes, or the word 'rollback' typed (--auto and --force alone don't answer it). Requires the VM powered off; never powers it off itself." \
         --offline-capable "false" --requires-root "true" \
         --see-also "snapshot, prep-uefi" \
-        --doc-url "https://github.com/lamco-admin/lamboot-tools" --maturity "draft"
+        --maturity "experimental"
 }
 
 # ── qm helpers ────────────────────────────────────────────────────────────────
-vm_exists()  { qm status "$1" >/dev/null 2>&1; }
-vm_running() { qm status "$1" 2>/dev/null | grep -q 'status: running'; }
-vm_cfg()     { qm config "$1" 2>/dev/null | sed -n "s/^$2: //p" | head -1; }
+vm_cfg() { pve_cfg_value "$1" "$2"; }
 
 require_vm() {
-    vm_exists "$OPT_VMID" || die_prerequisite "VM $OPT_VMID not found (qm status failed)"
+    pve_vm_must_exist "$OPT_VMID"
 }
 
 # Power is the operator's. Refuse (EXIT_UNSAFE) rather than power off ourselves.
 require_stopped() {
-    if vm_running "$OPT_VMID"; then
+    if pve_vm_running "$OPT_VMID"; then
         emit_finding "pve_migrate.vm_running" "power" "critical" "fail" \
             "VM $OPT_VMID is running" \
             "This operation changes firmware/snapshot state and needs the VM powered off. Power transitions are the operator's responsibility — shut the VM down, then re-run." \
             "{\"vmid\":\"$(json_escape "$OPT_VMID")\"}" \
-            "$(_remediation_json "pve_migrate.vm_running" "Power the VM off, then re-run" "qm shutdown $OPT_VMID")"
+            "$(remediation_json "pve_migrate.vm_running" "Power the VM off, then re-run" "qm shutdown $OPT_VMID")"
         warn "VM $OPT_VMID is running — power it off first, then re-run. Power transitions are yours; this tool will not stop the VM."
-        emit_json "$EXIT_UNSAFE"
-        exit "$EXIT_UNSAFE"
+        lamboot_finish_report "$EXIT_UNSAFE"
     fi
 }
 
-_storage_from_scsi0() {
-    local d; d=$(vm_cfg "$OPT_VMID" scsi0)
+# The disk keys of a VM, in the order boot preference looks at them.
+pve_disk_keys() {
+    local i
+    for i in $(seq 0 30); do printf 'scsi%d\n' "$i"; done
+    for i in $(seq 0 15); do printf 'virtio%d\n' "$i"; done
+    for i in $(seq 0 5); do printf 'sata%d\n' "$i"; done
+    for i in $(seq 0 3); do printf 'ide%d\n' "$i"; done
+}
+
+# The functions below read the VM's configuration once and pick from the text:
+# one `qm config` takes most of a second, and there are 46 disk names.
+
+# pve_disks_of VMID: the keys of its disks that aren't CD-ROMs, one per line.
+pve_disks_of() {
+    local cfg key value
+    cfg=$(qm config "$1" 2>/dev/null) || return 1
+    while IFS= read -r key; do
+        value=$(pve_cfg_pick "$key" <<< "$cfg")
+        [[ -n "$value" && "$value" != none* && "$value" != *media=cdrom* ]] || continue
+        printf '%s\n' "$key"
+    done < <(pve_disk_keys)
+}
+
+# pve_root_disk VMID: the one it boots.
+pve_root_disk() {
+    local cfg
+    cfg=$(qm config "$1" 2>/dev/null) || return 1
+    pve_boot_disk "$cfg"
+}
+
+# pve_free_scsi_slot VMID: where the ESP disk would go.
+pve_free_scsi_slot() {
+    local cfg
+    cfg=$(qm config "$1" 2>/dev/null) || return 1
+    pve_esp_slot "$cfg"
+}
+
+_storage_from_first_disk() {
+    local key d
+    key=$(pve_root_disk "$OPT_VMID") || return 0
+    d=$(vm_cfg "$OPT_VMID" "$key")
     printf '%s' "${d%%:*}"
 }
 
 _efidisk_volid() { vm_cfg "$OPT_VMID" efidisk0 | sed 's/,.*//'; }
 
+# snapshot_exists NAME: whether `qm listsnapshot` lists a snapshot with exactly
+# this name. The listing is a tree ("`-> name  date  description"), and a
+# description can hold any word, so only the name column counts.
+snapshot_exists() {
+    local listing
+    listing=$(qm listsnapshot "$OPT_VMID" 2>/dev/null) || return 1
+    printf '%s\n' "$listing" | awk -v want="$1" '
+        { for (i = 1; i <= NF; i++) if ($i == "`->") { if ($(i + 1) == want) found = 1; break } }
+        END { exit !found }'
+}
+
+# ── the efidisk: the one function that writes it ──────────────────────────────
+
+# pve_efidisk_resolve VMID: print the path of the VM's efidisk volume, or fail
+# with the reason on stderr. The volume must be this VM's own.
+pve_efidisk_resolve() {
+    local vmid="$1" volid path
+    volid=$(vm_cfg "$vmid" efidisk0 | sed 's/,.*//')
+    [[ -n "$volid" ]] || { echo "the VM has no efidisk0" >&2; return 1; }
+    [[ "$volid" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] \
+        || { echo "efidisk0 isn't a storage:volume id" >&2; return 1; }
+    [[ "${volid#*:}" =~ (^|/)(vm|base)-${vmid}- || "${volid#*:}" == "${vmid}/"* ]] \
+        || { echo "efidisk0 names a volume that belongs to another VM" >&2; return 1; }
+    path=$(pvesm path "$volid" 2>/dev/null) \
+        || { echo "pvesm can't resolve $volid" >&2; return 1; }
+    [[ "$path" == /* && "$path" != *$'\n'* ]] || { echo "the volume isn't a file or block device on this host" >&2; return 1; }
+    printf '%s' "$path"
+}
+
+# pve_efidisk_seed VMID MODE: put a boot entry for \EFI\BOOT\BOOTX64.EFI into
+# the efidisk's NVRAM when MODE says so, and leave the outcome in SEED_RESULT.
+# The sequence: copy the volume, save the copy as the pre-image, change the
+# copy, write it back over the volume, read the volume again and compare. A
+# volume that isn't a raw file or block device, or isn't there (a stopped VM's
+# inactive LVM-thin volume), is reported and left alone; nothing is activated.
+# Call it directly, not in a command substitution (the backup and the temp
+# file would be lost).
+SEED_RESULT=""
+pve_efidisk_seed() {
+    local vmid="$1" mode="$2" path size copy entries="" has_entry=0 why is_device
+    SEED_RESULT="skipped"
+    if ! path=$(pve_efidisk_resolve "$vmid" 2>&1); then
+        SEED_RESULT="skipped ($(terminal_safe "$path"))"
+        return 0
+    fi
+    if ! _lamboot_is_block "$path" && [[ ! -f "$path" ]]; then
+        SEED_RESULT="skipped ($(terminal_safe "$path") isn't there: an inactive volume must be activated by you first)"
+        return 0
+    fi
+    is_device=0
+    _lamboot_is_block "$path" && is_device=1
+    if (( is_device )); then
+        size=$(blockdev --getsize64 "$path" 2>/dev/null) || size=0
+    else
+        size=$(stat -c %s -- "$path" 2>/dev/null) || size=0
+    fi
+    if (( size <= 0 || size > MAX_EFIDISK_BYTES )); then
+        SEED_RESULT="skipped (the volume is $size bytes, not an efidisk)"
+        return 0
+    fi
+    if [[ "$(head -c 4 -- "$path" 2>/dev/null | od -An -tx1 | tr -d ' \n')" == 514649fb ]]; then
+        SEED_RESULT="skipped (a qcow2 efidisk isn't written by this tool; convert it to raw first)"
+        return 0
+    fi
+    varstore_require
+
+    make_temp_file copy "efidisk-copy"
+    if ! dd if="$path" of="$copy" bs=64K count=$(( (size + 65535) / 65536 )) status=none 2>/dev/null; then
+        SEED_RESULT="skipped (cannot read the volume)"
+        return 0
+    fi
+    if ! entries=$(varstore_boot_entries "$copy"); then
+        SEED_RESULT="skipped (the volume holds no readable variable store)"
+        return 0
+    fi
+    [[ -n "$entries" ]] && has_entry=1
+
+    if [[ "$mode" == never ]]; then
+        SEED_RESULT="skipped (--seed-fallback never)"
+        return 0
+    fi
+    if [[ "$mode" == auto && $has_entry -eq 1 ]]; then
+        SEED_RESULT="not-needed (efidisk already has boot entries)"
+        return 0
+    fi
+
+    if (( LAMBOOT_DRY_RUN )); then
+        printf 'DRY-RUN: would save %s, add a boot entry for \\EFI\\BOOT\\BOOTX64.EFI to a copy and write the copy back to it\n' "$path" >&2
+        SEED_RESULT="would seed"
+        return 0
+    fi
+    pve_vm_running "$vmid" && die_unsafe "VM $vmid is running; its efidisk isn't touched"
+
+    if (( is_device )); then
+        # A volume that is a block device: the library saves its content, copies
+        # it out, changes the copy, writes it back over the device's first bytes
+        # and compares, so the tool keeps no copy of its own.
+        backup_before_mutation pve-migrate --device "$path"
+        if ! varstore_modify "$path" append-boot-filepath '/EFI/BOOT/BOOTX64.EFI'; then
+            SEED_RESULT="failed (the entry could not be added or written back; the saved original is in $LAMBOOT_BACKUP_REF)"
+            return 0
+        fi
+        record_action "pve_migrate.seed_fallback" "$path" "ok" "true" \
+            "{\"mode\":\"$mode\"}" "${LAMBOOT_BACKUP_REF:-null}"
+        SEED_RESULT="seeded"
+        return 0
+    fi
+
+    # The volume is saved under its own path, so a restore reaches it; the copy
+    # is saved because the library changes nothing it has no backup of.
+    backup_before_mutation pve-migrate "$path" "$copy"
+    if ! varstore_modify "$copy" append-boot-filepath '/EFI/BOOT/BOOTX64.EFI'; then
+        SEED_RESULT="failed (virt-fw-vars could not add the entry; the efidisk is unchanged)"
+        return 0
+    fi
+    if [[ "$(stat -c %s -- "$copy")" != "$size" ]]; then
+        SEED_RESULT="failed (the result changed size; the efidisk is unchanged)"
+        return 0
+    fi
+    if ! dd if="$copy" of="$path" bs=64K conv=notrunc,fsync status=none 2>/dev/null \
+        || ! cmp -s -n "$size" -- "$copy" "$path"; then
+        # Put the saved pre-image back so a half-written NVRAM isn't left.
+        why=$(realpath -e -- "$path")
+        dd if="$LAMBOOT_BACKUP_REF/files$why" of="$path" bs=64K conv=notrunc,fsync status=none 2>/dev/null || true
+        SEED_RESULT="failed (writing the volume did not verify; the saved original was put back)"
+        return 0
+    fi
+    record_action "pve_migrate.seed_fallback" "$path" "ok" "true" \
+        "{\"mode\":\"$mode\"}" "${LAMBOOT_BACKUP_REF:-null}"
+    SEED_RESULT="seeded"
+}
+
+# ── the snapshot of a conversion ──────────────────────────────────────────────
+# The snapshot is the way back, so one that merely has the default name, left
+# from an earlier attempt, is never taken for this conversion's: everything
+# written since it would be lost by a rollback. The name of the one taken is
+# recorded in VMID.snapshot, and in VMID.snapshot.used once a conversion has
+# finished or been rolled back, when only rollback still reads it.
+SNAP_NAME=""
+
+snapshot_record() { printf '%s/%s.snapshot' "$MIGRATE_STATE_DIR" "$1"; }
+
+snapshot_record_write() {
+    (( LAMBOOT_DRY_RUN )) && return 0
+    install -d -m 0700 "$MIGRATE_STATE_DIR" || die "can't create $(terminal_safe "$MIGRATE_STATE_DIR")"
+    ( umask 077; printf '%s\n' "$2" > "$(snapshot_record "$1")" ) || die "can't record the snapshot of VM $1"
+}
+
+# snapshot_record_read FILE: the name in it, when it's a plain file and a name.
+snapshot_record_read() {
+    local name=""
+    [[ -f "$1" && ! -L "$1" ]] || return 1
+    IFS= read -r name < "$1" || true
+    [[ "$name" =~ ^[A-Za-z][A-Za-z0-9_-]{0,39}$ ]] || return 1
+    printf '%s' "$name"
+}
+
+snapshot_record_close() {
+    (( LAMBOOT_DRY_RUN )) && return 0
+    local record
+    record=$(snapshot_record "$1")
+    [[ ! -e "$record" ]] || mv -f -- "$record" "$record.used"
+}
+
+# snapshot_listing: "name date time" of every snapshot of the VM.
+snapshot_listing() {
+    qm listsnapshot "$OPT_VMID" 2>/dev/null | awk '
+        { for (i = 1; i <= NF; i++) if ($i == "`->") {
+              if ($(i + 1) != "current") print $(i + 1), $(i + 2), $(i + 3)
+              break } }'
+}
+
+# snapshot_date NAME: when it was taken, as qm lists it.
+snapshot_date() { snapshot_listing | awk -v want="$1" '$1 == want { print $2, $3; exit }'; }
+
+# pick_snapshot: SNAP_NAME is the snapshot of this conversion. 0 it exists
+# already, 1 it has to be taken.
+pick_snapshot() {
+    local recorded
+    SNAP_NAME="$OPT_NAME"
+    if (( ! OPT_NAME_GIVEN )); then
+        if recorded=$(snapshot_record_read "$(snapshot_record "$OPT_VMID")") && snapshot_exists "$recorded"; then
+            SNAP_NAME="$recorded"
+            return 0
+        fi
+        if snapshot_exists "$OPT_NAME"; then
+            SNAP_NAME="${OPT_NAME}_$(date +%Y%m%d_%H%M%S)"
+        fi
+    fi
+    snapshot_exists "$SNAP_NAME"
+}
+
+# pick_rollback_snapshot: SNAP_NAME is what rollback goes back to. With no
+# record and more than one that could be it, the operator says which.
+pick_rollback_snapshot() {
+    local recorded file found
+    SNAP_NAME="$OPT_NAME"
+    (( OPT_NAME_GIVEN )) && return 0
+    for file in "$(snapshot_record "$OPT_VMID")" "$(snapshot_record "$OPT_VMID").used"; do
+        if recorded=$(snapshot_record_read "$file") && snapshot_exists "$recorded"; then
+            SNAP_NAME="$recorded"
+            return 0
+        fi
+    done
+    found=$(snapshot_listing | awk -v base="$OPT_NAME" \
+        '$1 == base || (index($1, base "_") == 1 && substr($1, length(base) + 2) ~ /^[0-9]+_[0-9]+$/)')
+    [[ -n "$found" ]] || return 0
+    if [[ "$found" == *$'\n'* ]]; then
+        die_unsafe "VM $OPT_VMID has more than one snapshot of a conversion: $(printf '%s' "$found" | awk '{ printf "%s%s (%s %s)", (NR > 1 ? ", " : ""), $1, $2, $3 }'). Say which with --name. Nothing was rolled back"
+    fi
+    SNAP_NAME="${found%% *}"
+}
+
 # ── subcommands ───────────────────────────────────────────────────────────────
 do_snapshot() {
     require_root; require_vm
-    if qm listsnapshot "$OPT_VMID" 2>/dev/null | grep -qE "\\b${OPT_NAME}\\b"; then
+    acquire_run_lock "lamboot-pve-migrate snapshot"
+    if pick_snapshot; then
         emit_finding "pve_migrate.snapshot.exists" "snapshot" "info" "pass" \
-            "Snapshot '$OPT_NAME' already exists" "" "{\"vmid\":\"$OPT_VMID\",\"name\":\"$OPT_NAME\"}" '{}'
-        info "Snapshot '$OPT_NAME' already present on VM $OPT_VMID."
-        emit_json "$EXIT_NOOP"; exit "$EXIT_NOOP"
+            "Snapshot '$SNAP_NAME' already exists" "" "{\"vmid\":\"$OPT_VMID\",\"name\":\"$(json_escape "$SNAP_NAME")\"}" '{}'
+        snapshot_record_write "$OPT_VMID" "$SNAP_NAME"
+        info "Snapshot '$SNAP_NAME', taken $(snapshot_date "$SNAP_NAME"), already present on VM $OPT_VMID."
+        lamboot_finish_report "$EXIT_NOOP"
     fi
-    lamboot_run qm snapshot "$OPT_VMID" "$OPT_NAME" \
+    migrate_require_quorum
+    PVE_RUNNING_POLICY="allow"
+    pve_qm_write "$OPT_VMID" snapshot "$SNAP_NAME" \
         --description "Before BIOS->UEFI lamboot-migrate (lamboot-pve-migrate)" \
-        || die "qm snapshot failed"
+        || die "qm snapshot failed$(pve_qm_said "; ")"
+    snapshot_record_write "$OPT_VMID" "$SNAP_NAME"
+    migrate_dry_run_quorum
+    dry_run_snapshot_check "$OPT_VMID" || lamboot_finish_report "$EXIT_UNSAFE"
     record_action "pve_migrate.snapshot" "$OPT_VMID" "ok" "true" \
-        "{\"name\":\"$(json_escape "$OPT_NAME")\"}" "null"
-    success "Snapshot '$OPT_NAME' taken on VM $OPT_VMID."
-    emit_json "$EXIT_OK"; exit "$EXIT_OK"
+        "{\"name\":\"$(json_escape "$SNAP_NAME")\"}" "null"
+    success "Snapshot '$SNAP_NAME' taken on VM $OPT_VMID."
+    lamboot_finish_report "$EXIT_OK"
 }
 
-do_prep_uefi() {
-    require_vm; require_stopped; require_root
+# ── quorum ────────────────────────────────────────────────────────────────────
 
-    local storage="${OPT_STORAGE:-$(_storage_from_scsi0)}"
+# Without quorum every configuration write fails. A real run stops before its
+# first change; a dry run prints its plan and then exits the same way (CLI
+# contract). Under run the check is run's own, before any of its steps.
+
+migrate_no_quorum() {
+    local left="Nothing was changed."
+    (( LAMBOOT_DRY_RUN )) && left="A real run would fail."
+    emit_finding "pve_migrate.cluster.no_quorum" "cluster" "error" "fail" \
+        "VM $1: this node has no quorum" \
+        "$PVE_NO_QUORUM_TEXT $left Check with: pvecm status" "{\"vmid\":\"$1\"}" '{}'
+    warn "VM $1: $PVE_NO_QUORUM_TEXT $left"
+}
+
+migrate_require_quorum() {
+    (( LAMBOOT_DRY_RUN || RUN_ACTIVE )) && return 0
+    pve_no_quorum || return 0
+    migrate_no_quorum "$OPT_VMID"
+    lamboot_finish_report "$EXIT_ERROR"
+}
+
+migrate_dry_run_quorum() {
+    (( LAMBOOT_DRY_RUN )) || return 0
+    pve_no_quorum || return 0
+    migrate_no_quorum "$OPT_VMID"
+    lamboot_finish_report "$EXIT_ERROR"
+}
+
+# ── the state file of a Method C run ──────────────────────────────────────────
+
+migrate_state_path() { printf '%s/%s.json' "$MIGRATE_STATE_DIR" "$1"; }
+
+# migrate_state_write VMID FIELD VALUE...: write the whole state file, FIELD
+# VALUE pairs after the fixed vmid and version, through a temp file and a
+# rename, mode 0600. Nothing is written under --dry-run.
+migrate_state_write() {
+    local vmid="$1"; shift
+    (( LAMBOOT_DRY_RUN )) && return 0
+    local json tmp path
+    json="{\"version\":1,\"vmid\":\"$vmid\""
+    while [[ $# -ge 2 ]]; do json+=",\"$1\":\"$(json_escape "$2")\""; shift 2; done
+    json+="}"
+    path=$(migrate_state_path "$vmid")
+    # install -d sets the mode on the directory itself; with mkdir -p -m the
+    # mode reaches only the deepest directory, and not one that already exists.
+    install -d -m 0700 "$MIGRATE_STATE_DIR" || die "can't create $(terminal_safe "$MIGRATE_STATE_DIR")"
+    tmp="$path.new.$$"
+    ( umask 077; printf '%s\n' "$json" > "$tmp" ) || die "can't write the state file $(terminal_safe "$path")"
+    mv -f -- "$tmp" "$path" || die "can't write the state file $(terminal_safe "$path")"
+}
+
+# migrate_state_check VMID: 0 when VMID has a state file this tool can trust,
+# 1 when there is none, 7 (dies) when it is untrustworthy.
+migrate_state_check() {
+    local vmid="$1" path st owner perms inner
+    path=$(migrate_state_path "$vmid")
+    [[ -e "$path" ]] || return 1
+    [[ -f "$path" && ! -L "$path" ]] || die_prerequisite "the state file $(terminal_safe "$path") isn't a regular file"
+    st=$(stat -c '%u %a' -- "$path") || die_prerequisite "can't read the state file $(terminal_safe "$path")"
+    owner="${st% *}"; perms=$(( 8#${st#* } ))
+    if [[ "$owner" != 0 && "$owner" != "$EUID" ]] || (( perms & 8#077 )); then
+        die_prerequisite "the state file $(terminal_safe "$path") must belong to root and be closed to everyone else (mode 0600)"
+    fi
+    inner=$(pve_json_field "$path" vmid)
+    if [[ "$inner" != "$vmid" ]]; then
+        die_prerequisite "the state file $(terminal_safe "$path") belongs to VM $(terminal_safe "${inner:-unknown}"), not VM $vmid; nothing was changed"
+    fi
+    return 0
+}
+
+# migrate_state_field VMID FIELD
+migrate_state_field() { pve_json_field "$(migrate_state_path "$1")" "$2"; }
+
+# The name the guest sees the carrier disk by. Proxmox gives a QEMU SCSI disk
+# the serial "drive-scsiN", and udev links it under by-id.
+carrier_guest_device() { printf '/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-%s' "$1"; }
+
+# ── subcommands ───────────────────────────────────────────────────────────────
+
+do_prep_uefi() {
+    prep_uefi_work
+    dry_run_snapshot_check "$OPT_VMID" || lamboot_finish_report "$EXIT_UNSAFE"
+    lamboot_finish_report "$EXIT_OK"
+}
+
+prep_uefi_work() {
+    require_vm
+    [[ "$OPT_METHOD" == C ]] || require_stopped
+    require_root
+    acquire_run_lock "lamboot-pve-migrate prep-uefi"
+    [[ "$OPT_METHOD" != B || -n "$OPT_ISO" ]] || die_usage "Method B requires --iso VOLID (the UEFI live ISO)"
+    migrate_require_quorum
+
+    local storage="${OPT_STORAGE:-$(_storage_from_first_disk)}"
     [[ -n "$storage" ]] || die "could not determine storage; pass --storage POOL"
+    [[ "$storage" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die_usage "storage '$(terminal_safe "$storage")' isn't a storage id"
+
+    local slot="" gb=0 root="" iso_slot="" boot_before=""
+    case "$OPT_METHOD" in
+        B)
+            local bcfg bunreadable
+            bcfg=$(qm config "$OPT_VMID" 2>/dev/null) || die "qm can't read the configuration of VM $OPT_VMID; nothing was changed"
+            bunreadable=$(pve_uefi_blocker "$OPT_VMID" "$bcfg" B) || die_unsafe "VM $OPT_VMID couldn't boot under UEFI: $bunreadable. Nothing was changed"
+            # qm set refuses an ISO that isn't there, after the snapshot; a dry
+            # run would never learn it.
+            [[ "$OPT_ISO" != *:* ]] || pvesm list "${OPT_ISO%%:*}" --content iso 2>/dev/null \
+                | awk -v want="$OPT_ISO" '$1 == want { found = 1 } END { exit !found }' \
+                || die "there is no ISO $(terminal_safe "$OPT_ISO"): pvesm list ${OPT_ISO%%:*} --content iso shows what there is. Nothing was changed"
+            boot_before=$(pve_cfg_pick boot <<< "$bcfg")
+            # A second prep-uefi finds its own ISO booting: what was there
+            # before the first one is what finalize-uefi has to put back.
+            if migrate_state_check "$OPT_VMID" && [[ "$(migrate_state_field "$OPT_VMID" method)" == B ]]; then
+                iso_slot=$(migrate_state_field "$OPT_VMID" iso_slot)
+                if [[ "$boot_before" == "order=$iso_slot" && "$(pve_cfg_pick "$iso_slot" <<< "$bcfg")" == *media=cdrom* ]]; then
+                    boot_before=$(migrate_state_field "$OPT_VMID" boot_before)
+                else
+                    iso_slot=""
+                fi
+            fi
+            [[ -n "$iso_slot" ]] || iso_slot=$(pve_iso_slot "$bcfg" "${OPT_MACHINE:-$(pve_cfg_pick machine <<< "$bcfg")}") \
+                || die_unsafe "VM $OPT_VMID has no free IDE or SATA slot for the live ISO: free one, then try again. Nothing was changed" ;;
+        C)
+            gb=$(( (OPT_ESP_SIZE_MB + 1023) / 1024 )); (( gb < 1 )) && gb=1
+            local vmcfg unreadable
+            vmcfg=$(qm config "$OPT_VMID" 2>/dev/null) || die "qm can't read the configuration of VM $OPT_VMID; nothing was changed"
+            unreadable=$(pve_uefi_blocker "$OPT_VMID" "$vmcfg") || die_unsafe "VM $OPT_VMID couldn't boot under UEFI: $unreadable. Nothing was changed"
+            slot=$(pve_esp_slot "$vmcfg") || die_unsafe "no free scsi slot for the ESP disk; nothing was changed"
+            root=$(pve_root_disk "$OPT_VMID") || root="" ;;
+    esac
+
+    backup_before_mutation pve-migrate "$PVE_CONF_DIR/$OPT_VMID.conf"
 
     info "Phase 1 — snapshot"
     if [[ $OPT_NO_SNAPSHOT -eq 0 ]]; then
-        if ! qm listsnapshot "$OPT_VMID" 2>/dev/null | grep -qE "\\b${OPT_NAME}\\b"; then
-            lamboot_run qm snapshot "$OPT_VMID" "$OPT_NAME" \
-                --description "Before BIOS->UEFI lamboot-migrate" || die "snapshot failed"
-            record_action "pve_migrate.snapshot" "$OPT_VMID" "ok" "true" "{\"name\":\"$OPT_NAME\"}" "null"
+        if pick_snapshot; then
+            info "Using the snapshot $SNAP_NAME, taken $(snapshot_date "$SNAP_NAME"), for this conversion: rollback goes back to it."
+            snapshot_record_write "$OPT_VMID" "$SNAP_NAME"
+        else
+            PVE_RUNNING_POLICY="allow"
+            pve_qm_write "$OPT_VMID" snapshot "$SNAP_NAME" \
+                --description "Before BIOS->UEFI lamboot-migrate" || die "the snapshot failed, so nothing was changed$(pve_qm_said "; "). Where the storage can't make one, take a backup and pass --no-snapshot"
+            record_action "pve_migrate.snapshot" "$OPT_VMID" "ok" "true" "{\"name\":\"$(json_escape "$SNAP_NAME")\"}" "null"
+            snapshot_record_write "$OPT_VMID" "$SNAP_NAME"
         fi
     fi
 
-    info "Phase 2 — firmware: q35 + OVMF + efidisk"
-    lamboot_run qm set "$OPT_VMID" --machine q35 --bios ovmf || die "qm set machine/bios failed"
-    if [[ -z "$(_efidisk_volid)" ]]; then
-        lamboot_run qm set "$OPT_VMID" --efidisk0 "${storage}:1,efitype=4m,pre-enrolled-keys=0" \
-            || die "qm set efidisk0 failed"
-        record_action "pve_migrate.efidisk" "$OPT_VMID" "ok" "true" "{\"storage\":\"$storage\"}" "null"
+    local set_args=() device=""
+    if [[ "$OPT_METHOD" == B ]]; then
+        info "Phase 2 — firmware: OVMF + efidisk, and the live ISO, in one qm set"
+        # The machine type stays: q35 renames the guest's network card.
+        [[ -z "$OPT_MACHINE" ]] || set_args+=(--machine "$OPT_MACHINE")
+        set_args+=(--bios ovmf)
+        if [[ -z "$(_efidisk_volid)" ]]; then
+            set_args+=(--efidisk0 "${storage}:1,efitype=4m,pre-enrolled-keys=0")
+        fi
+        info "Phase 3 — Method B: attach the live ISO on $iso_slot, boot it first"
+        set_args+=(--"$iso_slot" "${OPT_ISO},media=cdrom")
+    else
+        info "Phase 2 — Method C: add the ESP disk ($slot); firmware stays as it is"
+        set_args=(--"$slot" "${storage}:${gb}")
+        device=$(carrier_guest_device "$slot")
+        # The disk is hot-added: a running guest takes it without a restart.
+        PVE_RUNNING_POLICY="allow"
+    fi
+    pve_qm_write "$OPT_VMID" set "${set_args[@]}" || die "qm set failed; the VM's config is unchanged$(pve_qm_said "; ")"
+    # A call of its own: qm appends a CD-ROM it has just added to the boot
+    # order, over an order given in the same call, so the ISO would boot last.
+    if [[ "$OPT_METHOD" == B ]]; then
+        pve_qm_write "$OPT_VMID" set --boot "order=$iso_slot" \
+            || die "qm set failed$(pve_qm_said "; "). The ISO is on $iso_slot but doesn't boot first: run qm set $OPT_VMID --boot order=$iso_slot"
+    fi
+    migrate_dry_run_quorum
+    record_action "pve_migrate.prep" "$OPT_VMID" "ok" "true" \
+        "{\"method\":\"$OPT_METHOD\",\"storage\":\"$(json_escape "$storage")\"}" "${LAMBOOT_BACKUP_REF:-null}"
+    if [[ "$OPT_METHOD" == C ]]; then
+        migrate_state_write "$OPT_VMID" method C carrier "$slot" root "$root" storage "$storage" \
+            esp_size_mb "$OPT_ESP_SIZE_MB" snapshot "${SNAP_NAME:-$OPT_NAME}" step prepped
+    else
+        migrate_state_write "$OPT_VMID" method B iso_slot "$iso_slot" boot_before "$boot_before" \
+            snapshot "${SNAP_NAME:-$OPT_NAME}" step prepped
     fi
 
-    case "$OPT_METHOD" in
-        B)
-            info "Phase 3 — Method B: attach live ISO, boot it first"
-            [[ -n "$OPT_ISO" ]] || die "Method B requires --iso VOLID (the UEFI live ISO)"
-            lamboot_run qm set "$OPT_VMID" --ide2 "${OPT_ISO},media=cdrom" || die "qm set ide2 failed"
-            lamboot_run qm set "$OPT_VMID" --boot "order=ide2" || die "qm set boot failed"
-            record_action "pve_migrate.iso" "$OPT_VMID" "ok" "true" "{\"iso\":\"$(json_escape "$OPT_ISO")\"}" "null"
-            ;;
-        C)
-            info "Phase 3 — Method C: add a separate ESP disk"
-            local gb=$(( (OPT_ESP_SIZE_MB + 1023) / 1024 )); (( gb < 1 )) && gb=1
-            lamboot_run qm set "$OPT_VMID" --scsi9 "${storage}:${gb}" || die "qm set scsi9 (ESP disk) failed"
-            record_action "pve_migrate.esp_disk" "$OPT_VMID" "ok" "true" "{\"storage\":\"$storage\",\"gb\":$gb}" "null"
-            ;;
-        *) die "unknown --method '$OPT_METHOD' (use B or C)" ;;
-    esac
-
-    emit_finding "pve_migrate.prep.done" "prep" "info" "pass" \
-        "VM $OPT_VMID prepared for Method $OPT_METHOD migration" \
-        "Power the VM on to boot $([ "$OPT_METHOD" = B ] && echo 'the live ISO' || echo 'and run the migration'); then run the guest-side lamboot-migrate." \
-        "{\"vmid\":\"$OPT_VMID\",\"method\":\"$OPT_METHOD\"}" '{}'
-    success "Prep complete. Power on the VM yourself, then run guest-side lamboot-migrate."
-    emit_json "$EXIT_OK"; exit "$EXIT_OK"
+    if [[ "$OPT_METHOD" == C ]]; then
+        # Under run the steps that follow are the run's own, not the operator's.
+        local next=""
+        (( RUN_ACTIVE )) || next=" Inside the guest run: sudo lamboot-migrate to-uefi --method C --esp-disk $device. Then shut the guest down and run: lamboot-pve-migrate finalize-uefi $OPT_VMID"
+        emit_finding "pve_migrate.prep.done" "prep" "info" "pass" \
+            "VM $OPT_VMID prepared for Method C migration" \
+            "The ESP disk is $slot.$next" \
+            "{\"vmid\":\"$OPT_VMID\",\"method\":\"C\",\"carrier\":\"$slot\",\"guest_device\":\"$(json_escape "$device")\"}" '{}'
+        success "Prep complete: the ESP disk is $slot, and the firmware is unchanged."
+        # Under run these two lines are the next steps of the run itself.
+        if (( ! RUN_ACTIVE )); then
+            info "Inside the guest run: sudo lamboot-migrate to-uefi --method C --esp-disk $device"
+            info "Then shut the guest down and run: lamboot-pve-migrate finalize-uefi $OPT_VMID"
+        fi
+    else
+        local steps="Start the VM yourself to boot the live ISO, and in it run: sudo lamboot-migrate to-uefi --method B --disk DISK (lsblk shows the disk). Then shut it down and run: lamboot-pve-migrate finalize-uefi $OPT_VMID"
+        emit_finding "pve_migrate.prep.done" "prep" "info" "pass" \
+            "VM $OPT_VMID prepared for Method B migration" \
+            "The live ISO is on $iso_slot. $steps" \
+            "{\"vmid\":\"$OPT_VMID\",\"method\":\"B\",\"iso_slot\":\"$iso_slot\"}" '{}'
+        success "Prep complete: the live ISO is on $iso_slot."
+        info "$steps"
+    fi
 }
 
 do_finalize_uefi() {
     require_vm; require_stopped; require_root
+    acquire_run_lock "lamboot-pve-migrate finalize-uefi"
+    migrate_require_quorum
+
+    local method="$OPT_METHOD" carrier="$OPT_CARRIER" have_state=0
+    if migrate_state_check "$OPT_VMID"; then
+        have_state=1
+        (( OPT_METHOD_GIVEN )) || method=$(migrate_state_field "$OPT_VMID" method)
+        [[ -n "$carrier" ]] || carrier=$(migrate_state_field "$OPT_VMID" carrier)
+    elif (( ! OPT_METHOD_GIVEN )); then
+        method=B
+        # A finished run's Method C disk is still there: taking this for Method B
+        # would put the root disk ahead of the ESP disk.
+        local done_file="$MIGRATE_STATE_DIR/$OPT_VMID.done.json" done_carrier=""
+        [[ ! -f "$done_file" ]] || done_carrier=$(pve_json_field "$done_file" carrier)
+        if [[ "$done_carrier" =~ ^scsi[0-9]+$ && -n "$(vm_cfg "$OPT_VMID" "$done_carrier")" ]]; then
+            method=C
+            [[ -n "$carrier" ]] || carrier="$done_carrier"
+        fi
+    fi
+    if [[ "$method" == C ]]; then
+        finalize_method_c "$carrier" "$have_state"
+        lamboot_finish_report "$EXIT_OK"
+    fi
+
+    local disk="$OPT_BOOT_DISK" other="" iso_slot="" boot_before="" cfg
+    cfg=$(qm config "$OPT_VMID" 2>/dev/null) || die "qm can't read the configuration of VM $OPT_VMID; nothing was changed"
+    if (( have_state )) && [[ "$(migrate_state_field "$OPT_VMID" method)" == B ]]; then
+        iso_slot=$(migrate_state_field "$OPT_VMID" iso_slot)
+        boot_before=$(migrate_state_field "$OPT_VMID" boot_before)
+    fi
+    if [[ -n "$iso_slot" && ( -z "$disk" || "$disk" == auto ) ]]; then
+        disk=$(pve_boot_disk "$(printf 'boot: %s\n' "$boot_before"; grep -v '^boot:' <<< "$cfg")") \
+            || die "no disk found on VM $OPT_VMID to boot (pass --boot-disk)"
+    elif [[ -z "$disk" || "$disk" == auto ]]; then
+        other=$(pve_disks_of "$OPT_VMID") && [[ -n "$other" ]] || die "no disk found on VM $OPT_VMID to boot (pass --boot-disk)"
+        disk="${other%%$'\n'*}"
+        other="${other#"$disk"}"; other="${other#$'\n'}"; other="${other//$'\n'/ }"
+        [[ -z "$other" ]] || info "Boot disk: $disk, the first of: $disk $other (override with --boot-disk)"
+    else
+        [[ "$disk" =~ ^(scsi|virtio|sata|ide)[0-9]+$ ]] || die_usage "--boot-disk must be a disk key like scsi0, got '$(terminal_safe "$disk")'"
+    fi
+    [[ -n "$(vm_cfg "$OPT_VMID" "$disk")" ]] || die "boot disk '$disk' not on VM $OPT_VMID (pass --boot-disk)"
+
+    local hw
+    hw=$(pve_scsihw "$cfg")
+    if [[ "$disk" =~ ^scsi([0-9]+)$ ]]; then
+        pve_firmware_reads_scsihw "$hw" \
+            || die_unsafe "UEFI firmware can't read the SCSI controller $hw, so VM $OPT_VMID wouldn't boot. Change it with: qm set $OPT_VMID --scsihw virtio-scsi-single, then run this again. Nothing was changed"
+        (( BASH_REMATCH[1] <= PVE_FIRMWARE_MAX_SCSI )) \
+            || die_unsafe "the boot disk is $disk, and UEFI firmware reads only scsi0 to scsi$PVE_FIRMWARE_MAX_SCSI, so VM $OPT_VMID wouldn't boot. Move it to a lower slot, then run this again. Nothing was changed"
+    fi
+
+    # What goes: the slot prep-uefi put the ISO in. Without its record, ide2
+    # only when it holds an ISO, never a cloud-init drive.
+    local detach="" iso_value
+    iso_value=$(pve_cfg_pick "${iso_slot:-ide2}" <<< "$cfg")
+    if (( ! OPT_KEEP_ISO )) && [[ "$iso_value" == *media=cdrom* ]]; then
+        if [[ -n "$iso_slot" || "$iso_value" == *:iso/* ]]; then detach="${iso_slot:-ide2}"; fi
+    fi
+
+    # The boot order as it was before prep-uefi, or as it is now; the disk goes
+    # first when it isn't in it or --boot-disk names it.
+    local current_order entry new_order="$disk" cd_keys=""
+    if [[ -n "$iso_slot" ]]; then
+        current_order=$(sed -n 's/^.*order=\([^,]*\).*$/\1/p' <<< "$boot_before")
+    else
+        current_order=$(vm_cfg "$OPT_VMID" boot | sed -n 's/^.*order=\([^,]*\).*$/\1/p')
+    fi
+    local key v
+    while IFS= read -r key; do
+        v=$(pve_cfg_pick "$key" <<< "$cfg")
+        [[ "$v" == *media=cdrom* ]] && cd_keys+=" $key "
+    done < <(printf 'ide0\nide1\nide2\nide3\nsata0\nsata1\nsata2\nsata3\nsata4\nsata5\n')
+    IFS=';' read -ra _order <<< "$current_order"
+    for entry in "${_order[@]+${_order[@]}}"; do
+        [[ -z "$entry" || "$entry" == "$disk" ]] && continue
+        [[ -z "$iso_slot" && -n "$detach" && "$cd_keys" == *" $entry "* ]] && continue
+        new_order+=";$entry"
+    done
+    local boot_value="order=${new_order}"
+    if [[ -n "$iso_slot" && ( -z "$OPT_BOOT_DISK" || "$OPT_BOOT_DISK" == auto ) ]]; then
+        # Exactly what was there, where it names the disk or isn't an order.
+        if [[ "$boot_before" != *order=* || ";$current_order;" == *";$disk;"* ]]; then
+            boot_value="$boot_before"
+            new_order="${current_order:-$boot_before}"
+        fi
+    fi
+
+    migrate_require_quorum
+    backup_before_mutation pve-migrate "$PVE_CONF_DIR/$OPT_VMID.conf"
 
     info "Phase 1 — detach ISO + set boot order"
-    if [[ $OPT_KEEP_ISO -eq 0 ]] && [[ -n "$(vm_cfg "$OPT_VMID" ide2)" ]]; then
-        lamboot_run qm set "$OPT_VMID" --ide2 none,media=cdrom || warn "could not clear ide2"
+    local set_args=() dropped=""
+    if [[ -n "$detach" && -n "$iso_slot" ]]; then
+        dropped="$detach"
+    elif [[ -n "$detach" ]]; then
+        set_args+=(--"$detach" "none,media=cdrom")
     fi
-    local disk="${OPT_BOOT_DISK:-scsi0}"
-    [[ -n "$(vm_cfg "$OPT_VMID" "$disk")" ]] || die "boot disk '$disk' not on VM $OPT_VMID (pass --boot-disk)"
-    lamboot_run qm set "$OPT_VMID" --boot "order=${disk}" || die "qm set boot order failed"
-    record_action "pve_migrate.boot_order" "$OPT_VMID" "ok" "true" "{\"disk\":\"$disk\"}" "null"
+    if [[ -n "$boot_value" ]]; then
+        set_args+=(--boot "$boot_value")
+    else
+        dropped+="${dropped:+,}boot"
+    fi
+    [[ -z "$dropped" ]] || set_args+=(--delete "$dropped")
+    pve_qm_write "$OPT_VMID" set "${set_args[@]}" || die "qm set boot order failed$(pve_qm_said "; ")"
+    record_action "pve_migrate.boot_order" "$OPT_VMID" "ok" "true" \
+        "{\"order\":\"$(json_escape "$new_order")\"}" "${LAMBOOT_BACKUP_REF:-null}"
 
     info "Phase 2 — efidisk NVRAM fallback seeding ($OPT_SEED_FALLBACK)"
-    local volid path seeded="skipped"
-    volid="$(_efidisk_volid)"
-    if [[ -n "$volid" ]] && command -v virt-fw-vars >/dev/null 2>&1 && command -v pvesm >/dev/null 2>&1; then
-        path="$(pvesm path "$volid" 2>/dev/null)"
-        local has_entry=0
-        if [[ -n "$path" ]] && virt-fw-vars --input "$path" --print 2>/dev/null | grep -qiE 'FilePath|boot entry'; then
-            has_entry=1
-        fi
-        if [[ "$OPT_SEED_FALLBACK" == "always" ]] || { [[ "$OPT_SEED_FALLBACK" == "auto" ]] && [[ $has_entry -eq 0 ]]; }; then
-            if [[ -n "$path" ]]; then
-                lamboot_run virt-fw-vars --inplace "$path" --append-boot-filepath '/EFI/BOOT/BOOTX64.EFI' \
-                    && seeded="seeded" || warn "virt-fw-vars seeding failed"
-                record_action "pve_migrate.seed_fallback" "$volid" "ok" "true" "{\"mode\":\"$OPT_SEED_FALLBACK\"}" "null"
-            fi
-        elif [[ $has_entry -eq 1 ]]; then
-            seeded="not-needed (efidisk already has boot entries)"
-        fi
-    fi
+    pve_efidisk_seed "$OPT_VMID" "$OPT_SEED_FALLBACK"
+    migrate_dry_run_quorum
+    local seeded="$SEED_RESULT"
+    case "$seeded" in
+        failed*) warn "efidisk seeding: $(terminal_safe "$seeded")" ;;
+    esac
 
-    emit_finding "pve_migrate.finalize.done" "finalize" "info" "pass" \
+    local sev="info" st="pass"
+    [[ "$seeded" == failed* ]] && { sev="warning"; st="warn"; }
+    emit_finding "pve_migrate.finalize.done" "finalize" "$sev" "$st" \
         "VM $OPT_VMID finalized (boot=$disk, fallback=$seeded)" \
         "Power the VM on to boot the converted system; then run 'sudo lamboot-migrate verify' inside it." \
-        "{\"vmid\":\"$OPT_VMID\",\"boot_disk\":\"$disk\",\"fallback\":\"$(json_escape "$seeded")\"}" '{}'
-    success "Finalize complete (boot order $disk; fallback: $seeded). Power on the VM yourself."
-    emit_json "$EXIT_OK"; exit "$EXIT_OK"
+        "{\"vmid\":\"$OPT_VMID\",\"boot_disk\":\"$(json_escape "$disk")\",\"boot_order\":\"$(json_escape "$new_order")\",\"fallback\":\"$(json_escape "$seeded")\"}" '{}'
+    snapshot_record_close "$OPT_VMID"
+    (( LAMBOOT_DRY_RUN )) || [[ -z "$iso_slot" ]] || rm -f -- "$(migrate_state_path "$OPT_VMID")"
+    success "Finalize complete (boot order $new_order; fallback: $(terminal_safe "$seeded")). Power on the VM yourself."
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# pve_move_esp_disk SLOT CONFIG HAVE_STATE: an earlier version put the ESP disk
+# at scsi9 or higher, where the firmware doesn't see it. It's moved only when
+# the state file says the tool added it; the guest finds it by UUID. The new
+# slot is left in ESP_SLOT.
+ESP_SLOT=""
+pve_move_esp_disk() {
+    local old="$1" new volume
+    volume=$(pve_cfg_pick "$old" <<< "$2"); volume="${volume%%,*}"
+    new=$(pve_esp_slot "$2") \
+        || die_unsafe "the ESP disk is $old, which UEFI firmware doesn't read, and scsi0 to scsi$PVE_FIRMWARE_MAX_SCSI are all in use. Free one, then run this again. Nothing was changed"
+    if (( ! $3 )) || [[ "$(migrate_state_field "$OPT_VMID" carrier)" != "$old" ]]; then
+        die_unsafe "the ESP disk is $old, which UEFI firmware doesn't read, so VM $OPT_VMID wouldn't boot. Move it with: qm set $OPT_VMID --delete $old, then: qm set $OPT_VMID --$new $volume, then: lamboot-pve-migrate finalize-uefi $OPT_VMID --method C --carrier $new. Nothing was changed"
+    fi
+    info "UEFI firmware doesn't read $old, so the ESP disk moves to $new"
+    pve_qm_write "$OPT_VMID" set --delete "$old" || die "qm set failed; the VM's config is unchanged$(pve_qm_said "; ")"
+    pve_qm_write "$OPT_VMID" set "--$new" "$volume" \
+        || die "qm set failed$(pve_qm_said "; "). The ESP disk is now unused: attach it with: qm set $OPT_VMID --$new $volume"
+    ESP_SLOT="$new"
+}
+
+# finalize_method_c CARRIER HAVE_STATE: the Method C finalize. The VM is
+# stopped (the caller checked). One qm set: firmware OVMF, an efidisk if there
+# is none (4m, no pre-enrolled keys), the boot order carrier first and root
+# second, and the machine type only when --machine says so.
+finalize_method_c() {
+    local carrier="$1" have_state="$2" root efidisk set_args=() order
+    [[ -n "$carrier" ]] || die_usage "Method C needs the carrier disk: run prep-uefi --method C first, or pass --carrier scsiN"
+    [[ "$carrier" =~ ^scsi[0-9]+$ ]] || die_usage "--carrier must be a disk key like scsi9, got '$(terminal_safe "$carrier")'"
+    [[ -n "$(vm_cfg "$OPT_VMID" "$carrier")" ]] || die_prerequisite "VM $OPT_VMID has no $carrier; the ESP disk isn't there"
+    root=""
+    (( have_state )) && root=$(migrate_state_field "$OPT_VMID" root)
+    if [[ -z "$root" || "$root" == "$carrier" ]]; then
+        root=$(pve_boot_disk "$(qm config "$OPT_VMID" 2>/dev/null)" "$carrier") || root=""
+    fi
+    [[ -n "$root" ]] || die_prerequisite "no root disk found on VM $OPT_VMID besides $carrier"
+
+    local cfg hw old_carrier="$carrier"
+    cfg=$(qm config "$OPT_VMID" 2>/dev/null) || die "qm can't read the configuration of VM $OPT_VMID; nothing was changed"
+    hw=$(pve_scsihw "$cfg")
+    pve_firmware_reads_scsihw "$hw" \
+        || die_unsafe "UEFI firmware can't read the SCSI controller $hw, so VM $OPT_VMID wouldn't boot. Change it with: qm set $OPT_VMID --scsihw virtio-scsi-single, then run this again. Nothing was changed"
+    [[ ! "$root" =~ ^scsi([0-9]+)$ ]] || (( BASH_REMATCH[1] <= PVE_FIRMWARE_MAX_SCSI )) \
+        || die_unsafe "the root disk is $root, and UEFI firmware reads only scsi0 to scsi$PVE_FIRMWARE_MAX_SCSI, so VM $OPT_VMID wouldn't boot. Move it to a lower slot, then run this again. Nothing was changed"
+
+    migrate_require_quorum
+    backup_before_mutation pve-migrate "$PVE_CONF_DIR/$OPT_VMID.conf"
+    if (( ${carrier#scsi} > PVE_FIRMWARE_MAX_SCSI )); then
+        pve_move_esp_disk "$carrier" "$cfg" "$have_state"
+        carrier="$ESP_SLOT"
+    fi
+
+    # The disks that were in the boot order stay in it, behind the ESP disk and
+    # the root disk. OVMF reads the others too (booted with only the ESP disk
+    # listed), so nothing the person didn't list is added.
+    order="${carrier};${root}"
+    local entry disks
+    disks=$(pve_cfg_disks <<< "$cfg" | cut -f1)
+    for entry in $(pve_cfg_pick boot <<< "$cfg" | sed -n 's/^.*order=\([^,]*\).*$/\1/p' | tr ';' ' '); do
+        [[ ";$order;" == *";$entry;"* || "$entry" == "$old_carrier" ]] && continue
+        if grep -qxF -- "$entry" <<< "$disks"; then order+=";$entry"; fi
+    done
+
+    local storage
+    storage=$( (( have_state )) && migrate_state_field "$OPT_VMID" storage)
+    [[ -n "$storage" ]] || storage="${OPT_STORAGE:-$(_storage_from_first_disk)}"
+    [[ "$storage" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die_usage "pass --storage POOL for the efidisk"
+
+    info "Phase 1 — firmware: OVMF, an efidisk, and the boot order $order"
+    set_args=(--bios ovmf)
+    [[ -n "$OPT_MACHINE" ]] && set_args+=(--machine "$OPT_MACHINE")
+    [[ -z "$(_efidisk_volid)" ]] && set_args+=(--efidisk0 "${storage}:1,efitype=4m,pre-enrolled-keys=0")
+    set_args+=(--boot "order=${order}")
+    pve_qm_write "$OPT_VMID" set "${set_args[@]}" || die "qm set failed; the VM's config is unchanged$(pve_qm_said "; ")"
+    record_action "pve_migrate.boot_order" "$OPT_VMID" "ok" "true" \
+        "{\"order\":\"$(json_escape "$order")\"}" "${LAMBOOT_BACKUP_REF:-null}"
+
+    info "Phase 2 — efidisk NVRAM fallback seeding ($OPT_SEED_FALLBACK)"
+    pve_efidisk_seed "$OPT_VMID" "$OPT_SEED_FALLBACK"
+    local seeded="$SEED_RESULT"
+    migrate_dry_run_quorum
+    case "$seeded" in failed*) warn "efidisk seeding: $(terminal_safe "$seeded")" ;; esac
+    (( have_state )) && migrate_state_write "$OPT_VMID" method C carrier "$carrier" root "$root" storage "$storage" \
+        esp_size_mb "$(migrate_state_field "$OPT_VMID" esp_size_mb)" snapshot "$(migrate_state_field "$OPT_VMID" snapshot)" step finalized
+    snapshot_record_close "$OPT_VMID"
+
+    local sev="info" st="pass"
+    [[ "$seeded" == failed* ]] && { sev="warning"; st="warn"; }
+    local next=""
+    (( RUN_ACTIVE )) || next="Start the VM yourself with: qm start $OPT_VMID. Then run 'sudo lamboot-migrate verify' inside it."
+    emit_finding "pve_migrate.finalize.done" "finalize" "$sev" "$st" \
+        "VM $OPT_VMID finalized (Method C, boot order $order, fallback=$seeded)" \
+        "$next" \
+        "{\"vmid\":\"$OPT_VMID\",\"boot_disk\":\"$(json_escape "$carrier")\",\"boot_order\":\"$(json_escape "$order")\",\"fallback\":\"$(json_escape "$seeded")\"}" '{}'
+    success "Finalize complete (boot order $order; fallback: $(terminal_safe "$seeded"))."
+    (( RUN_ACTIVE )) || info "Start the VM yourself with: qm start $OPT_VMID"
 }
 
 do_rollback() {
     require_vm; require_stopped; require_root
-    qm listsnapshot "$OPT_VMID" 2>/dev/null | grep -qE "\\b${OPT_NAME}\\b" \
-        || die_prerequisite "snapshot '$OPT_NAME' not found on VM $OPT_VMID"
-    if ! confirm "ROLL BACK VM $OPT_VMID to snapshot '$OPT_NAME'" "yes"; then
-        emit_json "$EXIT_ABORT"; exit "$EXIT_ABORT"
+    acquire_run_lock "lamboot-pve-migrate rollback"
+    pick_rollback_snapshot
+    snapshot_exists "$SNAP_NAME" \
+        || die_prerequisite "snapshot '$SNAP_NAME' not found on VM $OPT_VMID"
+    migrate_require_quorum
+    local taken
+    taken=$(snapshot_date "$SNAP_NAME")
+    emit_finding "pve_migrate.rollback.snapshot" "rollback" "info" "pass" \
+        "VM $OPT_VMID goes back to the snapshot $SNAP_NAME, taken $taken" \
+        "Everything written after $taken is lost." \
+        "{\"vmid\":\"$OPT_VMID\",\"name\":\"$(json_escape "$SNAP_NAME")\",\"taken\":\"$(json_escape "$taken")\"}" '{}'
+    warn "VM $OPT_VMID: the rollback goes back to the snapshot $SNAP_NAME, taken $taken. Everything written after $taken is lost."
+    local rc=0
+    confirm_explicit "ROLL BACK VM $OPT_VMID to snapshot '$SNAP_NAME' of $taken (everything written since is lost)" "rollback" || rc=$?
+    if [[ $rc -eq 2 ]]; then
+        pve_qm_write "$OPT_VMID" rollback "$SNAP_NAME"
+        migrate_dry_run_quorum
+        lamboot_finish_report "$EXIT_OK"
+    elif [[ $rc -ne 0 ]]; then
+        migrate_declined rollback "$OPT_VMID" "the rollback to '$SNAP_NAME'" "Nothing was rolled back."
+        lamboot_finish_report "$EXIT_ABORT"
     fi
-    lamboot_run qm rollback "$OPT_VMID" "$OPT_NAME" || die "qm rollback failed"
-    record_action "pve_migrate.rollback" "$OPT_VMID" "ok" "true" "{\"name\":\"$OPT_NAME\"}" "null"
-    success "Rolled VM $OPT_VMID back to '$OPT_NAME'. Power it on yourself."
-    emit_json "$EXIT_OK"; exit "$EXIT_OK"
+    pve_qm_write "$OPT_VMID" rollback "$SNAP_NAME" || die "qm rollback failed$(pve_qm_said "; ")"
+    record_action "pve_migrate.rollback" "$OPT_VMID" "ok" "true" "{\"name\":\"$(json_escape "$SNAP_NAME")\"}" "null"
+    snapshot_record_close "$OPT_VMID"
+    # A run's recorded step describes the VM as it was before the rollback.
+    if (( ! LAMBOOT_DRY_RUN )) && [[ -e "$(migrate_state_path "$OPT_VMID")" ]]; then
+        rm -f -- "$(migrate_state_path "$OPT_VMID")"
+        info "The unfinished conversion of VM $OPT_VMID is forgotten; it starts from the beginning."
+    fi
+    success "Rolled VM $OPT_VMID back to '$SNAP_NAME'. Power it on yourself."
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# ── preflight ─────────────────────────────────────────────────────────────────
+
+pve_agent_enabled() { [[ "$(vm_cfg "$1" agent)" =~ ^(1|enabled=1)(,.*)?$ ]]; }
+
+# emit_snapshot_blocked VMID DISKS
+emit_snapshot_blocked() {
+    emit_finding "pve_migrate.preflight.snapshot_storage" "preflight" "error" "fail" \
+        "VM $1 can't be snapshotted: $2" \
+        "The safety snapshot is the rollback. Use a qcow2 file, or move the disk to storage that can snapshot." \
+        "{\"vmid\":\"$1\",\"disks\":\"$(json_escape "$2")\"}" '{}'
+    warn "VM $1 can't be snapshotted: $2"
+}
+
+# dry_run_snapshot_check VMID: a dry run takes no snapshot, so it has to ask
+# whether the real one could. 0 it could or none is needed, 4 it couldn't.
+dry_run_snapshot_check() {
+    local blocked
+    (( LAMBOOT_DRY_RUN && ! OPT_NO_SNAPSHOT )) || return 0
+    OPT_VMID="$1"
+    pick_snapshot && return 0
+    pve_storage_load
+    blocked=$(pve_snapshot_blockers "$1" "$(pve_node_name)" "$(qm config "$1" 2>/dev/null)") && return 0
+    emit_snapshot_blocked "$1" "$blocked"
+    return 4
+}
+
+# preflight_vm VMID: the read-only host-side checks for one VM, as findings.
+# Returns 0 (can go ahead), 3 (already UEFI: nothing to do) or 4 (a blocker).
+preflight_vm() {
+    local vmid="$1" cfg bios running=0 disk key value storage volume snap=0 need_kib free slot rc node
+    pve_vm_lookup "$vmid"
+    case $? in
+        0) ;;
+        1) node=$(pve_vm_node "$vmid")
+           if [[ -n "$node" && "$node" != "$(pve_node_name)" ]]; then
+               node=$(terminal_safe "$node")
+               emit_finding "pve_migrate.preflight.vm" "preflight" "error" "fail" \
+                   "VM $vmid is on node $node, not this one" \
+                   "qm only reads a guest of the node it runs on, and the guest agent is reached from there. Run lamboot-pve-migrate preflight $vmid on $node." \
+                   "{\"vmid\":\"$vmid\",\"node\":\"$(json_escape "$node")\"}" '{}'
+               warn "VM $vmid is on node $node: run this command on $node"
+               return 6
+           fi
+           emit_finding "pve_migrate.preflight.vm" "preflight" "error" "fail" "VM $vmid not found" "" \
+               "{\"vmid\":\"$vmid\"}" '{}'; return 4 ;;
+        *) emit_finding "pve_migrate.preflight.vm" "preflight" "error" "fail" \
+               "qm can't read VM $vmid" "$(terminal_safe "${PVE_VM_ERR:-no message}"). On a Proxmox host qm needs root, and a quorum." \
+               "{\"vmid\":\"$vmid\"}" '{}'; return 4 ;;
+    esac
+    cfg=$(qm config "$vmid" 2>/dev/null) || cfg=""
+    bios=$(pve_cfg_pick bios <<< "$cfg")
+    if [[ "$bios" == ovmf ]]; then
+        emit_finding "pve_migrate.preflight.firmware" "preflight" "info" "pass" \
+            "VM $vmid already boots UEFI (OVMF)" "There is nothing to convert." \
+            "{\"vmid\":\"$vmid\",\"bios\":\"ovmf\"}" '{}'
+        return 3
+    fi
+    emit_finding "pve_migrate.preflight.firmware" "preflight" "info" "pass" \
+        "VM $vmid boots SeaBIOS" "" "{\"vmid\":\"$vmid\",\"bios\":\"${bios:-seabios}\"}" '{}'
+    pve_vm_running "$vmid" && running=1
+    rc=0
+
+    IFS=$'\t' read -r key value <<< "$(pve_cfg_disks <<< "$cfg" | head -1)"
+    if [[ -z "$key" ]]; then
+        emit_finding "pve_migrate.preflight.snapshot_storage" "preflight" "error" "fail" \
+            "VM $vmid has no disk" "" "{\"vmid\":\"$vmid\"}" '{}'
+        return 4
+    fi
+    value="${value%%,*}"; storage="${value%%:*}"; volume="${value#*:}"
+    pve_storage_can_snapshot "$storage" "$volume" || snap=$?
+    local blocked=""
+    if (( snap != 2 )); then
+        snap=0
+        blocked=$(pve_snapshot_blockers "$vmid" "$(pve_node_name)" "$cfg") || snap=1
+    fi
+    case $snap in
+        0) emit_finding "pve_migrate.preflight.snapshot_storage" "preflight" "info" "pass" \
+               "Storage $storage can snapshot the root disk ($key)" "" "{\"vmid\":\"$vmid\",\"storage\":\"$(json_escape "$storage")\"}" '{}' ;;
+        1) rc=4
+           emit_snapshot_blocked "$vmid" "$blocked" ;;
+        *) rc=4
+           emit_finding "pve_migrate.preflight.snapshot_storage" "preflight" "error" "fail" \
+               "Can't tell whether storage $storage can snapshot (it isn't listed on this node)" "" \
+               "{\"vmid\":\"$vmid\",\"storage\":\"$(json_escape "$storage")\"}" '{}' ;;
+    esac
+
+    local target="${OPT_STORAGE:-$storage}" gb
+    gb=$(( (OPT_ESP_SIZE_MB + 1023) / 1024 )); (( gb < 1 )) && gb=1
+    need_kib=$(( gb * 1048576 )); free="${PVE_STORAGE_FREE_KIB[$target]:-}"
+    if [[ -z "$free" ]]; then
+        rc=4
+        emit_finding "pve_migrate.preflight.esp_space" "preflight" "error" "fail" \
+            "Storage $target isn't listed on this node, so there is no room to check for the ESP disk" "" \
+            "{\"vmid\":\"$vmid\",\"storage\":\"$(json_escape "$target")\"}" '{}'
+    elif (( free < need_kib )); then
+        rc=4
+        emit_finding "pve_migrate.preflight.esp_space" "preflight" "error" "fail" \
+            "Storage $target has $((free / 1024)) MiB free, and the ESP disk needs $((need_kib / 1024)) MiB" "" \
+            "{\"vmid\":\"$vmid\",\"storage\":\"$(json_escape "$target")\",\"free_kib\":$free,\"need_kib\":$need_kib}" '{}'
+    else
+        emit_finding "pve_migrate.preflight.esp_space" "preflight" "info" "pass" \
+            "Storage $target has room for the ${gb} GiB ESP disk" "" \
+            "{\"vmid\":\"$vmid\",\"storage\":\"$(json_escape "$target")\",\"free_kib\":$free}" '{}'
+    fi
+
+    local unreadable=""
+    if unreadable=$(pve_uefi_blocker "$vmid" "$cfg") && slot=$(pve_esp_slot "$cfg"); then
+        emit_finding "pve_migrate.preflight.slot" "preflight" "info" "pass" \
+            "The ESP disk would be $slot" "" "{\"vmid\":\"$vmid\",\"slot\":\"$slot\"}" '{}'
+    else
+        rc=4
+        emit_finding "pve_migrate.preflight.slot" "preflight" "error" "fail" \
+            "VM $vmid couldn't boot under UEFI: $unreadable" "" "{\"vmid\":\"$vmid\"}" '{}'
+        warn "VM $vmid: $unreadable"
+    fi
+
+    if ! pve_agent_enabled "$vmid"; then
+        emit_finding "pve_migrate.preflight.agent" "preflight" "info" "pass" \
+            "The guest agent isn't enabled on VM $vmid" \
+            "run would stop at the guest conversion and print the command to run by hand." "{\"vmid\":\"$vmid\"}" '{}'
+    elif (( ! running )); then
+        emit_finding "pve_migrate.preflight.agent" "preflight" "info" "pass" \
+            "VM $vmid is stopped, so its guest agent can't answer" "" "{\"vmid\":\"$vmid\"}" '{}'
+    elif ! qm guest cmd "$vmid" ping >/dev/null 2>&1; then
+        emit_finding "pve_migrate.preflight.agent" "preflight" "info" "pass" \
+            "The guest agent of VM $vmid doesn't answer" "" "{\"vmid\":\"$vmid\"}" '{}'
+    else
+        emit_finding "pve_migrate.preflight.agent" "preflight" "info" "pass" \
+            "The guest agent of VM $vmid answers" "" "{\"vmid\":\"$vmid\"}" '{}'
+        local out grc=0
+        out=$(pve_guest_preflight "$vmid") || grc=$?
+        out=$(terminal_safe "$out")
+        if (( grc == 0 )); then
+            emit_finding "pve_migrate.preflight.guest" "preflight" "info" "pass" \
+                "VM $vmid: $out" "" "{\"vmid\":\"$vmid\"}" '{}'
+        else
+            rc=4
+            emit_finding "pve_migrate.preflight.guest" "preflight" "error" "fail" \
+                "VM $vmid: $out" "" "{\"vmid\":\"$vmid\",\"exit\":$grc}" '{}'
+            warn "VM $vmid: $out"
+        fi
+    fi
+    return "$rc"
+}
+
+do_preflight() {
+    local vmids=("${MIGRATE_POSITIONAL[@]}") vmid worst=0 any_ok=0 rc elsewhere=0
+    [[ ${#vmids[@]} -gt 0 ]] || die_usage "preflight requires a VMID"
+    for vmid in "${vmids[@]}"; do pve_require_vmid "$vmid"; done
+    pve_storage_load
+    for vmid in "${vmids[@]}"; do
+        rc=0
+        preflight_vm "$vmid" || rc=$?
+        case $rc in 0) any_ok=1 ;; 3) ;; 6) elsewhere=1 ;; *) worst=4 ;; esac
+        if (( rc == 0 )); then success "VM $vmid: the host checks pass"
+        elif (( rc == 3 )); then info "VM $vmid: already UEFI"
+        elif (( rc == 6 )); then :
+        else warn "VM $vmid: blocked"; fi
+    done
+    (( worst )) && lamboot_finish_report "$EXIT_UNSAFE"
+    (( elsewhere )) && lamboot_finish_report "$EXIT_NOT_APPLICABLE"
+    (( any_ok )) || lamboot_finish_report "$EXIT_NOOP"
+    lamboot_finish_report "$EXIT_OK"
+}
+
+# ── run ───────────────────────────────────────────────────────────────────────
+
+# The only code in these tools that starts or stops a VM. It exists for
+# run --manage-power and for nothing else: it needs the flag, it needs the
+# typed word for this VM to have been given in this process, and it runs
+# start and shutdown only. Never `qm stop`: a guest that doesn't shut down is
+# the operator's to deal with.
+PVE_POWER_VMID=""
+RUN_ACTIVE=0
+pve_qm_power() {
+    local vmid="${1:-}" verb="${2:-}"
+    shift 2 || die "internal error: pve_qm_power needs a VMID and a verb"
+    case "$verb" in
+        start|shutdown) ;;
+        *) die "internal error: pve_qm_power runs start and shutdown only, not '$verb'" ;;
+    esac
+    (( OPT_MANAGE_POWER )) || die "internal error: power control needs --manage-power"
+    [[ "$vmid" == "$PVE_POWER_VMID" ]] || die "internal error: the power change of VM $vmid wasn't confirmed"
+    pve_require_vmid "$vmid"
+    if (( LAMBOOT_DRY_RUN )); then
+        printf 'DRY-RUN: would run: qm %s %s %s\n' "$verb" "$vmid" "$(shell_quote_argv "$@")" >&2
+        return 0
+    fi
+    verbose "exec: qm $verb $vmid"
+    # qm prints its own progress on standard output; under --json the tool's
+    # document has to be the only thing there.
+    qm "$verb" "$vmid" "$@" >&2
+}
+
+# migrate_declined CATEGORY VMID WHAT LEFT: a refused confirmation is a finding,
+# so the summary and --json say the run was refused and not that it passed.
+migrate_declined() {
+    emit_finding "pve_migrate.confirmation.declined" "$1" "warning" "fail" \
+        "VM $2: $3 wasn't confirmed" "$4" "{\"vmid\":\"$2\"}" '{}'
+    warn "VM $2: $3 wasn't confirmed. $4"
+}
+
+# run_power_confirm VMID: the typed word for this VM. 0 given, 1 not given.
+run_power_confirm() {
+    local vmid="$1" rc=0
+    [[ "$PVE_POWER_VMID" == "$vmid" ]] && return 0
+    confirm_destructive "MANAGE POWER of VM $vmid: this run will shut it down and start it again" "power-$vmid" || rc=$?
+    if (( rc == 0 )); then PVE_POWER_VMID="$vmid"; return 0; fi
+    migrate_declined run "$vmid" "the power change" "The power state is as it was. Continue with: lamboot-pve-migrate run $vmid --resume"
+    return 1
+}
+
+PVE_WAIT_SECONDS=480
+run_wait_agent() {
+    info "VM $1: waiting for the guest agent, at most $(( PVE_WAIT_SECONDS / 60 )) minutes."
+    run_wait qm guest cmd "$1" ping >/dev/null 2>&1
+}
+
+# run_wait CMD...: poll until CMD succeeds, LAMBOOT_PVE_WAIT_TRIES times, a
+# pause of LAMBOOT_PVE_POLL_INTERVAL seconds between tries.
+run_wait() {
+    local i tries="${LAMBOOT_PVE_WAIT_TRIES:-60}" pause="${LAMBOOT_PVE_POLL_INTERVAL:-5}" end=$(( SECONDS + PVE_WAIT_SECONDS ))
+    for (( i = 0; i < tries && SECONDS < end; i++ )); do
+        "$@" && return 0
+        sleep "$pause"
+    done
+    return 1
+}
+
+run_state_step() {
+    local vmid="$1" step="$2"
+    (( LAMBOOT_DRY_RUN )) && return 0
+    migrate_state_write "$vmid" method C carrier "$(migrate_state_field "$vmid" carrier)" root "$(migrate_state_field "$vmid" root)" \
+        storage "$(migrate_state_field "$vmid" storage)" esp_size_mb "$(migrate_state_field "$vmid" esp_size_mb)" \
+        snapshot "$(migrate_state_field "$vmid" snapshot)" step "$step"
+}
+
+# run_stop VMID STEP TEXT: end this VM's run for now, with what the operator does next.
+run_stop() {
+    local vmid="$1" step="$2" text="$3"
+    run_state_step "$vmid" "$step"
+    emit_finding "pve_migrate.run.stopped" "run" "info" "pass" \
+        "VM $vmid: stopped before the $step step" "$text" "{\"vmid\":\"$vmid\",\"step\":\"$step\"}" '{}'
+    info "VM $vmid: stopped before the $step step."
+    local line
+    while IFS= read -r line; do info "  $line"; done <<< "$text"
+    return 2
+}
+
+run_plan() {
+    local vmid="$1" slot gb storage dev
+    info "DRY-RUN: the steps for VM $vmid (Method C)"
+    storage="${OPT_STORAGE:-$(_storage_from_first_disk)}"
+    gb=$(( (OPT_ESP_SIZE_MB + 1023) / 1024 )); (( gb < 1 )) && gb=1
+    slot=$(pve_free_scsi_slot "$vmid") || slot="scsi$PVE_FIRMWARE_MAX_SCSI"
+    dev=$(carrier_guest_device "$slot")
+    info "DRY-RUN:   1. host preflight (read only)"
+    if pick_snapshot; then
+        info "DRY-RUN:   2. keep the snapshot $SNAP_NAME, taken $(snapshot_date "$SNAP_NAME")"
+    else
+        info "DRY-RUN:   2. snapshot $SNAP_NAME"
+    fi
+    PVE_RUNNING_POLICY=allow pve_qm_write "$vmid" set "--$slot" "${storage}:${gb}"
+    info "DRY-RUN:   3. in the guest, through the guest agent: lamboot-migrate to-uefi --method C --esp-disk $dev --yes"
+    if (( OPT_MANAGE_POWER )); then
+        run_power_confirm_plan "$vmid"
+        info "DRY-RUN:   4. qm shutdown $vmid --timeout 180, after the typed word"
+    else
+        info "DRY-RUN:   4. stop and print: qm shutdown $vmid (you shut the guest down)"
+    fi
+    info "DRY-RUN:   5. finalize-uefi: bios=ovmf, efidisk0, boot order $slot;<root>"
+    if (( OPT_MANAGE_POWER )); then info "DRY-RUN:   6. qm start $vmid"; else info "DRY-RUN:   6. stop and print: qm start $vmid (you start the guest)"; fi
+    info "DRY-RUN:   7. verify: wait for the guest agent, run lamboot-diagnose"
+}
+run_power_confirm_plan() { confirm_destructive "MANAGE POWER of VM $1: this run will shut it down and start it again" "power-$1" || true; }
+
+# run_needs_quorum VMID STEP: every step ahead writes the configuration or
+# powers the guest; only verifying a running guest does neither.
+run_needs_quorum() {
+    [[ "$2" == verify ]] && return 1
+    [[ "$2" == poweron ]] && pve_vm_running "$1" && return 1
+    pve_no_quorum
+}
+
+# run_vm VMID: one VM, from its recorded step to the next stop or the end.
+# Returns 0 finished, 1 failed, 2 stopped for the operator, 3 nothing to do,
+# 4 refused, 5 declined.
+run_vm() {
+    local vmid="$1" step="start" resumed=0 rc=0 slot dev
+    OPT_VMID="$vmid"
+    require_vm
+    if migrate_state_check "$vmid"; then
+        (( OPT_RESUME )) || { emit_finding "pve_migrate.run.in_progress" "run" "error" "fail" \
+            "VM $vmid has a run in progress, at the $(migrate_state_field "$vmid" step) step" \
+            "Continue it with: lamboot-pve-migrate run $vmid --resume" "{\"vmid\":\"$vmid\"}" '{}'
+            warn "VM $vmid has a run in progress; continue it with: lamboot-pve-migrate run $vmid --resume"
+            return 4; }
+        step=$(migrate_state_field "$vmid" step)
+        case "$step" in prepped) step=convert ;; finalized) step=poweron ;; esac
+        [[ "$step" =~ ^(convert|poweroff|finalize|poweron|verify)$ ]] || die_prerequisite "the state file of VM $vmid names the step '$(terminal_safe "$step")', which this tool doesn't know"
+        [[ "$(migrate_state_field "$vmid" method)" == C ]] || die_prerequisite "the state file of VM $vmid is for another method"
+        resumed=1
+    elif (( OPT_RESUME )); then
+        die_prerequisite "VM $vmid has no run to resume (no state file in $MIGRATE_STATE_DIR)"
+    fi
+
+    # Only a running guest can say which lamboot-tools it has, so one with an
+    # agent is started before anything on the VM is changed.
+    if [[ "$step" == start ]] && ! pve_vm_running "$vmid" && pve_agent_enabled "$vmid" \
+        && [[ "$(vm_cfg "$vmid" bios)" != ovmf ]]; then
+        if (( ! OPT_MANAGE_POWER )); then
+            emit_finding "pve_migrate.run.stopped" "run" "info" "pass" \
+                "VM $vmid: stopped before any change" "Start the guest yourself with: qm start $vmid, then run the same command again." \
+                "{\"vmid\":\"$vmid\",\"step\":\"start\"}" '{}'
+            info "VM $vmid: the guest has to run, so it can be checked before anything is changed. Start it yourself with: qm start $vmid, then run the same command again."
+            return 2
+        fi
+        run_power_confirm "$vmid" || return 5
+        pve_qm_power "$vmid" start || { warn "qm start failed"; return 1; }
+        run_wait_agent "$vmid" || true
+    fi
+
+    if [[ "$step" == start ]]; then
+        pve_storage_load
+        local pre=0
+        preflight_vm "$vmid" || pre=$?
+        if (( pre == 3 )); then info "VM $vmid is already UEFI; nothing to do."; return 3; fi
+        if (( pre != 0 )); then warn "VM $vmid: the preflight found a blocker; nothing was changed."; return 4; fi
+    fi
+
+    if run_needs_quorum "$vmid" "$step"; then migrate_no_quorum "$vmid"; return 1; fi
+
+    if [[ "$step" == start ]]; then
+        confirm_explicit "Convert VM $vmid from BIOS to UEFI: snapshot it, add an ESP disk, run lamboot-migrate inside it and change its firmware settings" "convert" \
+            || { migrate_declined run "$vmid" "the conversion" "Nothing was changed on the VM."; return 5; }
+        PVE_RUNNING_POLICY=allow
+        prep_uefi_work
+        step=convert
+        run_state_step "$vmid" convert
+    fi
+
+    slot=$(migrate_state_field "$vmid" carrier)
+    dev=$(carrier_guest_device "$slot")
+    while :; do
+        case "$step" in
+            convert)
+                if (( OPT_GUEST_DONE )); then step=poweroff; run_state_step "$vmid" poweroff; continue; fi
+                if ! pve_vm_running "$vmid"; then
+                    if (( OPT_MANAGE_POWER )); then
+                        run_power_confirm "$vmid" || { run_state_step "$vmid" convert; return 5; }
+                        pve_qm_power "$vmid" start || { warn "qm start failed"; return 1; }
+                    else
+                        run_stop "$vmid" convert "The guest has to run for the conversion. Start it yourself: qm start $vmid
+Then continue with: lamboot-pve-migrate run $vmid --resume"
+                        return 2
+                    fi
+                fi
+                if ! run_wait_agent "$vmid"; then
+                    run_stop "$vmid" convert "The guest agent doesn't answer. Run the conversion inside the guest yourself:
+  sudo lamboot-migrate to-uefi --method C --esp-disk $dev
+Then continue with: lamboot-pve-migrate run $vmid --resume --guest-done"
+                    return 2
+                fi
+                local out grc=0
+                PVE_GUEST_TIMEOUT=1800
+                info "VM $vmid: converting inside the guest. This can take several minutes; run waits at most $(( PVE_GUEST_TIMEOUT / 60 ))."
+                out=$(guest_exec "$vmid" lamboot-migrate to-uefi --method C --esp-disk "$dev" --yes) || grc=$?
+                PVE_GUEST_TIMEOUT=60
+                case "$grc" in
+                    0) step=poweroff; run_state_step "$vmid" poweroff ;;
+                    2)  # Converted, with something left to do. Converting again would be refused.
+                        run_stop "$vmid" poweroff "lamboot-migrate converted the guest and exited 2: something is left to look at. It said:
+  $(printf '%s' "$out" | tail -n 5 | tr '\n' ' ' | cut -c1-280)
+Read it, then continue with:
+  lamboot-pve-migrate run $vmid --resume
+To go back instead, shut the guest down and run: lamboot-pve-migrate rollback $vmid"
+                        return 2 ;;
+                    3)  # The guest already runs under UEFI, so there is nothing to convert or switch.
+                        step=verify; run_state_step "$vmid" verify ;;
+                    124)
+                        run_stop "$vmid" convert "The conversion was still running in the guest after 30 minutes. Don't start it again. When
+lamboot-migrate has finished in the guest, and only if it succeeded, continue with:
+  lamboot-pve-migrate run $vmid --resume --guest-done"
+                        return 2 ;;
+                    *)
+                        local why
+                        why=$(printf '%s' "$out" | tail -n 5 | tr '\n' ' ' | cut -c1-280)
+                        (( grc != 70 )) || why="The guest agent couldn't run lamboot-migrate, or lost contact with it. Check that lamboot-tools is installed in the guest. $why"
+                        emit_finding "pve_migrate.run.failed" "run" "error" "fail" \
+                            "VM $vmid: the guest conversion failed (exit $grc)" "$why" \
+                            "{\"vmid\":\"$vmid\",\"step\":\"convert\",\"exit\":$grc}" '{}'
+                        warn "VM $vmid: the guest conversion failed (exit $grc). The VM's firmware settings are unchanged. Fix the cause, then: lamboot-pve-migrate run $vmid --resume"
+                        (( grc != 70 )) || warn "Exit 70: the guest agent couldn't run lamboot-migrate (is lamboot-tools installed in the guest?) or lost contact with it. If the guest is converted already: lamboot-pve-migrate run $vmid --resume --guest-done"
+                        run_state_step "$vmid" convert
+                        return 1 ;;
+                esac ;;
+            poweroff)
+                if ! pve_vm_running "$vmid"; then step=finalize; run_state_step "$vmid" finalize; continue; fi
+                if (( OPT_MANAGE_POWER )); then
+                    run_state_step "$vmid" poweroff
+                    run_power_confirm "$vmid" || return 5
+                    pve_qm_power "$vmid" shutdown --timeout 180 || true
+                    if ! run_wait pve_vm_stopped "$vmid"; then
+                        run_stop "$vmid" poweroff "The guest is still running after the shutdown request. Shut it down yourself, then continue:
+  lamboot-pve-migrate run $vmid --resume"
+                        return 2
+                    fi
+                    step=finalize; run_state_step "$vmid" finalize
+                else
+                    run_stop "$vmid" poweroff "Shut the guest down yourself: qm shutdown $vmid
+Then continue with: lamboot-pve-migrate run $vmid --resume"
+                    return 2
+                fi ;;
+            finalize)
+                if pve_vm_running "$vmid"; then step=poweroff; run_state_step "$vmid" poweroff; continue; fi
+                OPT_METHOD=C
+                finalize_method_c "$slot" 1
+                step=poweron; run_state_step "$vmid" poweron ;;
+            poweron)
+                if pve_vm_running "$vmid"; then step=verify; run_state_step "$vmid" verify; continue; fi
+                if (( OPT_MANAGE_POWER )); then
+                    run_state_step "$vmid" poweron
+                    run_power_confirm "$vmid" || return 5
+                    pve_qm_power "$vmid" start || { warn "qm start failed"; return 1; }
+                    step=verify; run_state_step "$vmid" verify
+                else
+                    run_stop "$vmid" poweron "Start the guest yourself: qm start $vmid
+Then continue with: lamboot-pve-migrate run $vmid --resume"
+                    return 2
+                fi ;;
+            verify)
+                if ! run_wait_agent "$vmid"; then
+                    run_stop "$vmid" verify "The guest agent doesn't answer. Look at the console. If the guest is still booting, continue with:
+  lamboot-pve-migrate run $vmid --resume
+If it didn't boot, stop it yourself with: qm stop $vmid
+Then go back to the snapshot with: lamboot-pve-migrate rollback $vmid"
+                    return 2
+                fi
+                local vout vrc=0
+                vout=$(guest_exec "$vmid" lamboot-diagnose --json) || vrc=$?
+                if (( vrc != 0 )); then
+                    emit_finding "pve_migrate.run.failed" "run" "error" "fail" \
+                        "VM $vmid: lamboot-diagnose reports a problem in the converted guest (exit $vrc)" \
+                        "$(printf '%s' "$vout" | tr '\n' ' ' | cut -c1-280)" "{\"vmid\":\"$vmid\",\"step\":\"verify\",\"exit\":$vrc}" '{}'
+                    warn "VM $vmid: lamboot-diagnose reports a problem (exit $vrc). The snapshot $(migrate_state_field "$vmid" snapshot) is the way back: lamboot-pve-migrate rollback $vmid"
+                    return 1
+                fi
+                mv -f -- "$(migrate_state_path "$vmid")" "$MIGRATE_STATE_DIR/$vmid.done.json"
+                emit_finding "pve_migrate.run.done" "run" "info" "pass" \
+                    "VM $vmid converted to UEFI and verified" "" "{\"vmid\":\"$vmid\"}" '{}'
+                success "VM $vmid: converted, and lamboot-diagnose passes."
+                return 0 ;;
+            *) die "internal error: unknown step $step" ;;
+        esac
+    done
+}
+
+pve_vm_stopped() { ! pve_vm_running "$1"; }
+
+do_run() {
+    local vmids=("${MIGRATE_POSITIONAL[@]}") vmid overall=0 rc state_step
+    [[ ${#vmids[@]} -gt 0 ]] || die_usage "run requires a VMID"
+    for vmid in "${vmids[@]}"; do pve_require_vmid "$vmid"; done
+    if (( OPT_MANAGE_POWER && LAMBOOT_AUTO )); then
+        die_usage "--manage-power can't be combined with --auto: the typed word that allows a power change is never answered by a flag"
+    fi
+    if (( OPT_METHOD_GIVEN )) && [[ "$OPT_METHOD" != C ]]; then
+        die_usage "run converts with Method C. Method B boots a live ISO and has no unattended form"
+    fi
+    OPT_METHOD=C
+    RUN_ACTIVE=1
+    require_root
+    acquire_run_lock "lamboot-pve-migrate run"
+    for vmid in "${vmids[@]}"; do
+        if (( LAMBOOT_DRY_RUN )); then
+            OPT_VMID="$vmid"; require_vm; pve_storage_load
+            run_plan "$vmid"
+            state_step=start
+            if migrate_state_check "$vmid"; then state_step=$(migrate_state_field "$vmid" step); fi
+            [[ "$state_step" != start ]] || dry_run_snapshot_check "$vmid" || overall=4
+            local unreadable
+            if [[ "$state_step" == start ]] && ! unreadable=$(pve_uefi_blocker "$vmid" "$(qm config "$vmid" 2>/dev/null)"); then
+                emit_finding "pve_migrate.preflight.slot" "preflight" "error" "fail" \
+                    "VM $vmid couldn't boot under UEFI: $unreadable" "" "{\"vmid\":\"$vmid\"}" '{}'
+                warn "VM $vmid: $unreadable"
+                overall=4
+            fi
+            if run_needs_quorum "$vmid" "$state_step"; then migrate_no_quorum "$vmid"; overall=1; fi
+            continue
+        fi
+        rc=0
+        run_vm "$vmid" || rc=$?
+        case $rc in
+            0|3) ;;
+            2) (( overall == 0 )) && overall=2 ;;
+            *) overall="$rc" ;;
+        esac
+    done
+    lamboot_finish_report "$overall"
 }
 
 # ── arg parsing + dispatch ────────────────────────────────────────────────────
+
+# The handler lamboot_parse_args calls for every word that isn't a common flag.
+_migrate_option() {
+    case "$1" in
+        --name)           need_value "$@"; OPT_NAME="$2"; OPT_NAME_GIVEN=1; return 2 ;;
+        --method)         need_value "$@"; OPT_METHOD="$2"; OPT_METHOD_GIVEN=1; return 2 ;;
+        --carrier)        need_value "$@"; OPT_CARRIER="$2"; return 2 ;;
+        --machine)        need_value "$@"; OPT_MACHINE="$2"; return 2 ;;
+        --storage)        need_value "$@"; OPT_STORAGE="$2"; return 2 ;;
+        --esp-size)       need_value "$@"; OPT_ESP_SIZE_MB="$2"; return 2 ;;
+        --iso)            need_value "$@"; OPT_ISO="$2"; return 2 ;;
+        --no-snapshot)    OPT_NO_SNAPSHOT=1; return 1 ;;
+        --boot-disk)      need_value "$@"; OPT_BOOT_DISK="$2"; return 2 ;;
+        --seed-fallback)  need_value "$@"; OPT_SEED_FALLBACK="$2"; return 2 ;;
+        --keep-iso)       OPT_KEEP_ISO=1; return 1 ;;
+        --resume)         OPT_RESUME=1; return 1 ;;
+        --guest-done)     OPT_GUEST_DONE=1; return 1 ;;
+        --manage-power)   OPT_MANAGE_POWER=1; return 1 ;;
+        snapshot|prep-uefi|finalize-uefi|rollback|preflight|run|help)
+            if [[ -z "$OPT_SUBCOMMAND" ]]; then OPT_SUBCOMMAND="$1"; else MIGRATE_POSITIONAL+=("$1"); fi
+            return 1 ;;
+        -*)               return 0 ;;
+        *)                MIGRATE_POSITIONAL+=("$1"); return 1 ;;
+    esac
+}
+
 parse_args() {
-    local positional=()
-    while [[ $# -gt 0 ]]; do
-        parse_common_flag "$1"
-        local rc=$?
-        case $rc in
-            1) shift; continue ;;
-            2) _register_subcommands; dispatch_help; exit 0 ;;
-            3) printf 'lamboot-pve-migrate %s (lamboot-tools %s)\n' \
-                "$LAMBOOT_TOOL_VERSION" "$LAMBOOT_TOOLKIT_VERSION"; exit 0 ;;
-            4) printf '{"$schema":"https://github.com/lamco-admin/lamboot-tools"}\n'; exit 0 ;;
-            5) shift; shift; continue ;;
-            0) ;;
-        esac
-        case "$1" in
-            --name)           OPT_NAME="${2:-}"; shift 2 ;;
-            --method)         OPT_METHOD="${2:-}"; shift 2 ;;
-            --storage)        OPT_STORAGE="${2:-}"; shift 2 ;;
-            --esp-size)       OPT_ESP_SIZE_MB="${2:-}"; shift 2 ;;
-            --iso)            OPT_ISO="${2:-}"; shift 2 ;;
-            --no-snapshot)    OPT_NO_SNAPSHOT=1; shift ;;
-            --boot-disk)      OPT_BOOT_DISK="${2:-}"; shift 2 ;;
-            --seed-fallback)  OPT_SEED_FALLBACK="${2:-}"; shift 2 ;;
-            --keep-iso)       OPT_KEEP_ISO=1; shift ;;
-            snapshot|prep-uefi|finalize-uefi|rollback|help)
-                if [[ -z "$OPT_SUBCOMMAND" ]]; then OPT_SUBCOMMAND="$1"; else positional+=("$1"); fi
-                shift ;;
-            -*)               die "unknown option: $1" ;;
-            *)                positional+=("$1"); shift ;;
-        esac
-    done
-    OPT_VMID="${positional[0]:-}"
+    lamboot_parse_args _migrate_option "$@"
+    if [[ ${#LAMBOOT_POSITIONAL[@]} -gt 0 ]]; then
+        die_usage "unexpected argument after --: $(terminal_safe "${LAMBOOT_POSITIONAL[0]}")"
+    fi
+    OPT_VMID="${MIGRATE_POSITIONAL[0]:-}"
+}
+
+validate_options() {
+    [[ "$OPT_NAME" =~ ^[A-Za-z][A-Za-z0-9_-]{0,39}$ ]] \
+        || die_usage "--name must start with a letter and hold letters, digits, - and _ (40 at most), got '$(terminal_safe "$OPT_NAME")'"
+    [[ "$OPT_METHOD" == B || "$OPT_METHOD" == C ]] || die_usage "unknown --method '$(terminal_safe "$OPT_METHOD")' (use B or C)"
+    [[ -z "$OPT_MACHINE" || "$OPT_MACHINE" == q35 ]] \
+        || die_usage "--machine takes q35, got '$(terminal_safe "$OPT_MACHINE")'"
+    [[ -z "$OPT_CARRIER" || "$OPT_CARRIER" =~ ^scsi[0-9]+$ ]] || die_usage "--carrier must be a disk key like scsi9"
+    [[ "$OPT_ESP_SIZE_MB" =~ ^[1-9][0-9]{0,6}$ ]] || die_usage "--esp-size must be a whole number of megabytes, got '$(terminal_safe "$OPT_ESP_SIZE_MB")'"
+    case "$OPT_SEED_FALLBACK" in auto|always|never) ;; *) die_usage "--seed-fallback must be auto, always or never" ;; esac
 }
 
 main() {
     parse_args "$@"
     [[ -n "$OPT_SUBCOMMAND" ]] || { _register_subcommands; dispatch_help; exit "$EXIT_ERROR"; }
+    if [[ "$OPT_SUBCOMMAND" == help ]]; then
+        _register_subcommands; dispatch_help "$OPT_VMID"; exit 0
+    fi
+    if (( OPT_MANAGE_POWER )) && [[ "$OPT_SUBCOMMAND" != run ]]; then
+        die_usage "--manage-power belongs to run alone; $OPT_SUBCOMMAND never changes a VM's power state"
+    fi
+    if (( OPT_RESUME || OPT_GUEST_DONE )) && [[ "$OPT_SUBCOMMAND" != run ]]; then
+        die_usage "--resume and --guest-done belong to run"
+    fi
     case "$OPT_SUBCOMMAND" in
-        snapshot)      [[ -n "$OPT_VMID" ]] || die "snapshot requires VMID";      do_snapshot ;;
-        prep-uefi)     [[ -n "$OPT_VMID" ]] || die "prep-uefi requires VMID";     do_prep_uefi ;;
-        finalize-uefi) [[ -n "$OPT_VMID" ]] || die "finalize-uefi requires VMID"; do_finalize_uefi ;;
-        rollback)      [[ -n "$OPT_VMID" ]] || die "rollback requires VMID";      do_rollback ;;
-        help)          _register_subcommands; dispatch_help "$OPT_VMID"; exit 0 ;;
-        *)             die "unknown subcommand: $OPT_SUBCOMMAND (snapshot|prep-uefi|finalize-uefi|rollback)" ;;
+        snapshot|prep-uefi|finalize-uefi|rollback|preflight|run)
+            [[ -n "$OPT_VMID" ]] || die_usage "$OPT_SUBCOMMAND requires VMID"
+            pve_require_vmid "$OPT_VMID"
+            validate_options
+            ;;
+        *) die_usage "unknown subcommand: $OPT_SUBCOMMAND (snapshot|prep-uefi|finalize-uefi|rollback|preflight|run)" ;;
+    esac
+    # The efidisk is read and written through the varstore adapter.
+    source_lib_file lamboot-varstore.sh || exit 7
+    case "$OPT_SUBCOMMAND" in
+        snapshot)      require_offline_form snapshot;      do_snapshot ;;
+        prep-uefi)     require_offline_form prep-uefi;     do_prep_uefi ;;
+        finalize-uefi) require_offline_form finalize-uefi; do_finalize_uefi ;;
+        rollback)      require_offline_form rollback;      do_rollback ;;
+        preflight)     require_offline_form preflight;     do_preflight ;;
+        run)           require_offline_form run;           do_run ;;
     esac
 }
 
-main "$@"
+# Run main only when this file is executed, not when a test sources it to
+# replace the root check and call the tool's own functions.
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi

@@ -1,0 +1,12 @@
+# Sample, not installed or enabled by any package. Pairs with
+# lamboot-diagnose-report.service.
+[Unit]
+Description=Run the LamBoot diagnosis report after boot and daily
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=1d
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

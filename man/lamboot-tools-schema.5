@@ -1,15 +1,16 @@
 .\" lamboot-tools-schema(5) — unified JSON output reference
-.TH "LAMBOOT-TOOLS-SCHEMA" "5" "2026-12-02" "lamboot-tools 0.9.2" "lamboot-tools"
+.TH "LAMBOOT-TOOLS-SCHEMA" "5" "2026-12-25" "lamboot-tools 0.10.0" "lamboot-tools"
 .SH NAME
 lamboot-tools-schema \- unified JSON output schema v1 for lamboot-tools
 .SH DESCRIPTION
 Every tool in the
 .BR lamboot-tools (7)
-suite emits JSON conforming to the schema described in this page when
-invoked with \fB\-\-json\fR. This schema is SEMVER-STABLE within major
-toolkit versions: additive changes are permitted (new optional fields);
-breaking changes bump the toolkit major version and \fBschema_version\fR
-in lockstep.
+suite prints JSON conforming to the schema described in this page when
+run with \fB\-\-json\fR. The schema is stable within a major toolkit
+version: additive changes are permitted (new optional fields); breaking
+changes bump the toolkit major version and \fBschema_version\fR together.
+\fB<tool> \-\-json-schema\fR prints the JSON Schema (draft 2020-12) of
+the envelope.
 .SH ENVELOPE
 .PP
 .RS 4
@@ -24,7 +25,7 @@ in lockstep.
   "run_id": "<ISO-timestamp-dashes-6hex>",
   "command": "<argv joined>",
   "dry_run": true|false,
-  "exit_code": 0..7,
+  "exit_code": 0..255,
   "summary": {
     "status": "pass|warn|fail|noop|error|unsafe|abort",
     "findings_total": N,
@@ -33,7 +34,10 @@ in lockstep.
       "error":    N,
       "warning":  N,
       "info":     N
-    }
+    },
+    "fail_on":       "..."   (only when the tool filters),
+    "min_severity":  "..."   (only when the tool filters),
+    "findings_hidden": N     (only when the tool filters)
   },
   "findings":     [ <finding>, ... ],
   "actions_taken":[ <action>,  ... ],
@@ -44,7 +48,7 @@ in lockstep.
 .SS Envelope fields
 .TP
 .B schema_version
-Always \fB"v1"\fR in toolkit v0.2. Changes with major toolkit bumps.
+Always \fB"v1"\fR. Changes only with a major toolkit release.
 .TP
 .B tool
 The executable name (\fBlamboot-diagnose\fR, etc).
@@ -61,11 +65,20 @@ Unique within host across time. Format:
 backup dirs, and JSON output from one invocation.
 .TP
 .B command
-Exact argv joined by single spaces. Any \fBtype-password\fR source values
-are redacted to \fB***\fR.
+The tool name and its real arguments joined by single spaces; a word that a
+shell would split is wrapped in single quotes. The value of
+\fB\-\-passphrase\fR, \fB\-\-password\fR, \fB\-\-token\fR, \fB\-\-secret\fR and any
+option ending in one of those is replaced by \fB***\fR (a source such as
+\fBenv:NAME\fR, \fBfile:PATH\fR, \fBfd:N\fR or \fBprompt\fR is shown as typed), as
+are the user name, password and query values of a URL and a whole Slack or
+Discord webhook address. A record for reading, never for a shell.
 .TP
 .B exit_code
 Matches the process exit code; always present, always accurate.
+.TP
+.B data
+Optional, tool-specific detail (\fBlamboot-nvram\fR puts the boot entries
+here).
 .SH FINDINGS
 Each entry in \fBfindings[]\fR:
 .PP
@@ -82,7 +95,9 @@ Each entry in \fBfindings[]\fR:
   "remediation": {
     "summary":   "<one-sentence plan>",
     "command":   "<suggested shell command>",
-    "doc_url":   "<https://github.com/lamco-admin/lamboot-tools"
+    "doc_url":   "<address of the finding's page>",
+    "action":    [ "<argv>", ... ]    (optional),
+    "risk":      "safe|moderate|destructive"    (with action)
   }
 }
 .fi
@@ -95,12 +110,12 @@ Examples:
 .br
 \fBbootloader.grub.pe_format\fR
 .br
-\fBfstab.uuid_form\fR
+\fBfstab.esp_entry\fR
 .br
-\fBtrust.shim.absent\fR
+\fBsecure_boot.setup_mode\fR
 .PP
-IDs are SEMVER-STABLE within the toolkit's major version. Adding new IDs
-is additive; renaming existing IDs is a major-version event.
+IDs are stable within the toolkit's major version. Adding new IDs is
+additive; renaming existing IDs is a major-version event.
 .SS Severity vs status
 These fields are orthogonal:
 .IP
@@ -128,24 +143,29 @@ These fields are orthogonal:
 \fBskip\fR \(em check did not run (prerequisite missing, filter)
 .RE
 .SS Remediation
-The \fBremediation\fR object is present for every finding at severity
-\fBwarning\fR or above. Fields:
+The \fBremediation\fR object is always present: empty when the finding
+needs no action. Otherwise its fields are:
 .TP
 .B summary
 One-sentence human-readable remediation plan.
 .TP
 .B command
-Suggested shell command. \fBAdvisory only at v0.2\fR \(em never invoked
-automatically by tools. A future \fBlamboot-toolkit run-remediation\fR
-subcommand may execute these after confirmation; not in v0.2 scope.
+Suggested shell command, with \fBsudo\fR in front when root is needed.
+Advisory: a tool never runs a finding's remediation on its own.
+.TP
+.B action
+Optional. The same fix as an argv a program can run without a shell. It
+never begins with \fBsudo\fR.
+.TP
+.B risk
+Present with \fBaction\fR: \fBsafe\fR, \fBmoderate\fR or \fBdestructive\fR.
 .TP
 .B doc_url
-Always resolves to
-.UR https://github.com/lamco-admin/lamboot-tools
-.UE
-sub-path. Every dotted-path ID has a permanent URL.
+The address of the finding's page. Read it from the field: the address can
+change between releases without a schema change.
 .SH ACTIONS
-Tools that mutate state populate \fBactions_taken[]\fR. Each entry:
+A tool that changes state lists each change in \fBactions_taken[]\fR. Each
+entry:
 .PP
 .RS 4
 .nf
@@ -177,32 +197,28 @@ When a tool writes a backup, it uses this layout:
 .fi
 .RE
 .PP
-\fBMANIFEST.json\fR is authoritative \(em any tool reading a backup MUST
-validate the manifest before acting.
+\fBMANIFEST.json\fR is authoritative: a tool that reads a backup validates
+the manifest before acting.
 .SH SCHEMA VERSIONING
-Pinning: consumers should check \fBschema_version == "v1"\fR and handle
-any non-matching version by aborting or falling back to a known-safe
-pass-through.
+Pinning: check \fBschema_version == "v1"\fR and stop, or fall back to
+pass-through, on any other value.
 .PP
-\fBAdditive\fR changes (new optional fields, new severity/status tokens,
-new category names): do NOT bump schema_version. Consumers that don't
-know about new fields simply ignore them.
+\fBAdditive\fR changes (new optional fields, new severity or status tokens,
+new category names) don't bump schema_version. Consumers that don't know
+about new fields ignore them.
 .PP
-\fBBreaking\fR changes (field removal, renaming, semantics change): bump
-\fBschema_version\fR AND the toolkit major version in lockstep.
+\fBBreaking\fR changes (removing or renaming a field, or changing its
+meaning) bump \fBschema_version\fR and the toolkit major version together.
 .SH CONSUMPTION GUARANTEES
 .IP \(bu 2
-Every tool's \fB\-\-json\fR output passes \fBjq -e .\fR on stdout
-regardless of the process exit code.
+With \fB\-\-json\fR, stdout holds one JSON document whatever the exit
+code. A tool that refuses to load its library still prints a one-finding
+envelope with exit code 7.
 .IP \(bu 2
-Every tool's \fB\-\-json-schema\fR output is a valid JSON Schema (draft
-2020-12) describing the envelope and the tool-specific \fBcontext\fR
-shape.
+Human-readable output goes to stderr when \fB\-\-json\fR is active, and
+color is off on stdout.
 .IP \(bu 2
-No log lines go to stdout when \fB\-\-json\fR is active. All human output
-goes to stderr.
-.IP \(bu 2
-Color codes are suppressed on stdout when \fB\-\-json\fR is active.
+\fB\-\-json-schema\fR prints a JSON Schema (draft 2020-12) of the envelope.
 .SH EXAMPLE
 A typical
 .B lamboot-diagnose
@@ -213,11 +229,11 @@ run (elided for brevity):
 {
   "schema_version": "v1",
   "tool": "lamboot-diagnose",
-  "version": "0.7.3",
-  "toolkit_version": "0.9.2",
-  "timestamp": "2026-04-22T14:37:22Z",
+  "version": "0.8.0",
+  "toolkit_version": "0.10.0",
+  "timestamp": "2026-12-25T06:35:07Z",
   "host": "laptop-01",
-  "run_id": "2026-04-22T14-37-22-a1b2c3",
+  "run_id": "2026-12-25T06-35-06-990cd8",
   "command": "lamboot-diagnose --json",
   "dry_run": false,
   "exit_code": 2,
@@ -232,13 +248,13 @@ run (elided for brevity):
       "category": "esp",
       "severity": "warning",
       "status": "warn",
-      "title": "ESP is 89% full",
-      "message": "ESP at /boot/efi has 54 MB free of 512 MB",
-      "context": {"esp_mount": "/boot/efi", "free_bytes": 56623104, "total_bytes": 536870912},
+      "title": "ESP has 8% free",
+      "message": "41 MB free of 510 MB.",
+      "context": {"free_mb": 41, "total_mb": 510, "percent_free": 8},
       "remediation": {
-        "summary": "Remove stale kernel images to free space",
-        "command": "sudo lamboot-esp clean --dry-run",
-        "doc_url": "https://github.com/lamco-admin/lamboot-tools"
+        "summary": "Remove stale files from the ESP",
+        "command": "sudo lamboot-esp clean",
+        "doc_url": "<address of the finding's page>"
       }
     }
   ],

@@ -8,7 +8,7 @@ setup() {
     TOOL="$BATS_TEST_DIRNAME/../tools/lamboot-doctor"
     LIB_DIR="$BATS_TEST_DIRNAME/../lib"
     [ -x "$TOOL" ] || skip "lamboot-doctor not executable"
-    command -v python3 >/dev/null 2>&1 || skip "python3 not installed"
+    lbt_need python3
     export LAMBOOT_LIB_DIR="$LIB_DIR"
 
     MBIN="$BATS_TEST_TMPDIR/bin"; mkdir -p "$MBIN"

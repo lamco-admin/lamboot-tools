@@ -6,8 +6,16 @@
 # never committed here.
 
 [upstream]
-version = "0.9.2"
-tag = "v0.9.2"
+version = "0.10.0"
+tag = "v0.10.0"
+
+# The apt.lamco.ai package version for an upstream version, in one place.
+# From apt_revision_from on it is <version><apt_revision>: "+lamco1-1" sorts
+# above Debian's "<version>+ds-N" (which "-1" would not), so a host with both
+# sources installs this package. Earlier versions kept "<version>-1".
+# publish/release-version.py reads these two keys.
+apt_revision_from = "0.10.0"
+apt_revision = "+lamco1-1"
 
 # The published release tarball that the prebuilt channels repackage. Unlike
 # lamboot, lamboot-tools has ONE release artifact: the source tarball already

@@ -1,0 +1,116 @@
+#!/bin/bash
+# One stand-in for apt-get, dpkg-query, dpkg, rpm, dnf, zypper and pacman,
+# chosen by the name it is called by. Installed packages live in $STUB_PKGS
+# (lines "name version"); every call is logged, and a call that changes the
+# package set starts with MUTATE.
+#
+#   STUB_COLLATERAL   file of package names a simulated purge would drag out too
+#   STUB_FAIL         purge: the real removal fails; purge-half: it removes the
+#                     first package and then fails
+#   STUB_PURGE_OUT    what a failing removal prints
+#   STUB_SIM_FAIL     what a failing simulation prints (the simulation exits 100)
+#   STUB_PROTECTED    packages apt marks Protected: it warns, and refuses to
+#                     remove them with -y unless --allow-remove-essential is given
+#   STUB_SIM_EXTRA    one more line in apt's simulation
+#   STUB_DNF5     1: dnf prints its version 5 tables
+#   STUB_HANG         apt-sim: the simulation never returns
+#   STUB_CACHE_DIR    directory standing in for the package cache
+name="${0##*/}"
+log() { printf '%s\n' "$*" >> "${STUB_LOG:-/dev/null}"; }
+pkgs="${STUB_PKGS:?}"
+installed() { awk -v n="$1" '$1 == n { print $2; found = 1 } END { exit !found }' "$pkgs"; }
+fail_purge() {
+    [[ "${STUB_FAIL:-}" == purge || "${STUB_FAIL:-}" == purge-half ]] || return 1
+    local p
+    for p in "$@"; do
+        [[ "${STUB_FAIL}" == purge-half ]] && installed "$p" >/dev/null && { drop "$p"; break; }
+    done
+    printf '%s\n' "${STUB_PURGE_OUT:-E: the stand-in package manager failed}" >&2
+    return 0
+}
+drop() { local n; for n in "$@"; do grep -v "^$n " "$pkgs" > "$pkgs.new"; mv "$pkgs.new" "$pkgs"; done; }
+case "$name" in
+    dpkg-query)
+        log "dpkg-query $*"
+        for a in "$@"; do last="$a"; done
+        v=$(installed "$last") || exit 1
+        printf 'ii \t%s\n' "$v" ;;
+    apt-get)
+        sim=0 act="" allow=0 list=()
+        for a in "$@"; do
+            case "$a" in -s|--simulate|--dry-run) sim=1 ;; --allow-remove-essential) allow=1 ;; purge|remove|install) act="$a" ;; -*) ;; *) list+=("$a") ;; esac
+        done
+        essential=()
+        for p in "${list[@]}"; do [[ " ${STUB_PROTECTED:-} " == *" $p "* ]] && installed "$p" >/dev/null && essential+=("$p"); done
+        if (( sim )); then
+            log "SIM apt-get $*"
+            [[ "${STUB_HANG:-}" == apt-sim ]] && exec sleep 30
+            [[ -z "${STUB_SIM_FAIL:-}" ]] || { printf '%s\n' "$STUB_SIM_FAIL" >&2; exit 100; }
+            (( ${#essential[@]} == 0 )) || printf 'WARNING: The following essential packages will be removed.\nThis should NOT be done unless you know exactly what you are doing!\n  %s\n' "${essential[*]}"
+            [[ -z "${STUB_SIM_EXTRA:-}" ]] || printf '%s\n' "$STUB_SIM_EXTRA"
+            for p in "${list[@]}"; do installed "$p" >/dev/null && printf 'Purg %s [%s]\n' "$p" "$(installed "$p")"; done
+            [[ -f "${STUB_COLLATERAL:-/nonexistent}" ]] && while read -r c; do printf 'Remv %s [1.0]\n' "$c"; done < "$STUB_COLLATERAL"
+            exit 0
+        fi
+        log "MUTATE apt-get $*"
+        if (( ${#essential[@]} > 0 && ! allow )); then
+            echo 'E: Essential packages were removed and -y was used without --allow-remove-essential.' >&2; exit 100
+        fi
+        fail_purge "${list[@]}" && exit 100
+        [[ "$act" == purge ]] && drop "${list[@]}"
+        exit 0 ;;
+    dpkg) log "MUTATE dpkg $*"; exit 0 ;;
+    rpm)
+        case " $* " in
+            *" -q "*) log "rpm $*"; for a in "$@"; do last="$a"; done; v=$(installed "$last") || exit 1; printf '%s\n' "$v" ;;
+            *" -e "*) log "MUTATE rpm $*"; [[ "${STUB_FAIL:-}" == purge ]] && exit 1
+                for a in "$@"; do [[ "$a" != -* ]] && drop "$a"; done; exit 0 ;;
+            *) log "rpm $*" ;;
+        esac ;;
+    pacman)
+        source "$(dirname -- "$(readlink -f -- "$0")")/../pacman-refuses.bash"
+        pacman_refuses "$@"
+        case " $* " in
+            *" -Q "*) log "pacman $*"; for a in "$@"; do last="$a"; done; v=$(installed "$last") || exit 1; printf '%s %s\n' "$last" "$v" ;;
+            *" -p "*|*" -Rp "*|*" -Rpn "*) log "SIM pacman $*"; for a in "$@"; do [[ "$a" != -* && "$a" != %* ]] && installed "$a" >/dev/null && printf '%s\n' "$a"; done
+                [[ -f "${STUB_COLLATERAL:-/nonexistent}" ]] && cat "$STUB_COLLATERAL"; exit 0 ;;
+            *) log "MUTATE pacman $*"; fail_purge grub && exit 1
+                for a in "$@"; do [[ "$a" != -* ]] && drop "$a"; done; exit 0 ;;
+        esac ;;
+    dnf)
+        sim=0; list=()
+        for a in "$@"; do case "$a" in --assumeno) sim=1 ;; remove|-*) ;; *) list+=("$a") ;; esac; done
+        if (( sim )); then
+            log "SIM dnf $*"
+            dep=(); [[ -f "${STUB_COLLATERAL:-/nonexistent}" ]] && mapfile -t dep < "$STUB_COLLATERAL"
+            total=$(( ${#list[@]} + ${#dep[@]} ))
+            printf 'Dependencies resolved.\n================\n Package     Arch   Version   Repo   Size\n================\n' 
+            [[ "${STUB_DNF5:-}" == 1 ]] && printf 'Package      Arch   Version   Repository  Size\n'
+            printf 'Removing:\n'
+            for p in "${list[@]}"; do printf ' %s\n                 x86_64 %s anaconda 5 M\n' "$p" "$(installed "$p")"; done
+            (( ${#dep[@]} == 0 )) || { printf 'Removing dependent packages:\n'; printf ' %s  x86_64 1.0 anaconda 1 M\n' "${dep[@]}"; }
+            if [[ "${STUB_DNF5:-}" == 1 ]]; then
+                printf '\nTransaction Summary:\n Removing:         %s packages\n\nOperation aborted by the user.\n' "$total"
+            else
+                printf '\nTransaction Summary\n================\nRemove  %s Packages\n\nFreed space: 6 M\nOperation aborted.\n' "$total"
+            fi
+            exit 1
+        fi
+        log "MUTATE dnf $*"
+        fail_purge "${list[@]}" && exit 1
+        drop "${list[@]}" ;;
+    zypper)
+        sim=0; list=()
+        for a in "$@"; do case "$a" in --dry-run) sim=1 ;; remove|-*) ;; *) list+=("$a") ;; esac; done
+        if (( sim )); then
+            log "SIM zypper $*"
+            [[ -f "${STUB_COLLATERAL:-/nonexistent}" ]] && while read -r c; do list+=("$c"); done < "$STUB_COLLATERAL"
+            printf 'Reading installed packages...\nResolving package dependencies...\n\n'
+            printf 'The following %s packages are going to be REMOVED:\n  %s\n\n%s packages to remove.\n\nPackage install size change:\n              |         0 B  required by packages that will be installed\n  -6.5 MiB    |  -   6.5 MiB  released by packages that will be removed\n' "${#list[@]}" "${list[*]}" "${#list[@]}"
+            exit 0
+        fi
+        log "MUTATE zypper $*"
+        fail_purge "${list[@]}" && exit 1
+        drop "${list[@]}" ;;
+esac
+exit 0

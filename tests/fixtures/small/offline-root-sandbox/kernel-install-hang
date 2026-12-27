@@ -1,0 +1,4 @@
+#!/usr/bin/bash
+# Records that it started, then never returns.
+echo started > /boot/efi/started.txt
+exec sleep 1000

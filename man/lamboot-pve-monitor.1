@@ -1,0 +1,345 @@
+.\" lamboot-pve-monitor(1): auto-generated from help registry
+.\" Source: the help registry of lamboot-pve-monitor
+.\" DO NOT EDIT: regenerate via `make man` or `scripts/registry-to-man`.
+.TH "LAMBOOT-PVE-MONITOR" "1" "2026-12-26" "lamboot-pve-monitor 0.17.1" "lamboot-tools"
+.SH NAME
+lamboot-pve-monitor \- read the LamBoot boot health of every Proxmox VM
+.SH SYNOPSIS
+.B lamboot-pve-monitor
+[\fIOPTIONS\fR]
+.SH DESCRIPTION
+lamboot-pve-monitor is part of
+.BR lamboot-tools (7),
+"The Linux UEFI boot toolkit." See that page for suite-level conventions
+and cross-tool composition.
+.PP
+This page documents every subcommand registered in lamboot-pve-monitor's help
+registry. Every subcommand is also accessible via
+.BI "lamboot-pve-monitor help " SUBCOMMAND
+at runtime.
+.SH SUBCOMMANDS
+.SS check
+.PP
+.I Read every LamBoot VM\(aqs boot health once and print or publish it
+.PP
+.B Category:
+Modes
+.br
+.B Maturity:
+beta
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-pve\-monitor [\-\-vmid VMID | \-\-all] [\-\-json | \-\-format table|json|prom] [\-\-output FILE] [\-\-threshold N] [\-\-exit\-code] [\-\-webhook URL] [\-\-alert\-auth\-file FILE] [\-\-log\-path FILE] [\-\-syslog] [\-\-parser auto|virt\-fw\-vars|builtin] [\-\-fleet\-config FILE]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-vmid VMID
+Check this VM only
+.TP
+.B \-\-all
+Check every VM (the default; \-\-vmid narrows)
+.TP
+.B \-\-json
+Print one line of JSON (the same as \-\-format json)
+.TP
+.B \-\-format FORMAT
+table (the default), json, or prom for Prometheus text for node_exporter\(aqs textfile collector
+.TP
+.B \-\-output FILE
+Write the output to FILE, replaced in one rename, instead of standard output
+.TP
+.B \-\-threshold N
+Crash counter at which a VM is critical (1 to 255; default: crash_threshold in fleet.toml, else 3)
+.TP
+.B \-\-exit\-code
+Exit 0 when every VM is healthy, 1 on a warning or an unknown, 2 on a crash loop or an unreadable volume
+.TP
+.B \-\-webhook URL (or \-\-alert\-webhook URL)
+HTTPS URL told when a VM enters or leaves critical or the node drifts (default: alert_webhook in fleet.toml)
+.TP
+.B \-\-alert\-auth\-file FILE
+File holding an Authorization header value for the webhook (owned by root, mode 0600)
+.TP
+.B \-\-log\-path FILE
+Also append the JSON line to FILE (default: log_path in fleet.toml; none)
+.TP
+.B \-\-syslog
+Also write transitions and drift to the system log through logger
+.TP
+.B \-\-parser PARSER
+How to read the variable store: auto (virt\-fw\-vars when installed, else built\-in), virt\-fw\-vars or builtin
+.TP
+.B \-\-fleet\-config FILE
+Read FILE in place of /etc/lamboot/fleet.toml
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-pve\-monitor
+sudo lamboot\-pve\-monitor \-\-vmid 101 \-\-json
+sudo lamboot\-pve\-monitor \-\-json \-\-exit\-code
+sudo lamboot\-pve\-monitor \-\-format prom \-\-output /var/lib/prometheus/node\-exporter/lamboot.prom
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Reads the LamBoot variables in each OVMF VM\(aqs efidisk without writing to the VM or the disk, and prints a table, one JSON line or Prometheus text. A VM is healthy, warning, critical (the crash counter reached the threshold), unknown (the guest never reported) or unreadable. With a webhook set, a VM entering or leaving critical, a new VM, a VM that went back to SeaBIOS and a firmware package change each send one message, not one per run; the state is kept in /var/lib/lamboot\-monitor. Exit codes without \-\-exit\-code: 0 done, 1 not a Proxmox node or can\(aqt read the configuration, 2 a usage error. It never changes a VM\(aqs power state.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+watch,vars\-file,lamboot\-pve\-fleet,lamboot\-pve\-ovmf\-vars
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-monitor/
+.UE
+.RE
+.PP
+.SS watch
+.PP
+.I Poll in a loop and alert on changes only
+.PP
+.B Category:
+Modes
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-pve\-monitor \-\-watch [SECONDS] [\-\-json | \-\-format table|json|prom] [\-\-threshold N] [\-\-webhook URL] [\-\-alert\-auth\-file FILE] [\-\-log\-path FILE] [\-\-syslog] [\-\-parser auto|virt\-fw\-vars|builtin]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-watch [SECONDS]
+Poll every SECONDS (1 to 86400; default 60) until SIGTERM or SIGINT
+.TP
+.B \-\-webhook URL
+HTTPS URL told on each change
+.TP
+.B \-\-log\-path FILE
+Append one JSON line per poll to FILE
+.TP
+.B \-\-syslog
+Also write transitions and drift to the system log
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-pve\-monitor \-\-watch 60 \-\-json \-\-webhook https://hooks.example/lamboot
+sudo lamboot\-pve\-monitor \-\-watch \-\-log\-path /var/log/lamboot/fleet.jsonl
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+The loop the lamboot\-pve\-monitor.service unit runs. Each poll does what check does and alerts on a transition only, so a VM that stays critical sends one message. \-\-exit\-code is for one\-shot runs and \-\-watch refuses it. A failed webhook delivery is retried once. Use the unit or the lamboot\-monitor.timer, not both: they share the state file under a lock, so running both costs a poll and never sends an alert twice. It never changes a VM\(aqs power state.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+check
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-monitor/
+.UE
+.RE
+.PP
+.SS vars\-file
+.PP
+.I Decode the LamBoot variables of one VARS file instead of reading VMs
+.PP
+.B Category:
+Modes
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-pve\-monitor \-\-vars\-file FILE [\-\-json | \-\-format table|json|prom] [\-\-threshold N] [\-\-exit\-code] [\-\-parser auto|virt\-fw\-vars|builtin]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-vars\-file FILE
+An OVMF VARS file or an efidisk volume to read (it is only read)
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-pve\-monitor \-\-vars\-file /var/lib/vz/images/101/vm\-101\-disk\-0.raw \-\-json
+lamboot\-pve\-monitor \-\-vars\-file ./OVMF_VARS_lamboot.fd \-\-json \-\-exit\-code
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Reads one file. The record has vmid 0 and the file\(aqs path in vars_file. It can\(aqt be combined with \-\-watch, \-\-vmid or \-\-all, sends no alerts and keeps no state.
+.RE
+.PP
+.B OFFLINE:
+Yes \- supports \fB\-\-offline\fR \fIDISK\fR
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+check,lamboot\-pve\-ovmf\-vars
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-pve-monitor/
+.UE
+.RE
+.PP
+.SH OPTIONS
+Each option is listed once. A subcommand's own entry above shows the options it takes.
+.TP
+.B \-\-vmid VMID
+Check this VM only
+.TP
+.B \-\-all
+Check every VM (the default; \-\-vmid narrows)
+.TP
+.B \-\-json
+Print one line of JSON (the same as \-\-format json)
+.TP
+.B \-\-format FORMAT
+table (the default), json, or prom for Prometheus text for node_exporter\(aqs textfile collector
+.TP
+.B \-\-output FILE
+Write the output to FILE, replaced in one rename, instead of standard output
+.TP
+.B \-\-threshold N
+Crash counter at which a VM is critical (1 to 255; default: crash_threshold in fleet.toml, else 3)
+.TP
+.B \-\-exit\-code
+Exit 0 when every VM is healthy, 1 on a warning or an unknown, 2 on a crash loop or an unreadable volume
+.TP
+.B \-\-webhook URL (or \-\-alert\-webhook URL)
+HTTPS URL told when a VM enters or leaves critical or the node drifts (default: alert_webhook in fleet.toml)
+.br
+Taken by: check, watch.
+.TP
+.B \-\-alert\-auth\-file FILE
+File holding an Authorization header value for the webhook (owned by root, mode 0600)
+.TP
+.B \-\-log\-path FILE
+Also append the JSON line to FILE (default: log_path in fleet.toml; none)
+.br
+Taken by: check, watch.
+.TP
+.B \-\-syslog
+Also write transitions and drift to the system log through logger
+.br
+Taken by: check, watch.
+.TP
+.B \-\-parser PARSER
+How to read the variable store: auto (virt\-fw\-vars when installed, else built\-in), virt\-fw\-vars or builtin
+.TP
+.B \-\-fleet\-config FILE
+Read FILE in place of /etc/lamboot/fleet.toml
+.TP
+.B \-\-watch [SECONDS]
+Poll every SECONDS (1 to 86400; default 60) until SIGTERM or SIGINT
+.TP
+.B \-\-vars\-file FILE
+An OVMF VARS file or an efidisk volume to read (it is only read)
+.SH EXAMPLES
+.SS check
+.nf
+sudo lamboot\-pve\-monitor
+sudo lamboot\-pve\-monitor \-\-vmid 101 \-\-json
+sudo lamboot\-pve\-monitor \-\-json \-\-exit\-code
+sudo lamboot\-pve\-monitor \-\-format prom \-\-output /var/lib/prometheus/node\-exporter/lamboot.prom
+.fi
+.SS watch
+.nf
+sudo lamboot\-pve\-monitor \-\-watch 60 \-\-json \-\-webhook https://hooks.example/lamboot
+sudo lamboot\-pve\-monitor \-\-watch \-\-log\-path /var/log/lamboot/fleet.jsonl
+.fi
+.SS vars\-file
+.nf
+lamboot\-pve\-monitor \-\-vars\-file /var/lib/vz/images/101/vm\-101\-disk\-0.raw \-\-json
+lamboot\-pve\-monitor \-\-vars\-file ./OVMF_VARS_lamboot.fd \-\-json \-\-exit\-code
+.fi
+.SH EXIT STATUS
+.TP
+.B 0
+Done; with \fB\-\-exit\-code\fR every VM is healthy
+.TP
+.B 1
+Not a Proxmox node, or the configuration can't be read; with \fB\-\-exit\-code\fR a warning or an unknown state
+.TP
+.B 2
+A usage error; with \fB\-\-exit\-code\fR a crash loop or an unreadable volume
+.SH ENVIRONMENT
+.TP
+.B LAMBOOT_TOOLKIT_VERSION
+The lamboot-tools version reported by \fB\-\-version\fR (read from the installed library when unset).
+.SH SEE ALSO
+.BR lamboot-tools (7),
+.BR lamboot-pve-setup (1),
+.BR lamboot-pve-fleet (1),
+.BR lamboot-pve-migrate (1)
+.SH AUTHORS
+The lamboot-tools suite is developed by
+.B Lamco Development LLC
+(https://lamco.io). Source:
+.UR https://github.com/lamco-admin/lamboot-tools
+.UE
+.SH LICENSE
+MIT OR Apache-2.0

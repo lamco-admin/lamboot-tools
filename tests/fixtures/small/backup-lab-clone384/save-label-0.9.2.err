@@ -1,0 +1,3 @@
+info: Snapshotting NVRAM to pre-migration
+ok: Saved NVRAM snapshot → pre-migration
+ok: 4 boot entries, boot order: 0003,0004,0000,0001

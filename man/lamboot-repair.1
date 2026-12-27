@@ -1,8 +1,7 @@
-.\" lamboot-repair(1) — auto-generated from help registry
-.\" Source: tools/lamboot-repair
-.\" Generated: 2026-12-02T15:07:54Z
-.\" DO NOT EDIT — regenerate via `make man` or `scripts/registry-to-man`.
-.TH "LAMBOOT-REPAIR" "1" "2026-12-02" "lamboot-repair 0.7.2" "lamboot-tools"
+.\" lamboot-repair(1): auto-generated from help registry
+.\" Source: the help registry of lamboot-repair
+.\" DO NOT EDIT: regenerate via `make man` or `scripts/registry-to-man`.
+.TH "LAMBOOT-REPAIR" "1" "2026-12-27" "lamboot-repair 0.8.0" "lamboot-tools"
 .SH NAME
 lamboot-repair \- part of the lamboot-tools suite
 .SH SYNOPSIS
@@ -33,7 +32,7 @@ stable
 .PP
 .RS 4
 .nf
-lamboot\-repair [\-\-offline DISK] [\-\-auto] [\-\-risk\-limit LEVEL] [\-\-fix\-fstab] [\-\-plan\-only|\-\-dry\-run]
+lamboot\-repair [run|preview] [\-\-offline DISK] [\-\-nvram VARS] [\-\-regen auto|sandbox|writer] [\-\-auto] [\-\-risk\-limit LEVEL] [\-\-category CAT] [\-\-finding ID] [\-\-reset\-counter] [\-\-interactive] [\-\-fix\-fstab] [\-\-plan\-only|\-\-dry\-run]
 .fi
 .RE
 .PP
@@ -42,22 +41,34 @@ lamboot\-repair [\-\-offline DISK] [\-\-auto] [\-\-risk\-limit LEVEL] [\-\-fix\-
 .RS 4
 .TP
 .B \-\-offline DISK
-Operate on unmounted disk or image
+Operate on unmounted disk or image. A root filesystem inside LVM or encryption isn\(aqt opened, and what needs it is reported as not checked. It writes boot entries and the boot order; a missing fallback loader, a missing fstab line and a damaged ESP filesystem are repaired on the system itself, not offline
+.TP
+.B \-\-nvram VARS
+With \-\-offline, the guest\(aqs OVMF VARS file to inspect and repair, or the block device that holds it (a zvol): a device is copied out to be read, changed on a copy and written back in place after a backup, then read back
+.TP
+.B \-\-regen MODE
+Offline BLS regeneration engine: auto/sandbox/writer (default: auto). auto runs the guest\(aqs kernel\-install in a bubblewrap sandbox when bwrap 0.8.0 or newer and user namespaces are available, and the host\-side writer otherwise; sandbox never falls back; writer runs no guest code. No mode runs guest code outside the sandbox. A preview (\-\-dry\-run, \-\-plan\-only) runs the chosen engine into a private staging directory and writes nothing on the guest
 .TP
 .B \-\-auto
-Execute without interactive confirmation (implies \-\-yes)
+Execute without interactive confirmation, including the step that unmounts the ESP for a filesystem check (\-\-yes and the typed word \(aqunmount\(aq answer it too); a plan with a destructive step always needs a typed yes
 .TP
 .B \-\-risk\-limit LEVEL
-safe
-.TP
-.B moderate
-moderate
-.TP
-.B destructive (default
- moderate)
+safe/moderate/destructive (default: moderate)
 .TP
 .B \-\-fix\-fstab
-Only run fstab\-repair actions
+Only run fstab\-repair actions (the same as \-\-category fstab)
+.TP
+.B \-\-category CAT
+Only the steps of this category: esp, fallback, nvram, fstab, lamboot or bootloader. A comma\-separated list or a repeated flag adds categories
+.TP
+.B \-\-finding ID
+Only the steps that remediate this finding id; an unknown id exits 1
+.TP
+.B \-\-reset\-counter
+Clear LamBoot\(aqs crash counter and state, even below the crash\-loop threshold, and do nothing else
+.TP
+.B \-\-interactive
+Ask y or n before each step; not with \-\-auto
 .TP
 .B \-\-plan\-only
 Equivalent to \-\-dry\-run for this tool
@@ -78,7 +89,7 @@ sudo lamboot\-repair \-\-fix\-fstab \-\-auto
 .B NOTES
 .PP
 .RS 4
-Six\-phase flow: diagnose, plan, show, confirm, execute, verify. Each plan step has a risk tier. Destructive steps always require typed \'yes\' confirmation regardless of \-\-auto. Offline NVRAM operations deferred to v0.3+.
+Six\-phase flow: diagnose, plan, show, confirm, execute, verify. Each plan step has a risk tier. A backup of every file a step may change is taken before the first change; a backup that can\(aqt be made ends the run. Steps run as argument lists, never through a shell. The ESP is never checked while it is mounted read\-write (the kernel\(aqs dirty bit looks like damage). A filesystem check of a mounted read\-only ESP unmounts it only when you pass \-\-auto or \-\-yes or type the word \(aqunmount\(aq, then remounts it with the options it had; if the remount fails the run stops and says the ESP is unmounted. Under Secure Boot, or where a shim is on the ESP, the fallback loader is restored as shim with the files shim needs, never as a bare LamBoot; when that can\(aqt be done the step is refused with the reason. Offline NVRAM repair edits a VARS file, or the device that holds one, through virt\-fw\-vars. Offline BLS regeneration runs the guest\(aqs kernel\-install in a bubblewrap sandbox, or a host\-side writer that runs no guest code, and only entries that pass the validator are copied to the ESP.
 .RE
 .PP
 .B OFFLINE:
@@ -96,52 +107,317 @@ lamboot\-diagnose, lamboot\-esp, lamboot\-migrate, lamboot\-doctor
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-repair/
 .UE
 .RE
 .PP
+.SS run
+.PP
+.I Run the repair (the default action), optionally scoped to a category or one finding
+.PP
+.B Category:
+Repair
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-repair run [\-\-category CAT ...] [\-\-finding ID] [\-\-interactive] [\-\-auto] [\-\-yes] [\-\-dry\-run] [\-\-backup\-dir DIR]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-category CAT
+Only the steps of this category: esp, fallback, nvram, fstab, lamboot or bootloader (the fallback loader and the boot entries). A comma\-separated list or a repeated flag adds categories
+.TP
+.B \-\-finding ID
+Only the steps that remediate this finding (a lamboot\-repair id, or the esp.* and vm.* ids that lamboot\-esp and lamboot\-diagnose emit). An unknown id exits 1
+.TP
+.B \-\-interactive
+Ask y or n before each step; a step that needs a typed word still needs it. Not with \-\-auto
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-repair run \-\-category esp
+sudo lamboot\-repair run \-\-finding repair.fallback.missing \-\-auto \-\-yes
+sudo lamboot\-repair run \-\-interactive
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Same as running lamboot\-repair with no subcommand. Confirmation stays: \-\-auto \-\-yes applies safe and moderate steps and never silently. A run that changes the ESP saves the ESP\(aqs tree first, so lamboot\-repair rollback can restore it.
+.RE
+.PP
+.B OFFLINE:
+Yes \- supports \fB\-\-offline\fR \fIDISK\fR
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+preview, rollback, repair
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-repair/
+.UE
+.RE
+.PP
+.SS preview
+.PP
+.I Show what a repair would do and change nothing
+.PP
+.B Category:
+Repair
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-repair preview [\-\-category CAT ...] [\-\-finding ID] [\-\-offline DISK] [\-\-json]
+.fi
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-repair preview
+sudo lamboot\-repair preview \-\-category esp \-\-json
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+The same as \-\-plan\-only. With \-\-offline, the chosen BLS engine runs into a private staging directory and lists the entries it would write.
+.RE
+.PP
+.B OFFLINE:
+Yes \- supports \fB\-\-offline\fR \fIDISK\fR
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+run, rollback
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-repair/
+.UE
+.RE
+.PP
+.SS rollback
+.PP
+.I Undo the last repair run (or the one named) from its backup
+.PP
+.B Category:
+Repair
+.br
+.B Maturity:
+stable
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-repair rollback [ID] [\-\-dry\-run] [\-\-yes] [\-\-prune] [\-\-restore\-image] [\-\-backup\-dir DIR]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B ID
+The run id of a repair backup (the last part of lamboot\-repair\-ID), or the backup directory. Default: the newest repair backup
+.TP
+.B \-\-prune
+Also remove files that exist on the ESP now and weren\(aqt in the saved tree
+.TP
+.B \-\-restore\-image
+Also undo the filesystem repair: overwrite the ESP partition with the image saved before fsck.fat ran. Everything written to the ESP since is discarded. Asks for the word overwrite, which no flag answers
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-repair rollback \-\-dry\-run
+sudo lamboot\-repair rollback \-\-yes
+sudo lamboot\-repair rollback \-\-restore\-image
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Restores the saved files, the saved ESP tree and, when the run changed firmware variables, the boot entries it created and the BootOrder it found. Files the run created are removed only when they\(aqre in the run\(aqs own list. The backup is checked before anything changes, and the state before the rollback is saved too. A run that repaired the filesystem also saved an image of the partition; rollback says that the repair is not undone unless \-\-restore\-image is given, which needs the same partition (size and PARTUUID) and unmounts it for the write. The image stays in the run\(aqs backup directory and follows the backup store\(aqs rules.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+run, lamboot\-backup
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-repair/
+.UE
+.RE
+.PP
+.SH OPTIONS
+Each option is listed once. A subcommand's own entry above shows the options it takes.
+.TP
+.B \-\-offline DISK
+Operate on unmounted disk or image. A root filesystem inside LVM or encryption isn\(aqt opened, and what needs it is reported as not checked. It writes boot entries and the boot order; a missing fallback loader, a missing fstab line and a damaged ESP filesystem are repaired on the system itself, not offline
+.TP
+.B \-\-nvram VARS
+With \-\-offline, the guest\(aqs OVMF VARS file to inspect and repair, or the block device that holds it (a zvol): a device is copied out to be read, changed on a copy and written back in place after a backup, then read back
+.TP
+.B \-\-regen MODE
+Offline BLS regeneration engine: auto/sandbox/writer (default: auto). auto runs the guest\(aqs kernel\-install in a bubblewrap sandbox when bwrap 0.8.0 or newer and user namespaces are available, and the host\-side writer otherwise; sandbox never falls back; writer runs no guest code. No mode runs guest code outside the sandbox. A preview (\-\-dry\-run, \-\-plan\-only) runs the chosen engine into a private staging directory and writes nothing on the guest
+.TP
+.B \-\-auto
+Execute without interactive confirmation, including the step that unmounts the ESP for a filesystem check (\-\-yes and the typed word \(aqunmount\(aq answer it too); a plan with a destructive step always needs a typed yes
+.TP
+.B \-\-risk\-limit LEVEL
+safe/moderate/destructive (default: moderate)
+.TP
+.B \-\-fix\-fstab
+Only run fstab\-repair actions (the same as \-\-category fstab)
+.TP
+.B \-\-category CAT
+Only the steps of this category: esp, fallback, nvram, fstab, lamboot or bootloader. A comma\-separated list or a repeated flag adds categories
+.br
+Taken by: repair, run.
+.TP
+.B \-\-finding ID
+Only the steps that remediate this finding id; an unknown id exits 1
+.br
+Taken by: repair, run.
+.TP
+.B \-\-reset\-counter
+Clear LamBoot\(aqs crash counter and state, even below the crash\-loop threshold, and do nothing else
+.TP
+.B \-\-interactive
+Ask y or n before each step; not with \-\-auto
+.br
+Taken by: repair, run.
+.TP
+.B \-\-plan\-only
+Equivalent to \-\-dry\-run for this tool
+.TP
+.B \-\-prune
+Also remove files that exist on the ESP now and weren\(aqt in the saved tree
+.TP
+.B \-\-restore\-image
+Also undo the filesystem repair: overwrite the ESP partition with the image saved before fsck.fat ran. Everything written to the ESP since is discarded. Asks for the word overwrite, which no flag answers
+.SH EXAMPLES
+.SS repair
+.nf
+sudo lamboot\-repair
+sudo lamboot\-repair \-\-dry\-run
+sudo lamboot\-repair \-\-auto \-\-yes
+sudo lamboot\-repair \-\-offline /dev/pve/vm\-201\-disk\-1
+sudo lamboot\-repair \-\-fix\-fstab \-\-auto
+.fi
+.SS run
+.nf
+sudo lamboot\-repair run \-\-category esp
+sudo lamboot\-repair run \-\-finding repair.fallback.missing \-\-auto \-\-yes
+sudo lamboot\-repair run \-\-interactive
+.fi
+.SS preview
+.nf
+sudo lamboot\-repair preview
+sudo lamboot\-repair preview \-\-category esp \-\-json
+.fi
+.SS rollback
+.nf
+sudo lamboot\-repair rollback \-\-dry\-run
+sudo lamboot\-repair rollback \-\-yes
+sudo lamboot\-repair rollback \-\-restore\-image
+.fi
 .SH GLOBAL FLAGS
 Every subcommand accepts these universal flags (documented in
 .BR lamboot-tools (7)):
 .TP
-.BR \-\-help ", " \-h
-Show inline help
+.B \-\-help, \-h
+Show this help
 .TP
 .B \-\-version
-Print tool and toolkit version
+Print tool + toolkit version
 .TP
 .B \-\-json
-Emit unified JSON output (schema v1)
+Emit unified JSON output
 .TP
-.B \-\-json-schema
+.B \-\-json\-schema
 Print the JSON schema this tool emits
 .TP
-.BR \-\-verbose ", " \-v
-Informational output beyond the default
+.B \-\-verbose, \-v
+Informational output beyond default
 .TP
-.BR \-\-quiet ", " \-q
+.B \-\-quiet, \-q
 Only warnings and errors
 .TP
-.B \-\-no-color
-Disable ANSI color (auto on non-TTY)
+.B \-\-no\-color
+Disable ANSI color (auto on non\-TTY)
 .TP
-.B \-\-dry-run
+.B \-\-dry\-run
 Print planned actions without executing
 .TP
-.BR \-\-yes ", " \-y
-Answer yes to interactive prompts
-.TP
-.B \-\-force
-Skip safety checks (per-subcommand semantics)
+.B \-\-yes, \-y
+Answer the confirmation of the operation you named
 .TP
 .B \-\-auto
-Non-interactive full automation (implies \fB\-\-yes\fR)
+Run routine steps unattended; it doesn\(aqt answer that confirmation unless the command says so
 .TP
-.BI \-\-offline " DISK"
-Operate on an unmounted disk or image
+.B \-\-force
+Answer routine questions (see each command for what else it does)
 .TP
-.B \-\-suggest-next-command
-Print the recommended follow-up command
+.B \-\-offline DISK
+Operate on an unmounted disk or image, where a command has an offline form. A VM\(aqs disk needs the VM off, on every node of a cluster
+.TP
+.B \-\-backup\-dir DIR
+Where backups go, for commands that make one
+.TP
+.B \-\-with\-remediation
+Show the full remediation of each finding
+.TP
+.B \-\-suggest\-next\-command
+Print the recommended follow\-up command (changes nothing)
 .SH EXIT STATUS
 .TP
 .B 0
@@ -167,6 +443,12 @@ Operation does not apply to this system
 .TP
 .B 7
 Required tool or capability is missing
+.TP
+.B 8
+Another lamboot run holds the lock
+.TP
+.B 127
+The shared library couldn't be loaded
 .SH FILES
 .TP
 .I /usr/lib/lamboot-tools/lamboot-toolkit-lib.sh

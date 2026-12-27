@@ -1,8 +1,7 @@
-.\" lamboot-signing-keys(1) — auto-generated from help registry
-.\" Source: tools/lamboot-signing-keys
-.\" Generated: 2026-12-02T15:07:57Z
-.\" DO NOT EDIT — regenerate via `make man` or `scripts/registry-to-man`.
-.TH "LAMBOOT-SIGNING-KEYS" "1" "2026-12-02" "lamboot-signing-keys 0.7.2" "lamboot-tools"
+.\" lamboot-signing-keys(1): auto-generated from help registry
+.\" Source: the help registry of lamboot-signing-keys
+.\" DO NOT EDIT: regenerate via `make man` or `scripts/registry-to-man`.
+.TH "LAMBOOT-SIGNING-KEYS" "1" "2026-12-27" "lamboot-signing-keys 0.8.0" "lamboot-tools"
 .SH NAME
 lamboot-signing-keys \- part of the lamboot-tools suite
 .SH SYNOPSIS
@@ -33,7 +32,7 @@ experimental
 .PP
 .RS 4
 .nf
-lamboot\-signing\-keys generate [\-\-type db|kek|pk] [\-\-size N] [\-\-cn NAME] [\-\-days N] [\-\-output PREFIX]
+lamboot\-signing\-keys generate [\-\-type db|kek|pk] [\-\-size 2048|4096] [\-\-cn NAME] [\-\-org NAME] [\-\-days N] [\-\-output PREFIX | \-\-output\-dir DIR] [\-\-passphrase SOURCE] [\-\-mode user|release\-eng] [\-\-force\-4096] [\-\-set]
 .fi
 .RE
 .PP
@@ -41,17 +40,11 @@ lamboot\-signing\-keys generate [\-\-type db|kek|pk] [\-\-size N] [\-\-cn NAME] 
 .PP
 .RS 4
 .TP
-.B \-\-type db
-\-\-type db
-.TP
-.B kek
-kek
-.TP
-.B pk
-Key role (default: db)
+.B \-\-type NAME
+Key role: db, kek or pk (default: db)
 .TP
 .B \-\-size N
-RSA key size (default: 2048 for db, 4096 for pk/kek)
+RSA key size, 2048 or 4096 (default: 2048 for db, 4096 for pk/kek)
 .TP
 .B \-\-cn NAME
 Subject CommonName
@@ -59,18 +52,40 @@ Subject CommonName
 .B \-\-days N
 Validity (default: 1095 for db, 3650 for pk/kek)
 .TP
+.B \-\-org NAME
+The subject\(aqs organization (O=); the CommonName stays \-\-cn
+.TP
 .B \-\-output PREFIX
 Output prefix; produces PREFIX.key + PREFIX.crt + PREFIX.der (default: ./<type>)
 .TP
+.B \-\-output\-dir DIR
+Put TYPE.key, TYPE.crt and TYPE.der in DIR (refused when DIR is open to group or others: a key directory is 0700, for example /etc/lamboot/keys)
+.TP
+.B \-\-set
+Generate the whole PK, KEK and db set (the same as generate\-hierarchy; the files are PK.key, PK.crt, PK.der, KEK.* and db.*)
+.TP
 .B \-\-force\-4096
-Override RSA\-2048 constraint for db (dangerous; shim freezes per Debian #1013320)
+Override RSA\-2048 constraint for db and MOK enrollment (dangerous; shim freezes per Debian #1013320)
+.TP
+.B \-\-passphrase SOURCE
+How the key\(aqs passphrase is supplied: prompt (default; needs a terminal on standard input, and \-\-yes or \-\-auto refuse it), file:PATH, fd:N or env:VAR (the weakest: visible in /proc/PID/environ). A literal passphrase is refused
+.TP
+.B \-\-passphrase\-file PATH
+The same as \-\-passphrase file:PATH
+.TP
+.B \-\-mode NAME
+user or release\-eng. user keeps keys under ~/.local/share/lamboot/keys, release\-eng under ./keys\-gen; with no flag the subcommand decides and ./TYPE is the default
+.TP
+.B \-\-force
+Move existing key files aside with a timestamp instead of refusing (exit 4)
 .RE
 .PP
 .B EXAMPLES
 .PP
 .RS 4
 .nf
-lamboot\-signing\-keys generate \-\-type db \-\-cn \'My db Key 2026\'
+lamboot\-signing\-keys generate \-\-type db \-\-cn \(aqMy db Key 2026\(aq
+lamboot\-signing\-keys generate \-\-type db \-\-passphrase file:/root/db.pass
 lamboot\-signing\-keys generate \-\-type pk \-\-output /tmp/mypk
 .fi
 .RE
@@ -78,7 +93,7 @@ lamboot\-signing\-keys generate \-\-type pk \-\-output /tmp/mypk
 .B NOTES
 .PP
 .RS 4
-RSA\-2048 is enforced for db keys because Debian bug #1013320 causes shim to freeze verifying RSA\-4096 MOK certs. RSA\-4096 is safe for PK/KEK. Private key is 0600; cert is 0644.
+RSA\-2048 is enforced for db keys because Debian bug #1013320 causes shim to freeze verifying RSA\-4096 MOK certs. RSA\-4096 is safe for PK/KEK. Private key is 0600 (AES\-256 encrypted); cert is 0644. Refuses to overwrite existing .key, .crt or .der files (exit 4; \-\-force renames them aside with a timestamp). The passphrase never appears on a command line.
 .RE
 .PP
 .B OFFLINE:
@@ -96,7 +111,7 @@ inspect, mok\-enroll, status
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-signing-keys/
 .UE
 .RE
 .PP
@@ -114,7 +129,7 @@ experimental
 .PP
 .RS 4
 .nf
-lamboot\-signing\-keys rotate TYPE \-\-old\-key K \-\-old\-cert C [\-\-new\-cn NAME] [\-\-parent\-key K \-\-parent\-cert C] [\-\-output\-dir DIR]
+lamboot\-signing\-keys rotate TYPE \-\-old\-key K \-\-old\-cert C [\-\-new\-cn NAME] [\-\-parent\-key K \-\-parent\-cert C] [\-\-output\-dir DIR] [\-\-passphrase SOURCE]
 .fi
 .RE
 .PP
@@ -123,13 +138,7 @@ lamboot\-signing\-keys rotate TYPE \-\-old\-key K \-\-old\-cert C [\-\-new\-cn N
 .RS 4
 .TP
 .B TYPE
-db 
-.TP
-.B  kek 
- kek 
-.TP
-.B  pk
- pk
+db / kek / pk
 .TP
 .B \-\-old\-key PATH
 Existing private key being rotated
@@ -138,7 +147,7 @@ Existing private key being rotated
 Existing cert being rotated
 .TP
 .B \-\-new\-cn NAME
-CN for the new cert (default: inherits old CN with \'\-rotated\-YYYYMMDD\' suffix)
+CN for the new cert (default: inherits old CN with \(aq\-rotated\-YYYYMMDD\(aq suffix)
 .TP
 .B \-\-parent\-key PATH
 Parent private key for cross\-sign (KEK for db rotation, PK for KEK rotation). Optional; if absent, rotation produces a self\-signed new cert and emits a warning.
@@ -154,16 +163,16 @@ Rotation artifacts directory (default: ./rotation\-TYPE\-YYYYMMDD\-HHMMSS)
 .PP
 .RS 4
 .nf
-sudo lamboot\-signing\-keys rotate db \-\-old\-key keys/db.key \-\-old\-cert keys/db.crt \-\-parent\-key keys/kek.key \-\-parent\-cert keys/kek.crt
-sudo lamboot\-signing\-keys rotate kek \-\-old\-key keys/kek.key \-\-old\-cert keys/kek.crt \-\-parent\-key keys/pk.key \-\-parent\-cert keys/pk.crt
-sudo lamboot\-signing\-keys rotate pk \-\-old\-key keys/pk.key \-\-old\-cert keys/pk.crt
+lamboot\-signing\-keys rotate db \-\-old\-key keys/db.key \-\-old\-cert keys/db.crt \-\-parent\-key keys/kek.key \-\-parent\-cert keys/kek.crt
+lamboot\-signing\-keys rotate kek \-\-old\-key keys/kek.key \-\-old\-cert keys/kek.crt \-\-parent\-key keys/pk.key \-\-parent\-cert keys/pk.crt
+lamboot\-signing\-keys rotate pk \-\-old\-key keys/pk.key \-\-old\-cert keys/pk.crt
 .fi
 .RE
 .PP
 .B NOTES
 .PP
 .RS 4
-Generates a new keypair with the same RSA size + validity defaults as generate, then cross\-signs the new cert with the parent key (db←KEK, KEK←PK, PK←self). Produces a timestamped rotation directory containing old + new keypairs, a transition manifest, and re\-enrollment instructions. Both old and new keys remain valid during the transition window; stragglers can be re\-signed with either old or new db until distribution completes. See KEY\-GENERATION.md §6.1.
+Generates a new keypair with the same RSA size + validity defaults as generate, then cross\-signs the new cert with the parent key (db←KEK, KEK←PK, PK←self). Produces a timestamped rotation directory containing old + new keypairs, a transition manifest, and re\-enrollment instructions. Both old and new keys remain valid during the transition window; stragglers can be re\-signed with either old or new db until distribution completes. See KEY\-GENERATION.md §6.1. Needs no root: it only writes the rotation directory. \-\-passphrase protects the new key; an encrypted old or parent key asks for its passphrase on the terminal.
 .RE
 .PP
 .B OFFLINE:
@@ -181,7 +190,7 @@ generate, generate\-hierarchy, mok\-enroll
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-signing-keys/
 .UE
 .RE
 .PP
@@ -199,7 +208,7 @@ experimental
 .PP
 .RS 4
 .nf
-lamboot\-signing\-keys inspect KEYFILE_OR_CERT [\-\-json]
+lamboot\-signing\-keys inspect KEYFILE_OR_CERT [\-\-passphrase SOURCE] [\-\-json]
 .fi
 .RE
 .PP
@@ -209,6 +218,9 @@ lamboot\-signing\-keys inspect KEYFILE_OR_CERT [\-\-json]
 .TP
 .B KEYFILE_OR_CERT
 Path to .key, .crt, .der, or .pem
+.TP
+.B \-\-passphrase SOURCE
+Read the size of an encrypted private key: file:PATH, fd:N or env:VAR (without it the key is reported as encrypted)
 .RE
 .PP
 .B EXAMPLES
@@ -223,7 +235,7 @@ lamboot\-signing\-keys inspect myKey.der \-\-json
 .B NOTES
 .PP
 .RS 4
-Parses via openssl. Warns on RSA\-4096 leaf certs, expiring certs (<90 days), or inconsistent CA flags.
+Parses via openssl. Warns on RSA\-4096 leaf certs, expiring certs (<90 days), and inconsistent CA flags (CA:TRUE without keyCertSign, or keyCertSign on a CA:FALSE cert). An expired certificate is an error finding and exits 2. An encrypted private key is recognized; \-\-passphrase SOURCE reads its size.
 .RE
 .PP
 .B OFFLINE:
@@ -241,13 +253,13 @@ generate
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-signing-keys/
 .UE
 .RE
 .PP
 .SS status
 .PP
-.I Show current Secure Boot state + enrolled certs
+.I Show current Secure Boot state, firmware key databases and MOK certs
 .PP
 .B Category:
 Keys
@@ -259,8 +271,22 @@ experimental
 .PP
 .RS 4
 .nf
-lamboot\-signing\-keys status [\-\-json]
+lamboot\-signing\-keys status [\-\-cert CERT] [\-\-offline DISK [\-\-vars\-file FILE]] [\-\-json]
 .fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-cert CERT
+Also say whether this certificate is enrolled in MOK, staged for the next boot, or neither, from mokutil\(aqs lists (the check after the MokManager reboot; reading them may need root)
+.TP
+.B \-\-offline DISK
+Read the state of an unmounted disk or image: its ESP binaries\(aq signatures and, with \-\-vars\-file, its variable store (needs root)
+.TP
+.B \-\-vars\-file FILE
+The guest\(aqs OVMF_VARS image, for PK, KEK, db, dbx and Setup Mode facts (with \-\-offline)
 .RE
 .PP
 .B EXAMPLES
@@ -275,11 +301,11 @@ sudo lamboot\-signing\-keys status
 .B NOTES
 .PP
 .RS 4
-Reads /sys/firmware/efi/efivars/{SecureBoot,SetupMode,AuditMode}\-*. Runs mokutil \-\-list\-enrolled if available.
+Reads /sys/firmware/efi/efivars/{SecureBoot,SetupMode,AuditMode}\-* and the PK, KEK, db and dbx signature lists, with each certificate\(aqs subject and end date, a count of hashes, and which Microsoft 2023 certificates are present. Counts the MOK list with mokutil if available (an empty list is normal when the machine booted without shim). Shows the effective \-\-mode as the tool mode, apart from the firmware mode. With \-\-offline it reads the disk\(aqs ESP and the \-\-vars\-file image instead and touches nothing of the running host\(aqs firmware.
 .RE
 .PP
 .B OFFLINE:
-No \- requires online system
+Yes \- supports \fB\-\-offline\fR \fIDISK\fR
 .br
 .B PRIVILEGE:
 Runs unprivileged
@@ -293,7 +319,7 @@ mok\-list, mok\-enroll
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-signing-keys/
 .UE
 .RE
 .PP
@@ -311,7 +337,7 @@ experimental
 .PP
 .RS 4
 .nf
-lamboot\-signing\-keys mok\-enroll CERT
+lamboot\-signing\-keys mok\-enroll CERT [\-\-force\-4096]
 .fi
 .RE
 .PP
@@ -334,7 +360,7 @@ sudo lamboot\-signing\-keys mok\-enroll /etc/keys/db.der
 .B NOTES
 .PP
 .RS 4
-Wraps mokutil \-\-import. Prompts for one\-time enrollment password. Reboot required to complete via MokManager.
+Wraps mokutil \-\-import. Reads the certificate in DER or PEM form and refuses anything shim\(aqs MOK database can\(aqt take (RSA above 2048, a non\-RSA key, or a file that isn\(aqt a certificate) with exit 4 unless \-\-force\-4096. Prompts for one\-time enrollment password. Reboot required to complete via MokManager.
 .RE
 .PP
 .B OFFLINE:
@@ -352,7 +378,7 @@ mok\-list, mok\-delete, generate
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-signing-keys/
 .UE
 .RE
 .PP
@@ -403,7 +429,7 @@ mok\-enroll
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-signing-keys/
 .UE
 .RE
 .PP
@@ -444,7 +470,7 @@ sudo lamboot\-signing\-keys mok\-delete /etc/keys/db.der
 .B NOTES
 .PP
 .RS 4
-Wraps mokutil \-\-delete. Reboot required.
+Wraps mokutil \-\-delete. Asks before it stages anything: \-\-yes answers (\-\-auto and \-\-force alone don\(aqt), or type the word delete. mokutil then asks for its own one\-time password. Reboot required.
 .RE
 .PP
 .B OFFLINE:
@@ -462,7 +488,7 @@ mok\-enroll
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-signing-keys/
 .UE
 .RE
 .PP
@@ -480,7 +506,7 @@ experimental
 .PP
 .RS 4
 .nf
-lamboot\-signing\-keys ovmf\-vars OUTPUT.fd \-\-cert CERT
+lamboot\-signing\-keys ovmf\-vars OUTPUT.fd \-\-cert CERT [\-\-template FILE]
 .fi
 .RE
 .PP
@@ -492,7 +518,10 @@ lamboot\-signing\-keys ovmf\-vars OUTPUT.fd \-\-cert CERT
 Output OVMF vars file
 .TP
 .B \-\-cert PATH
-Certificate to embed in db
+Certificate to embed in db (DER or PEM)
+.TP
+.B \-\-template FILE
+OVMF_VARS template (default: the first stock template found)
 .RE
 .PP
 .B EXAMPLES
@@ -506,7 +535,7 @@ sudo lamboot\-signing\-keys ovmf\-vars OVMF_VARS_custom.fd \-\-cert /etc/keys/db
 .B NOTES
 .PP
 .RS 4
-Wraps virt\-fw\-vars. Consumes stock OVMF_VARS_4M.ms.fd template. Used for Proxmox Config 4 per OVMF\-VARS\-PROXMOX.md.
+Wraps virt\-fw\-vars \-\-add\-db OWNER_GUID CERT (owner 4c414d42\-4f4f\-5400\-0000\-000000000001). Consumes stock OVMF_VARS_4M.ms.fd template. The output is built under a temporary name, read back, and renamed, so a failure never leaves a stock template that looks finished. Use it to give a Proxmox VM a db that already trusts the certificate that signs LamBoot.
 .RE
 .PP
 .B OFFLINE:
@@ -524,7 +553,7 @@ generate, lamboot\-pve\-ovmf\-vars
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-signing-keys/
 .UE
 .RE
 .PP
@@ -542,7 +571,7 @@ experimental
 .PP
 .RS 4
 .nf
-lamboot\-signing\-keys generate\-hierarchy [\-\-output\-dir DIR] [\-\-cn\-prefix NAME]
+lamboot\-signing\-keys generate\-hierarchy [\-\-output\-dir DIR] [\-\-cn\-prefix NAME] [\-\-org NAME] [\-\-passphrase SOURCE]
 .fi
 .RE
 .PP
@@ -552,6 +581,21 @@ lamboot\-signing\-keys generate\-hierarchy [\-\-output\-dir DIR] [\-\-cn\-prefix
 .TP
 .B \-\-output\-dir DIR
 Output directory (default: ./keys\-gen/)
+.TP
+.B \-\-cn\-prefix NAME
+Prefix of the three subject names (default: LamBoot)
+.TP
+.B \-\-org NAME
+The subjects\(aq organization (O=)
+.TP
+.B \-\-passphrase SOURCE
+prompt (asks three times, the default; needs a terminal on standard input, and \-\-yes or \-\-auto refuse it), file:DIR/ (reads pk.pass, kek.pass and db.pass, each mode 0600) or fd:N (three lines: PK, KEK, db). env:VAR holds one passphrase and is refused here
+.TP
+.B \-\-passphrase\-file DIR/
+The same as \-\-passphrase file:DIR/
+.TP
+.B \-\-force
+Move existing PK, KEK and db files aside with a timestamp instead of refusing (exit 4)
 .RE
 .PP
 .B EXAMPLES
@@ -565,7 +609,7 @@ lamboot\-signing\-keys generate\-hierarchy \-\-output\-dir ./keys\-gen/
 .B NOTES
 .PP
 .RS 4
-Produces PK (RSA 4096, CA:TRUE, 10y), KEK (RSA 4096, CA:TRUE, 10y), db (RSA 2048, CA:FALSE, codeSigning, 3y) per ~/lamboot\-dev/docs/KEY\-GENERATION.md §3. Prompts for three passphrases.
+Produces PK (RSA 4096, CA:TRUE, 10y), KEK (RSA 4096, CA:TRUE, 10y), db (RSA 2048, CA:FALSE, codeSigning, 3y) as the release\-engineering hierarchy. Takes three distinct passphrases. Refuses to run when any of PK, KEK or db already has a .key, .crt or .der in the directory (exit 4, naming the files; \-\-force renames them aside with a timestamp).
 .RE
 .PP
 .B OFFLINE:
@@ -583,7 +627,7 @@ generate, sign\-binary
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-signing-keys/
 .UE
 .RE
 .PP
@@ -601,13 +645,25 @@ experimental
 .PP
 .RS 4
 .nf
-lamboot\-signing\-keys sign\-binary BINARY \-\-key KEY \-\-cert CERT [\-\-output OUT] [\-\-sbat CSV|\-\-sbat\-file PATH|\-\-no\-sbat]
+lamboot\-signing\-keys sign\-binary BINARY \-\-key KEY \-\-cert CERT [\-\-output OUT] [\-\-passphrase SOURCE] [\-\-sbat CSV|\-\-sbat\-file PATH|\-\-no\-sbat] [\-\-engine NAME \-\-key\-uri URI]
 .fi
 .RE
 .PP
 .B ARGUMENTS
 .PP
 .RS 4
+.TP
+.B \-\-passphrase SOURCE
+Unlock an encrypted key without a terminal: prompt (default; needs a terminal on standard input, and \-\-yes or \-\-auto refuse it), file:PATH, fd:N or env:VAR. The key is decrypted into a private directory that is shredded on every exit
+.TP
+.B \-\-passphrase\-file PATH
+The same as \-\-passphrase file:PATH
+.TP
+.B \-\-engine NAME
+Hand sbsign an OpenSSL engine (a token) and \-\-key\-uri URI instead of \-\-key. Passed through as sbsign \-\-engine NAME \-\-key URI; no vendor\-specific code, not lab\-verified
+.TP
+.B \-\-key\-uri URI
+The engine\(aqs name for the key, used with \-\-engine in place of \-\-key
 .TP
 .B BINARY
 File to sign
@@ -640,7 +696,7 @@ lamboot\-signing\-keys sign\-binary dist/lambootx64.efi \-\-key keys/db.key \-\-
 .B NOTES
 .PP
 .RS 4
-Injects a .sbat PE section before sbsign if not present. Resolution order: \-\-sbat\-file > \-\-sbat > /etc/lamboot/sbat.csv > built\-in default. Uses objcopy \-\-add\-section .sbat=PATH with appropriate flags. SBAT format per https://github.com/rhboot/shim/blob/main/SBAT.md. Pass \-\-no\-sbat to skip injection entirely (e.g. when binary already has .sbat).
+An unencrypted key must be mode 0600 or 0400 or the run is refused (exit 4). A binary that already has a .sbat section with a lower generation than the \-\-sbat\-file or \-\-sbat data asks for is refused (exit 4): rebuild it first. Injects a .sbat PE section before sbsign if not present. Resolution order: \-\-sbat\-file > \-\-sbat > /etc/lamboot/sbat.csv > built\-in default. Uses objcopy \-\-add\-section .sbat=PATH with appropriate flags. SBAT format per https://github.com/rhboot/shim/blob/main/SBAT.md. Pass \-\-no\-sbat to skip injection entirely (e.g. when binary already has .sbat). Signs into a temporary file and renames it; the file it replaces is backed up first. An encrypted key is decrypted only into a private directory (0700, removed and shredded on every exit), never next to the key.
 .RE
 .PP
 .B OFFLINE:
@@ -658,52 +714,679 @@ generate\-hierarchy, lamboot\-uki\-build
 .B DOCUMENTATION URL
 .PP
 .RS 4
-.UR https://github.com/lamco-admin/lamboot-tools
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-signing-keys/
 .UE
 .RE
 .PP
+.SS export
+.B Aliases:
+export\-for\-firmware
+.PP
+.PP
+.I Write the public side of a key set for a firmware setup screen
+.PP
+.B Category:
+Keys
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-signing\-keys export [\-\-keys\-dir DIR] [\-\-output\-dir DIR] [\-\-type db|kek|pk|all] [\-\-format der,pem,esl,auth|all]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-keys\-dir DIR
+Where PK.crt, KEK.crt and db.crt are (default ./keys\-gen)
+.TP
+.B \-\-dir DIR
+The same as \-\-keys\-dir
+.TP
+.B \-\-output\-dir DIR
+Where the export goes (default ./lamboot\-export)
+.TP
+.B \-\-type NAME
+db, kek, pk or all (default all)
+.TP
+.B \-\-format LIST
+der, pem, esl (a signature list, through virt\-fw\-sigdb) and auth (a signed variable update, through efitools), comma\-separated or all (default der,pem,esl)
+.TP
+.B \-\-force
+Move an existing file of the export aside with a timestamp instead of refusing
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-signing\-keys export \-\-keys\-dir /etc/lamboot/keys \-\-output\-dir /media/usb/lamboot
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Public material only: no private key is ever written, and the finished directory is scanned for one before the command succeeds. SHA256SUMS lists every file and the certificate fingerprints are in the JSON. A signed .auth file is signed by the key above it in the chain (PK signs PK and KEK, KEK signs db); when that key is missing the command says which. No firmware variable is touched: load the files through the firmware\(aqs own setup screen. Existing files are never overwritten without \-\-force.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+generate\-hierarchy, ovmf\-vars
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-signing-keys/
+.UE
+.RE
+.PP
+.SS enroll
+.PP
+.I Enroll a certificate as a Machine Owner Key (the same as mok\-enroll)
+.PP
+.B Category:
+User MOK
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-signing\-keys enroll CERT [\-\-force\-4096]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B CERT
+Path to the certificate (.der or .crt)
+.TP
+.B \-\-setup\-mode
+Enroll PK, KEK and db in firmware Setup Mode. Not built: planned for 0.12.0, and asking for it is refused with exit 6
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-signing\-keys enroll /etc/lamboot/keys/db.der
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Without \-\-setup\-mode this is mok\-enroll with the same checks and the same one\-time password prompt. It writes no firmware variable of its own: shim\(aqs MokManager does the enrollment after the reboot.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+mok\-enroll, mok\-enrollment\-wizard, export
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-signing-keys/
+.UE
+.RE
+.PP
+.SS backup
+.PP
+.I Copy a key directory into an encrypted archive
+.PP
+.B Category:
+Keys
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-signing\-keys backup \-\-output FILE [\-\-keys\-dir DIR] [\-\-passphrase SOURCE]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-output FILE
+The archive to write (never overwritten; mode 0600; a .sha256 file goes next to it)
+.TP
+.B \-\-keys\-dir DIR
+The key directory (default ./keys\-gen)
+.TP
+.B \-\-passphrase SOURCE
+prompt (asks twice; needs a terminal on standard input, and \-\-yes or \-\-auto refuse it), file:PATH, fd:N or env:VAR; it reaches gpg only as a file in the private directory
+.TP
+.B \-\-passphrase\-file PATH
+The same as \-\-passphrase file:PATH
+.TP
+.B \-\-dir DIR
+The same as \-\-keys\-dir
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-signing\-keys backup \-\-keys\-dir /etc/lamboot/keys \-\-output /media/usb/keys.tar.gpg \-\-passphrase file:/root/backup.pass
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+A tar of the directory, encrypted with gpg\(aqs symmetric AES\-256. The PK ties a machine to its keys, so a copy kept apart from the machine and its passphrase is what recovers it.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+restore\-backup
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-signing-keys/
+.UE
+.RE
+.PP
+.SS restore\-backup
+.PP
+.I Restore a key directory from an encrypted archive
+.PP
+.B Category:
+Keys
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-signing\-keys restore\-backup ARCHIVE \-\-keys\-dir DIR [\-\-passphrase SOURCE] [\-\-force]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B ARCHIVE
+The archive made by backup
+.TP
+.B \-\-keys\-dir DIR
+Where the keys go (created 0700)
+.TP
+.B \-\-dir DIR
+The same as \-\-keys\-dir
+.TP
+.B \-\-passphrase SOURCE
+The archive\(aqs passphrase: prompt (needs a terminal on standard input, and \-\-yes or \-\-auto refuse it), file:PATH, fd:N or env:VAR
+.TP
+.B \-\-passphrase\-file PATH
+The same as \-\-passphrase file:PATH
+.TP
+.B \-\-force
+Move each existing file aside with a timestamp instead of refusing (exit 4)
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-signing\-keys restore\-backup keys.tar.gpg \-\-keys\-dir /etc/lamboot/keys
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Refuses to overwrite an existing file (exit 4) unless \-\-force, which moves each aside with a timestamp. A wrong passphrase is exit 1. An archive entry that leaves the directory is refused.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+backup
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-signing-keys/
+.UE
+.RE
+.PP
+.SS sbat\-bump
+.PP
+.I Raise the generation of an SBAT component and write shim\(aqs revocation text
+.PP
+.B Category:
+Release Eng
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-signing\-keys sbat\-bump \-\-sbat\-file sbat.csv [\-\-component NAME] [\-\-reason TEXT] [\-\-level\-out FILE]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-sbat\-file PATH
+The project\(aqs sbat.csv
+.TP
+.B \-\-component NAME
+Only this component (default: every component but the sbat header)
+.TP
+.B \-\-reason TEXT
+Why the generation is raised; it is shown in the finding the command prints
+.TP
+.B \-\-level\-out FILE
+Write the revocation text here (default: standard output)
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+lamboot\-signing\-keys sbat\-bump \-\-sbat\-file sbat.csv \-\-reason \(aqCVE\-2026\-0001\(aq \-\-level\-out sbat\-level.csv
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Increments the generation column in place (the file is backed up first) and writes the text shim\(aqs SbatPolicy takes: sbat,1,DATE then one COMPONENT,GENERATION line each. A file operation: no firmware variable is touched.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Runs unprivileged
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+sign\-binary
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-signing-keys/
+.UE
+.RE
+.PP
+.SS mok\-enrollment\-wizard
+.PP
+.I A guided MOK enrollment: key, import, what MokManager shows, confirmation
+.PP
+.B Category:
+User MOK
+.br
+.B Maturity:
+experimental
+.PP
+.B SYNTAX
+.PP
+.RS 4
+.nf
+lamboot\-signing\-keys mok\-enrollment\-wizard [\-\-cert CERT] [\-\-yes]
+.fi
+.RE
+.PP
+.B ARGUMENTS
+.PP
+.RS 4
+.TP
+.B \-\-cert CERT
+The certificate (default: the user\-mode db.der; the wizard offers to generate one)
+.TP
+.B \-\-yes
+Generate the key without asking when there is none; the new key\(aqs passphrase then needs \-\-passphrase file:PATH, fd:N or env:VAR, because nothing is asked on a terminal
+.RE
+.PP
+.B EXAMPLES
+.PP
+.RS 4
+.nf
+sudo lamboot\-signing\-keys mok\-enrollment\-wizard
+.fi
+.RE
+.PP
+.B NOTES
+.PP
+.RS 4
+Finds or makes the certificate, stages mokutil \-\-import (mokutil asks for the one\-time password itself; this tool never sees it and it is never on a command line), prints exactly what MokManager shows at the next boot and what to choose, and when run again after the reboot confirms the certificate is enrolled.
+.RE
+.PP
+.B OFFLINE:
+No \- requires online system
+.br
+.B PRIVILEGE:
+Requires root (sudo)
+.PP
+.B SEE ALSO
+.PP
+.RS 4
+mok\-enroll, mok\-list, status
+.RE
+.PP
+.B DOCUMENTATION URL
+.PP
+.RS 4
+.UR https://lamco.ai/products/lamboot-tools/tools/lamboot-signing-keys/
+.UE
+.RE
+.PP
+.SH OPTIONS
+Each option is listed once. A subcommand's own entry above shows the options it takes.
+.TP
+.B \-\-type NAME
+Key role: db, kek or pk (default: db)
+.br
+Taken by: generate, export.
+.TP
+.B \-\-size N
+RSA key size, 2048 or 4096 (default: 2048 for db, 4096 for pk/kek)
+.TP
+.B \-\-cn NAME
+Subject CommonName
+.TP
+.B \-\-days N
+Validity (default: 1095 for db, 3650 for pk/kek)
+.TP
+.B \-\-org NAME
+The subject\(aqs organization (O=); the CommonName stays \-\-cn
+.br
+Taken by: generate, generate\-hierarchy.
+.TP
+.B \-\-output PREFIX
+Output prefix; produces PREFIX.key + PREFIX.crt + PREFIX.der (default: ./<type>)
+.br
+Taken by: generate, backup.
+.TP
+.B \-\-output\-dir DIR
+Put TYPE.key, TYPE.crt and TYPE.der in DIR (refused when DIR is open to group or others: a key directory is 0700, for example /etc/lamboot/keys)
+.br
+Taken by: generate, rotate, generate\-hierarchy, export.
+.TP
+.B \-\-set
+Generate the whole PK, KEK and db set (the same as generate\-hierarchy; the files are PK.key, PK.crt, PK.der, KEK.* and db.*)
+.TP
+.B \-\-force\-4096
+Override RSA\-2048 constraint for db and MOK enrollment (dangerous; shim freezes per Debian #1013320)
+.TP
+.B \-\-passphrase SOURCE
+How the key\(aqs passphrase is supplied: prompt (default; needs a terminal on standard input, and \-\-yes or \-\-auto refuse it), file:PATH, fd:N or env:VAR (the weakest: visible in /proc/PID/environ). A literal passphrase is refused
+.br
+Taken by: generate, inspect, generate\-hierarchy, sign\-binary, backup, restore\-backup.
+.TP
+.B \-\-passphrase\-file PATH
+The same as \-\-passphrase file:PATH
+.br
+Taken by: generate, generate\-hierarchy, sign\-binary, backup, restore\-backup.
+.TP
+.B \-\-mode NAME
+user or release\-eng. user keeps keys under ~/.local/share/lamboot/keys, release\-eng under ./keys\-gen; with no flag the subcommand decides and ./TYPE is the default
+.TP
+.B \-\-force
+Move existing key files aside with a timestamp instead of refusing (exit 4)
+.br
+Taken by: generate, generate\-hierarchy, export, restore\-backup.
+.TP
+.B \-\-old\-key PATH
+Existing private key being rotated
+.TP
+.B \-\-old\-cert PATH
+Existing cert being rotated
+.TP
+.B \-\-new\-cn NAME
+CN for the new cert (default: inherits old CN with \(aq\-rotated\-YYYYMMDD\(aq suffix)
+.TP
+.B \-\-parent\-key PATH
+Parent private key for cross\-sign (KEK for db rotation, PK for KEK rotation). Optional; if absent, rotation produces a self\-signed new cert and emits a warning.
+.TP
+.B \-\-parent\-cert PATH
+Parent cert for cross\-sign (must match \-\-parent\-key)
+.TP
+.B \-\-cert CERT
+Also say whether this certificate is enrolled in MOK, staged for the next boot, or neither, from mokutil\(aqs lists (the check after the MokManager reboot; reading them may need root)
+.br
+Taken by: status, ovmf\-vars, sign\-binary, mok\-enrollment\-wizard.
+.TP
+.B \-\-offline DISK
+Read the state of an unmounted disk or image: its ESP binaries\(aq signatures and, with \-\-vars\-file, its variable store (needs root)
+.TP
+.B \-\-vars\-file FILE
+The guest\(aqs OVMF_VARS image, for PK, KEK, db, dbx and Setup Mode facts (with \-\-offline)
+.TP
+.B \-\-template FILE
+OVMF_VARS template (default: the first stock template found)
+.TP
+.B \-\-cn\-prefix NAME
+Prefix of the three subject names (default: LamBoot)
+.TP
+.B \-\-engine NAME
+Hand sbsign an OpenSSL engine (a token) and \-\-key\-uri URI instead of \-\-key. Passed through as sbsign \-\-engine NAME \-\-key URI; no vendor\-specific code, not lab\-verified
+.TP
+.B \-\-key\-uri URI
+The engine\(aqs name for the key, used with \-\-engine in place of \-\-key
+.TP
+.B \-\-key PATH
+Private key
+.TP
+.B \-\-sbat CSV
+Inline SBAT CSV line (e.g. "lamboot,1,LamCo,lamboot,0.8.4,https://github.com/lamco\-admin/lamboot\-tools")
+.TP
+.B \-\-sbat\-file PATH
+Path to SBAT CSV file (header row + one entry per component); overrides \-\-sbat
+.br
+Taken by: sign\-binary, sbat\-bump.
+.TP
+.B \-\-no\-sbat
+Skip SBAT section injection (NOT recommended — shim may refuse to chain unsigned SBAT binaries)
+.TP
+.B \-\-keys\-dir DIR
+Where PK.crt, KEK.crt and db.crt are (default ./keys\-gen)
+.br
+Taken by: export, backup, restore\-backup.
+.TP
+.B \-\-dir DIR
+The same as \-\-keys\-dir
+.br
+Taken by: export, backup, restore\-backup.
+.TP
+.B \-\-format LIST
+der, pem, esl (a signature list, through virt\-fw\-sigdb) and auth (a signed variable update, through efitools), comma\-separated or all (default der,pem,esl)
+.TP
+.B \-\-setup\-mode
+Enroll PK, KEK and db in firmware Setup Mode. Not built: planned for 0.12.0, and asking for it is refused with exit 6
+.TP
+.B \-\-component NAME
+Only this component (default: every component but the sbat header)
+.TP
+.B \-\-reason TEXT
+Why the generation is raised; it is shown in the finding the command prints
+.TP
+.B \-\-level\-out FILE
+Write the revocation text here (default: standard output)
+.TP
+.B \-\-yes
+Generate the key without asking when there is none; the new key\(aqs passphrase then needs \-\-passphrase file:PATH, fd:N or env:VAR, because nothing is asked on a terminal
+.SH EXAMPLES
+.SS generate
+.nf
+lamboot\-signing\-keys generate \-\-type db \-\-cn \(aqMy db Key 2026\(aq
+lamboot\-signing\-keys generate \-\-type db \-\-passphrase file:/root/db.pass
+lamboot\-signing\-keys generate \-\-type pk \-\-output /tmp/mypk
+.fi
+.SS rotate
+.nf
+lamboot\-signing\-keys rotate db \-\-old\-key keys/db.key \-\-old\-cert keys/db.crt \-\-parent\-key keys/kek.key \-\-parent\-cert keys/kek.crt
+lamboot\-signing\-keys rotate kek \-\-old\-key keys/kek.key \-\-old\-cert keys/kek.crt \-\-parent\-key keys/pk.key \-\-parent\-cert keys/pk.crt
+lamboot\-signing\-keys rotate pk \-\-old\-key keys/pk.key \-\-old\-cert keys/pk.crt
+.fi
+.SS inspect
+.nf
+lamboot\-signing\-keys inspect /etc/keys/db.crt
+lamboot\-signing\-keys inspect myKey.der \-\-json
+.fi
+.SS status
+.nf
+lamboot\-signing\-keys status
+sudo lamboot\-signing\-keys status
+.fi
+.SS mok\-enroll
+.nf
+sudo lamboot\-signing\-keys mok\-enroll /etc/keys/db.der
+.fi
+.SS mok\-list
+.nf
+lamboot\-signing\-keys mok\-list
+.fi
+.SS mok\-delete
+.nf
+sudo lamboot\-signing\-keys mok\-delete /etc/keys/db.der
+.fi
+.SS ovmf\-vars
+.nf
+sudo lamboot\-signing\-keys ovmf\-vars OVMF_VARS_custom.fd \-\-cert /etc/keys/db.crt
+.fi
+.SS generate\-hierarchy
+.nf
+lamboot\-signing\-keys generate\-hierarchy \-\-output\-dir ./keys\-gen/
+.fi
+.SS sign\-binary
+.nf
+lamboot\-signing\-keys sign\-binary dist/lambootx64.efi \-\-key keys/db.key \-\-cert keys/db.crt
+lamboot\-signing\-keys sign\-binary dist/lambootx64.efi \-\-key keys/db.key \-\-cert keys/db.crt \-\-sbat\-file /etc/lamboot/sbat.csv
+.fi
+.SS export
+.nf
+lamboot\-signing\-keys export \-\-keys\-dir /etc/lamboot/keys \-\-output\-dir /media/usb/lamboot
+.fi
+.SS enroll
+.nf
+sudo lamboot\-signing\-keys enroll /etc/lamboot/keys/db.der
+.fi
+.SS backup
+.nf
+lamboot\-signing\-keys backup \-\-keys\-dir /etc/lamboot/keys \-\-output /media/usb/keys.tar.gpg \-\-passphrase file:/root/backup.pass
+.fi
+.SS restore\-backup
+.nf
+lamboot\-signing\-keys restore\-backup keys.tar.gpg \-\-keys\-dir /etc/lamboot/keys
+.fi
+.SS sbat\-bump
+.nf
+lamboot\-signing\-keys sbat\-bump \-\-sbat\-file sbat.csv \-\-reason \(aqCVE\-2026\-0001\(aq \-\-level\-out sbat\-level.csv
+.fi
+.SS mok\-enrollment\-wizard
+.nf
+sudo lamboot\-signing\-keys mok\-enrollment\-wizard
+.fi
 .SH GLOBAL FLAGS
 Every subcommand accepts these universal flags (documented in
 .BR lamboot-tools (7)):
 .TP
-.BR \-\-help ", " \-h
-Show inline help
+.B \-\-help, \-h
+Show this help
 .TP
 .B \-\-version
-Print tool and toolkit version
+Print tool + toolkit version
 .TP
 .B \-\-json
-Emit unified JSON output (schema v1)
+Emit unified JSON output
 .TP
-.B \-\-json-schema
+.B \-\-json\-schema
 Print the JSON schema this tool emits
 .TP
-.BR \-\-verbose ", " \-v
-Informational output beyond the default
+.B \-\-verbose, \-v
+Informational output beyond default
 .TP
-.BR \-\-quiet ", " \-q
+.B \-\-quiet, \-q
 Only warnings and errors
 .TP
-.B \-\-no-color
-Disable ANSI color (auto on non-TTY)
+.B \-\-no\-color
+Disable ANSI color (auto on non\-TTY)
 .TP
-.B \-\-dry-run
+.B \-\-dry\-run
 Print planned actions without executing
 .TP
-.BR \-\-yes ", " \-y
-Answer yes to interactive prompts
-.TP
-.B \-\-force
-Skip safety checks (per-subcommand semantics)
+.B \-\-yes, \-y
+Answer the confirmation of the operation you named
 .TP
 .B \-\-auto
-Non-interactive full automation (implies \fB\-\-yes\fR)
+Run routine steps unattended; it doesn\(aqt answer that confirmation unless the command says so
 .TP
-.BI \-\-offline " DISK"
-Operate on an unmounted disk or image
+.B \-\-force
+Answer routine questions (see each command for what else it does)
 .TP
-.B \-\-suggest-next-command
-Print the recommended follow-up command
+.B \-\-offline DISK
+Operate on an unmounted disk or image, where a command has an offline form. A VM\(aqs disk needs the VM off, on every node of a cluster
+.TP
+.B \-\-backup\-dir DIR
+Where backups go, for commands that make one
+.TP
+.B \-\-with\-remediation
+Show the full remediation of each finding
+.TP
+.B \-\-suggest\-next\-command
+Print the recommended follow\-up command (changes nothing)
 .SH EXIT STATUS
 .TP
 .B 0
@@ -729,6 +1412,12 @@ Operation does not apply to this system
 .TP
 .B 7
 Required tool or capability is missing
+.TP
+.B 8
+Another lamboot run holds the lock
+.TP
+.B 127
+The shared library couldn't be loaded
 .SH FILES
 .TP
 .I /usr/lib/lamboot-tools/lamboot-toolkit-lib.sh

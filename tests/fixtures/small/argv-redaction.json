@@ -1,0 +1,196 @@
+[
+ {
+  "name": "the page example",
+  "argv": [
+   "lamboot-diagnose",
+   "--json"
+  ],
+  "expect": "lamboot-diagnose --json"
+ },
+ {
+  "name": "no arguments",
+  "argv": [
+   "lamboot-esp"
+  ],
+  "expect": "lamboot-esp"
+ },
+ {
+  "name": "an argument with a space is quoted",
+  "argv": [
+   "lamboot-backup",
+   "save",
+   "pre migration"
+  ],
+  "expect": "lamboot-backup save 'pre migration'"
+ },
+ {
+  "name": "an embedded single quote",
+  "argv": [
+   "t",
+   "it's"
+  ],
+  "expect": "t 'it'\\''s'"
+ },
+ {
+  "name": "an empty argument",
+  "argv": [
+   "t",
+   "--cmdline",
+   ""
+  ],
+  "expect": "t --cmdline ''"
+ },
+ {
+  "name": "passphrase value after a space",
+  "argv": [
+   "lamboot-signing-keys",
+   "generate",
+   "--passphrase",
+   "hunter2"
+  ],
+  "expect": "lamboot-signing-keys generate --passphrase ***"
+ },
+ {
+  "name": "passphrase value after an equals sign",
+  "argv": [
+   "t",
+   "--passphrase=hunter2"
+  ],
+  "expect": "t --passphrase=***"
+ },
+ {
+  "name": "password, token, secret and key-password",
+  "argv": [
+   "t",
+   "--password",
+   "a",
+   "--token",
+   "b",
+   "--secret",
+   "c",
+   "--key-password",
+   "d"
+  ],
+  "expect": "t --password *** --token *** --secret *** --key-password ***"
+ },
+ {
+  "name": "a longer option name that ends in a secret word",
+  "argv": [
+   "t",
+   "--db-password",
+   "a",
+   "--api-token=b"
+  ],
+  "expect": "t --db-password *** --api-token=***"
+ },
+ {
+  "name": "env: and file: and fd: sources stay visible",
+  "argv": [
+   "t",
+   "--passphrase",
+   "env:KEYPW",
+   "--passphrase",
+   "file:/root/pw",
+   "--passphrase=fd:3"
+  ],
+  "expect": "t --passphrase env:KEYPW --passphrase file:/root/pw --passphrase=fd:3"
+ },
+ {
+  "name": "prompt stays visible",
+  "argv": [
+   "t",
+   "--passphrase",
+   "prompt"
+  ],
+  "expect": "t --passphrase prompt"
+ },
+ {
+  "name": "a secret flag with no value",
+  "argv": [
+   "t",
+   "--passphrase"
+  ],
+  "expect": "t --passphrase"
+ },
+ {
+  "name": "the query string of a webhook",
+  "argv": [
+   "lamboot-pve-fleet",
+   "--alert-webhook",
+   "https://h/x?token=abc"
+  ],
+  "expect": "lamboot-pve-fleet --alert-webhook https://h/x?token=***"
+ },
+ {
+  "name": "two query values and a fragment",
+  "argv": [
+   "t",
+   "--webhook=https://h/x?a=1&b=2#f"
+  ],
+  "expect": "t '--webhook=https://h/x?a=***&b=***#f'"
+ },
+ {
+  "name": "userinfo of a URL",
+  "argv": [
+   "t",
+   "--webhook",
+   "https://user:pw@h.example/path"
+  ],
+  "expect": "t --webhook https://***@h.example/path"
+ },
+ {
+  "name": "a Slack webhook anywhere",
+  "argv": [
+   "t",
+   "--notify",
+   "https://hooks.slack.com/services/T000/B000/XXXXXXXX"
+  ],
+  "expect": "t --notify ***"
+ },
+ {
+  "name": "a Slack webhook as a positional",
+  "argv": [
+   "t",
+   "hooks.slack.com/services/T000/B000/XXXX"
+  ],
+  "expect": "t ***"
+ },
+ {
+  "name": "a Discord webhook",
+  "argv": [
+   "t",
+   "--webhook",
+   "https://discord.com/api/webhooks/123/abcdef"
+  ],
+  "expect": "t --webhook ***"
+ },
+ {
+  "name": "after a bare -- an option-looking word is a plain positional",
+  "argv": [
+   "t",
+   "save",
+   "--",
+   "--token",
+   "x"
+  ],
+  "expect": "t save -- --token x"
+ },
+ {
+  "name": "a URL without secrets is untouched",
+  "argv": [
+   "t",
+   "--url",
+   "https://example.org/a/b"
+  ],
+  "expect": "t --url https://example.org/a/b"
+ },
+ {
+  "name": "a boolean option that merely contains the letters pass",
+  "argv": [
+   "t",
+   "--bypass",
+   "x"
+  ],
+  "expect": "t --bypass x"
+ }
+]

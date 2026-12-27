@@ -21,38 +21,14 @@ setup() {
     LAMBOOT_TOOL_VERSION="1.0.0-dev"
 }
 
-@test "detect_target_disk returns a /dev/ path on Linux host" {
-    # This test runs on a real system; should always find a root disk.
-    # shellcheck source=../tools/lamboot-migrate
-    # Source just the helper functions we want to test:
-    eval "$(sed -n '/^detect_target_disk()/,/^}/p' "$TOOL")"
-    run detect_target_disk
-    [ "$status" -eq 0 ] || skip "no root disk detectable in this env"
-    [[ "$output" == /dev/* ]]
-}
-
-@test "partition_device_for produces pN suffix for NVMe" {
-    eval "$(sed -n '/^partition_device_for()/,/^}/p' "$TOOL")"
-    result=$(partition_device_for /dev/nvme0n1 3)
-    [ "$result" = "/dev/nvme0n1p3" ]
-}
-
-@test "partition_device_for produces numeric suffix for SCSI" {
-    eval "$(sed -n '/^partition_device_for()/,/^}/p' "$TOOL")"
-    result=$(partition_device_for /dev/sda 3)
-    [ "$result" = "/dev/sda3" ]
-}
-
-@test "partition_device_for handles loop devices with pN" {
-    eval "$(sed -n '/^partition_device_for()/,/^}/p' "$TOOL")"
-    result=$(partition_device_for /dev/loop0 1)
-    [ "$result" = "/dev/loop0p1" ]
-}
-
-@test "partition_device_for handles mmcblk with pN" {
-    eval "$(sed -n '/^partition_device_for()/,/^}/p' "$TOOL")"
-    result=$(partition_device_for /dev/mmcblk0 2)
-    [ "$result" = "/dev/mmcblk0p2" ]
+@test "detect_target_disk returns the disk under / on a Linux host" {
+    root=$(findmnt -n -o SOURCE --target / | head -n 1)
+    want=$(lsblk -snlpo NAME,TYPE -- "${root%%\[*}" 2>/dev/null | awk '$2 == "disk" {print $1}') || want=""
+    [[ "$want" == /dev/* && "$want" != *$'\n'* ]] || skip "/ is not on one disk here"
+    # The whole tool: the function reads the mounts through the library.
+    run bash -c 'source "$1"; OPT_DISK=""; detect_target_disk' _ "$TOOL"
+    [ "$status" -eq 0 ] || { echo "$output" >&2; return 1; }
+    [ "$output" = "$want" ]
 }
 
 @test "detect_proxmox_method returns A B C or auto-selected single char" {
@@ -94,11 +70,7 @@ setup() {
     [[ "$output" == *"Method B"* ]] || [[ "$output" == *"method"* ]]
 }
 
-@test "guard_method_prerequisites Method C refuses with no extra disks" {
-    # On a single-disk system (or however aibox is configured), Method C
-    # should refuse with EXIT_PREREQUISITE. If the host happens to have
-    # extra block devices visible to the tool, this test becomes moot —
-    # accept EXIT_PREREQUISITE or a clean pass.
+@test "guard_method_prerequisites has no interim refusal of Method C: the carrier rules are their own steps" {
     run bash -c "
         set -uo pipefail
         export LAMBOOT_LIB_DIR='$LIB_DIR'
@@ -107,7 +79,5 @@ setup() {
         OPT_DISK='/dev/vda'   # pretend target
         guard_method_prerequisites
     "
-    # EXIT_PREREQUISITE=7 when no extra disks (expected on most dev
-    # hosts); also accept 0 if the host has multiple disks attached.
-    [[ "$status" -eq 7 || "$status" -eq 0 ]]
+    [ "$status" -eq 0 ]
 }

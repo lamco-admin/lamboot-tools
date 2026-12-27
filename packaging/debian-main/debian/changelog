@@ -1,0 +1,15 @@
+lamboot-tools (0.10.0+ds-1) unstable; urgency=medium
+
+  * New upstream release.
+  * Make the build reproducible: Set the modification time of the two
+    directories the test suite touches to SOURCE_DATE_EPOCH, so the package is
+    the same whether or not the tests run (DEB_BUILD_OPTIONS=nocheck). Thanks
+    to Chris Lamb for the patch. (Closes: #1158681)
+
+ -- Greg Lamberson <greg@lamco.io>  Sun, 27 Dec 2026 12:00:00 +0000
+
+lamboot-tools (0.9.2+ds-1) unstable; urgency=medium
+
+  * Initial release. (Closes: #1156235)
+
+ -- Greg Lamberson <greg@lamco.io>  Thu, 03 Dec 2026 00:30:00 -0600

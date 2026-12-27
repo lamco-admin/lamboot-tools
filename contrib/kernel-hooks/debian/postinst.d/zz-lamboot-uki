@@ -1,0 +1,36 @@
+#!/bin/sh
+# /etc/kernel/postinst.d/zz-lamboot-uki
+# Called by the kernel package after a kernel is installed or upgraded:
+# $1 is the version, $2 the image path. Builds, signs and places a UKI for it.
+#
+# The zz- prefix runs it after initramfs-tools has written the new initrd: the
+# tool refuses a kernel whose initramfs it can't find. This hook never fails
+# the kernel package: the maintainer scripts run this directory with
+# run-parts --exit-on-error, so a nonzero exit would leave the kernel
+# unconfigured. A failure is logged and says so on stderr.
+
+LOG="${LAMBOOT_UKI_HOOK_LOG:-/var/log/lamboot-uki-hook.log}"
+NAME=zz-lamboot-uki
+
+log() {
+    { printf '%s %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$NAME" "$*" >> "$LOG"; } 2>/dev/null \
+        || printf '%s: %s\n' "$NAME" "$*" >&2
+}
+
+version="${1:-}"
+[ -n "$version" ] || exit 0
+# A kernel package's scripts can run with a PATH that leaves out /usr/local.
+PATH="$PATH:/usr/local/sbin:/usr/local/bin"
+tool=$(command -v lamboot-uki-build 2>/dev/null) || { echo "$NAME: lamboot-uki-build isn't found, so the unified kernel image isn't updated" >&2; log "lamboot-uki-build isn't installed: no UKI for $version"; exit 0; }
+
+# --auto and a closed standard input: a hook runs inside the package manager,
+# where nobody can be asked for a passphrase, so the tool must fail with exit 7
+# and a message instead of opening a terminal.
+out=$("$tool" install --auto --kernel "$version" </dev/null 2>&1)
+rc=$?
+case "$rc" in
+    0|3) log "kernel $version: install exit $rc" ;;
+    *)   log "kernel $version: install failed with exit $rc: $out"
+         echo "$NAME: no UKI was installed for $version (exit $rc); see $LOG" >&2 ;;
+esac
+exit 0
