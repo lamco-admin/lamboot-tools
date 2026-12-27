@@ -8,7 +8,7 @@ toolkit spec.
 
 ## Current status
 
-**Shipping release: lamboot-tools 0.10.0**. The 0.9 line added a
+**Shipping release: lamboot-tools 0.10.1**. The 0.9 line added a
 boot-audit-and-hygiene capability set (`lamboot-nvram`, `lamboot-pve-migrate`,
 and the `lamboot-inspect` boot-verdict engine) on top of the federated,
 shell-only 0.8.0 architecture. The suite is feature-complete across its core

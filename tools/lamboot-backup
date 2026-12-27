@@ -72,7 +72,7 @@ declare -F die >/dev/null || { echo "${0##*/}: can't load lamboot-toolkit-lib.sh
 
 # shellcheck disable=SC2034  # read by the library
 LAMBOOT_TOOL_NAME="lamboot-backup"
-LAMBOOT_TOOL_VERSION="0.8.0"
+LAMBOOT_TOOL_VERSION="0.8.1"
 
 # The snapshot layout this version writes. 1 is what 0.9.2 and earlier wrote
 # (no "format" field); restore reads both.
@@ -1444,7 +1444,7 @@ _dir_problem() {
     [[ -f "$d/MANIFEST.json" ]] || { printf 'MANIFEST.json is missing'; return 4; }
     [[ -f "$d/SUCCESS.flag" ]] || { printf 'SUCCESS.flag is missing: the backup never finished'; return 4; }
     if [[ -f "$d/SHA256SUMS" ]]; then
-        ( cd "$d" && sha256sum --check --strict --quiet SHA256SUMS >/dev/null 2>&1 ) || { printf 'a stored file does not match SHA256SUMS'; return 2; }
+        checksums_match "$d" || { printf 'a stored file does not match SHA256SUMS'; return 2; }
     fi
     return 0
 }
@@ -1594,7 +1594,7 @@ _list_disk_copies() {
         [[ ! -e "$BK_ROOT/$name" && "$seen" != *" $run "* ]] || return 0
         seen+="$run "
         if [[ ! -f "$dir/SUCCESS.flag" ]]; then verdict="INCOMPLETE"
-        elif [[ -f "$dir/SHA256SUMS" ]] && ! (cd "$dir" && sha256sum --check --strict --quiet SHA256SUMS >/dev/null 2>&1); then verdict="FAILED"
+        elif [[ -f "$dir/SHA256SUMS" ]] && ! checksums_match "$dir"; then verdict="FAILED"
         else verdict="ok"; fi
         stamp=$(_run_id_stamp "$run")
         LIST_DISK_ROWS+=$(_list_row "$stamp" "$run" "copy on $2" "$stamp" migrate run "$verdict" "" "" "")$'\n'

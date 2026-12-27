@@ -44,6 +44,12 @@ scan() {
     [ "$(f secure_boot.ms_2023 '.context.db_2011')" = "true" ]
 }
 
+@test "a store with keys that no VM has started with has Secure Boot on" {
+    virt-fw-vars --input "$VARS" --delete SecureBootEnable --output "$BATS_TEST_TMPDIR/new.fd" >/dev/null 2>&1
+    scan --vars-file "$BATS_TEST_TMPDIR/new.fd" --category secure_boot
+    [ "$(f secure_boot.enabled '.status')" = "pass" ] || { echo "$output" >&2; return 1; }
+}
+
 @test "the same scan without --vars-file skips every one of them" {
     scan --category secure_boot
     [ "$(f secure_boot.enabled '.status')" = "skip" ]
@@ -58,9 +64,14 @@ scan() {
 }
 
 @test "the boot entries are counted from the image" {
+    # Debian's image has entries of its own, Ubuntu's has none.
+    local before
     scan --vars-file "$VARS" --category boot_entries
+    before=$(f boot_entries.count '.context.count')
+    virt-fw-vars --input "$VARS" --append-boot-filepath /EFI/BOOT/BOOTX64.EFI --output "$BATS_TEST_TMPDIR/one.fd" >/dev/null 2>&1
+    scan --vars-file "$BATS_TEST_TMPDIR/one.fd" --category boot_entries
     [ "$(f boot_entries.count '.status')" = "pass" ]
-    [ "$(f boot_entries.count '.context.count')" = "2" ]
+    [ "$(f boot_entries.count '.context.count')" = "$((before + 1))" ]
     [ "$(f boot_entries.target_exists '.status')" = "skip" ]
 }
 

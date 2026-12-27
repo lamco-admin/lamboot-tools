@@ -1,3 +1,9 @@
+lamboot-tools (0.10.1+lamco1-1) stable; urgency=medium
+
+  * Channel repackage of lamboot-tools 0.10.1.
+
+ -- Lamco Development LLC <office@lamco.io>  Sun, 27 Dec 2026 13:00:00 +0000
+
 lamboot-tools (0.10.0+lamco1-1) stable; urgency=medium
 
   * Channel repackage of lamboot-tools 0.10.0.

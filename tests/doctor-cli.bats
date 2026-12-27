@@ -154,8 +154,13 @@ require_jq() {
     CAPCHECK_BIN_OVERRIDE="$bin" run --separate-stderr "$TOOL" --no-repair --json
     [ "$status" -eq 0 ] || [ "$status" -eq 2 ] || [ "$status" -eq 3 ] || { echo "$status: $stderr" >&2; return 1; }
     ids=$(jq -r '.findings[].id | select(startswith("capcheck."))' <<<"$output")
-    [ -n "$ids" ] || { echo "no capcheck finding in: $output" >&2; return 1; }
-    run grep -vE '^capcheck\.(domain|quirk)\..+' <<<"$ids"
+    # Only what needs attention is taken over: none on a machine without fault.
+    local want
+    want=$("$bin" --json audit 2>/dev/null | bash -c 'source "$1/lamboot-toolkit-lib.sh"; source "$1/lamboot-capcheck-bridge.sh"; capcheck_to_findings_jq' _ "$BATS_TEST_DIRNAME/../lib" | jq -r '.[].id' | sort)
+    # The doctor leaves out what is only for information.
+    [ -z "$(comm -23 <(sort <<<"$ids" | grep .) <(printf '%s\n' "$want"))" ] || { printf 'not in the audit: %s\n' "$ids" >&2; return 1; }
+    [ -n "$ids" ] || [ -z "$(grep -F capcheck.domain. <<<"$want")" ] || { printf 'wanted: %s, got none\n' "$want" >&2; return 1; }
+    run grep -vE '^capcheck\.(domain|quirk)\..+|^$' <<<"$ids"
     [ -z "$output" ] || { echo "$output" >&2; return 1; }
 }
 

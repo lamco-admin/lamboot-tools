@@ -1,5 +1,5 @@
 Name:           lamboot-tools
-Version:        0.10.0
+Version:        0.10.1
 Release:        1%{?dist}
 Summary:        The Linux UEFI boot toolkit: diagnose, repair, migrate
 License:        MIT OR Apache-2.0
@@ -10,9 +10,9 @@ URL:            https://lamco.ai/products/lamboot-tools/
 # vendor/bin/<arch>/. The binaries are installed as shipped and kept out of the
 # strip scripts below, so the bytes match vendor/BINARY-PROVENANCE.txt. The
 # build-from-source spec for Copr is the sibling lamboot-tools.spec: its
-# %build, %install, %files and scriptlets are the same text as this one's
+# %%build, %%install, %%files and scriptlets are the same text as this one's
 # (tests/packaging-rpm.bats requires it), so both give the same packages. This
-# one leaves out only the %check suite.
+# one leaves out only the %%check suite.
 #
 # The checksum of Source0 is verified by the publish pipeline, not committed.
 Source0:        https://github.com/lamco-admin/%{name}/releases/download/v%{version}/%{name}-%{version}.tar.gz
@@ -453,6 +453,9 @@ EOF
 exit 0
 
 %changelog
+* Sun Dec 27 2026 Lamco Development LLC <office@lamco.io> - 0.10.1-1
+- Update to 0.10.1
+
 * Sun Dec 27 2026 Lamco Development LLC <office@lamco.io> - 0.10.0-1
 - Update to 0.10.0
 

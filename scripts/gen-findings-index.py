@@ -117,8 +117,11 @@ PAGE_ID_CHARS = re.compile(r"^[A-Za-z0-9._-]+$")
 FAMILIES_TSV = "lib/lamboot-finding-families.tsv"
 ALIASES_SRC = "docs/findings/_source/data/aliases.json"
 HISTORY_SRC = "docs/findings/_source/data/finding-history.json"
-CURRENT_VERSION = "0.10.0"
+CURRENT_VERSION = "0.10.1"
+# The ids were renamed once, in 0.10.0: aliases.json lists what 0.9.2 printed and
+# 0.10.0 doesn't, and that doesn't move with a later release.
 LAST_RELEASE = "0.9.2"
+RENAMED_IN = "0.10.0"
 
 
 def doc_base(root):
@@ -171,41 +174,41 @@ def check_aliases(cat, history, aliases):
         if a["status"] not in ("renamed", "retired", "became_family"):
             problems.append("%s: unknown status %r" % (a["old"], a["status"]))
     for key, (first, last) in sorted(history["ids"].items()):
-        if last == LAST_RELEASE and key not in current and key not in listed:
-            problems.append("%s was printed by %s, isn't a current id and has no alias" % (key, LAST_RELEASE))
+        if last in (LAST_RELEASE, history["scanned"][-1]) and key not in current and key not in listed:
+            problems.append("%s was printed by %s, isn't a current id and has no alias" % (key, last))
     if problems:
         raise SystemExit("gen-findings-index: " + "; ".join(problems))
 
 
 def aliases_json(aliases):
-    return [dict(old=a["old"], new=a["new"], status=a["status"], since=CURRENT_VERSION)
+    return [dict(old=a["old"], new=a["new"], status=a["status"], since=RENAMED_IN)
             for a in sorted(aliases, key=lambda a: a["old"])]
 
 
 def render_alias_page(a, base, by_id):
     word = {"renamed": "renamed", "retired": "retired", "became_family": "replaced by a family of ids"}[a["status"]]
     out = ["# %s" % a["old"], "", "<!-- finding-meta", "__META__", "-->", ""]
-    out.append("This finding id is %s: lamboot-tools %s printed it, and %s doesn't." % (word, LAST_RELEASE, CURRENT_VERSION))
+    out.append("This finding id is %s: lamboot-tools %s printed it, and %s doesn't." % (word, LAST_RELEASE, RENAMED_IN))
     if a["new"]:
         out.append("The finding to look for now is [`%s`](%s.md)." % (a["new"], a["new"]))
     out += ["", "## Facts", "",
             "- Status: %s" % a["status"].capitalize(),
             "- Tool: `%s`" % a["tool"],
             "- Last printed by: %s" % LAST_RELEASE,
-            "- Not printed since: %s" % CURRENT_VERSION]
+            "- Not printed since: %s" % RENAMED_IN]
     if a["new"]:
         out.append("- Replaced by: [`%s`](%s.md)" % (a["new"], a["new"]))
     out += ["", "## What changed", "", "In %s: %s" % (LAST_RELEASE, a["was"]), "",
-            "In %s: %s" % (CURRENT_VERSION, a["now"]), "", "## What to do", ""]
+            "In %s: %s" % (RENAMED_IN, a["now"]), "", "## What to do", ""]
     if a["new"]:
         out.append("A script that matches on `%s` needs to match `%s` for %s and later. A script that has to read both "
                    "versions can match either id. The full list of renamed and retired ids is in "
-                   "[aliases.json](aliases.json)." % (a["old"], a["new"], CURRENT_VERSION))
+                   "[aliases.json](aliases.json)." % (a["old"], a["new"], RENAMED_IN))
     else:
         out.append("Nothing replaces this id. The full list of renamed and retired ids is in [aliases.json](aliases.json).")
     out.append("")
     meta = dict(id=a["old"], kind=a["status"], title="Finding id %s" % word, tool=a["tool"], tools=[a["tool"]],
-                replaced_by=a["new"], last_release=LAST_RELEASE, removed_in=CURRENT_VERSION,
+                replaced_by=a["new"], last_release=LAST_RELEASE, removed_in=RENAMED_IN,
                 url=page_url(base, a["old"]), needs_review=False)
     text = "\n".join(out).rstrip("\n") + "\n"
     return text.replace("__META__", json.dumps(meta, ensure_ascii=False), 1)
@@ -522,7 +525,7 @@ def render_index(cat, review_ids, aliases=()):
     if aliases:
         out += ["## Renamed and retired ids", "",
                 "Ids that %s printed and %s doesn't. The machine-readable list is [aliases.json](aliases.json)." % (
-                    LAST_RELEASE, CURRENT_VERSION), "",
+                    LAST_RELEASE, RENAMED_IN), "",
                 "| Old id | Status | Replaced by |", "|---|---|---|"]
         for a in sorted(aliases, key=lambda a: a["old"]):
             new = "[`%s`](%s.md)" % (a["new"], a["new"]) if a["new"] else "Nothing"

@@ -61,7 +61,7 @@ source "$_lamboot_lib_dir/lamboot-toolkit-help.sh"
 declare -F die >/dev/null || { echo "${0##*/}: can't load lamboot-toolkit-lib.sh from ${LAMBOOT_LIB_DIR:-/usr/lib/lamboot-tools}; the installation is incomplete" >&2; exit 127; }
 
 LAMBOOT_TOOL_NAME="lamboot-repair"
-LAMBOOT_TOOL_VERSION="0.8.0"
+LAMBOOT_TOOL_VERSION="0.8.1"
 
 # shellcheck source=../lib/lamboot-varstore.sh
 source_lib_file lamboot-varstore.sh || exit 7
@@ -822,7 +822,7 @@ _nvram_has_boot_for() {
 _nvram_find_boot_for() {
     local want="${2,,}"
     want="${want//\\//}"
-    varstore_boot_entries "$1" | awk -F'\t' -v w="$want" '{ p = tolower($3); gsub(/\\/, "/", p); if (p == w) { print $1; exit } }'
+    varstore_boot_entries "$1" | awk -F'\t' -v w="$want" '{ p = tolower($3); gsub(/\\/, "/", p); if (p == w && !n++) print $1 }'
 }
 
 # _offline_nvram_add_boot_entry VARS PATH
@@ -1414,7 +1414,10 @@ diagnose_offline() {
 # name LamBoot's certificate. The entry here starts LamBoot without shim.
 _vars_refuse_lamboot() {
     local on db want
-    on=$(varstore_variable "$1" SecureBootEnable f0a30bc7-af08-4556-99c4-001009c93a44) || return 1
+    # Without a platform key nothing is refused. With one, a store no VM has
+    # started with lacks SecureBootEnable, and OVMF sets it at the first start.
+    varstore_variable "$1" PK 8be4df61-93ca-11d2-aa0d-00e098032b8c > /dev/null || return 1
+    on=$(varstore_variable "$1" SecureBootEnable f0a30bc7-af08-4556-99c4-001009c93a44) || on=01
     [[ "$on" == 01 ]] || return 1
     want=$(printf 'LamBoot Release Signing' | od -An -tx1 -v | tr -d ' \n')
     db=$(varstore_variable "$1" db d719b2cb-3d3a-4596-a3bc-dad00e67656f) || return 0

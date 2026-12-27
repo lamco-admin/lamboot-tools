@@ -1,3 +1,9 @@
+lamboot-tools (0.10.1+ds-1) unstable; urgency=medium
+
+  * New upstream release.
+
+ -- Greg Lamberson <greg@lamco.io>  Sun, 27 Dec 2026 13:00:00 +0000
+
 lamboot-tools (0.10.0+ds-1) unstable; urgency=medium
 
   * New upstream release.

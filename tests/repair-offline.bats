@@ -59,7 +59,8 @@ vars_copy() {
     printf 'title Debian\n' > "$RH_OFFLINE_ESP/loader/entries/debian.conf"
 }
 
-boot_entries() { virt-fw-vars --input "$1" --print | grep -c '^Boot[0-9A-F]\{4\} '; }
+# Ubuntu's image has none: grep prints 0 then, and exits 1.
+boot_entries() { virt-fw-vars --input "$1" --print | grep -c '^Boot[0-9A-F]\{4\} ' || true; }
 
 @test "offline NVRAM: an entry that exists is seen, and three runs add one entry, not three" {
     vars_copy
@@ -170,6 +171,15 @@ titles_of() { bash -c 'source "$1"; source "$2"; LAMBOOT_TOOL_NAME=t; varstore_b
 
 @test "offline NVRAM: with Secure Boot on and no LamBoot certificate in db, LamBoot isn't moved first" {
     lamboot_entry_second
+    rh_repair --auto --nvram "$f"
+    [ "$(virt-fw-vars --input "$f" --print | awk -F'boot order: ' '/^BootOrder/ { print $2 }' | cut -d, -f1 | tr -d ' ' | tr 'a-f' 'A-F')" = "${other^^}" ]
+    [[ "$output" == *"Secure Boot would refuse it"* ]]
+}
+
+@test "offline NVRAM: a store with keys that no VM has started with counts as Secure Boot on" {
+    lamboot_entry_second
+    virt-fw-vars --input "$f" --delete SecureBootEnable --output "$f.new" >/dev/null 2>&1
+    mv "$f.new" "$f"
     rh_repair --auto --nvram "$f"
     [ "$(virt-fw-vars --input "$f" --print | awk -F'boot order: ' '/^BootOrder/ { print $2 }' | cut -d, -f1 | tr -d ' ' | tr 'a-f' 'A-F')" = "${other^^}" ]
     [[ "$output" == *"Secure Boot would refuse it"* ]]

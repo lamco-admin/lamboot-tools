@@ -66,7 +66,7 @@ if [[ -f "$_lamboot_lib_dir/lamboot-grub-removal.sh" ]]; then
 fi
 
 LAMBOOT_TOOL_NAME="lamboot-diagnose"
-LAMBOOT_TOOL_VERSION="0.8.0"
+LAMBOOT_TOOL_VERSION="0.8.1"
 
 # ── ESP partition type GUID constant ─────────────────────────────────────
 readonly ESP_PARTTYPE_GUID="c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
@@ -1217,8 +1217,9 @@ _check_last_boot_verdict() {
 # directory as efivarfs shows it (four attribute bytes, then the data), so each
 # check that reads variables reads the image without knowing. OVMF doesn't
 # store SecureBoot or SetupMode, so they are derived the way OVMF does: setup
-# mode is no PK, and Secure Boot is on when SecureBootEnable is 1 and a PK
-# exists. Nothing is written to the image.
+# mode is no PK, and with a PK Secure Boot is on unless SecureBootEnable is 0.
+# A store no VM has started with doesn't have SecureBootEnable, and OVMF sets
+# it to 1 at the first start. Nothing is written to the image.
 read -r -d '' DIAG_VARS_EXPORT <<'PYEOF' || true
 import json, os, struct, sys
 doc = json.load(open(sys.argv[1]))
@@ -1234,7 +1235,7 @@ for v in doc.get("variables", []):
     with open(os.path.join(out, "%s-%s" % (name, guid)), "wb") as fh:
         fh.write(struct.pack("<I", int(str(v.get("attr", "7")), 10) & 0xFFFFFFFF) + data)
 pk = have.get(("PK", GLOBAL), b"")
-enable = have.get(("SecureBootEnable", "f0a30bc7-af08-4556-99c4-001009c93a44"), b"\x00")
+enable = have.get(("SecureBootEnable", "f0a30bc7-af08-4556-99c4-001009c93a44"), b"\x01")
 for name, val in (("SetupMode", 0 if pk else 1), ("SecureBoot", 1 if (pk and enable[:1] == b"\x01") else 0)):
     with open(os.path.join(out, "%s-%s" % (name, GLOBAL)), "wb") as fh:
         fh.write(b"\x06\x00\x00\x00" + bytes([val]))

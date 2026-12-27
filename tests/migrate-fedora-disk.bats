@@ -44,6 +44,22 @@ in_migrate() {   # in_migrate SCRIPT [ARGS...]: source the tool and run SCRIPT
     [ "$output" = "sudo dnf install gdisk efibootmgr dosfstools" ]
 }
 
+@test "on Enterprise Linux 10 the command for gdisk enables EPEL first, elsewhere it doesn't" {
+    export ESP_SNAPSHOT_OS_RELEASE="$BATS_TEST_TMPDIR/os-release"
+    local epel="sudo dnf install https://dl.fedoraproject.org/pub/epel/epel-release-latest-10.noarch.rpm && "
+    printf 'ID="almalinux"\nID_LIKE="rhel centos fedora"\nVERSION_ID="10.3"\n' > "$ESP_SNAPSHOT_OS_RELEASE"
+    in_migrate 'tools_install_command sgdisk efibootmgr'
+    [ "$output" = "${epel}sudo dnf install gdisk efibootmgr" ] || { echo "$output" >&2; return 1; }
+    in_migrate 'tools_install_command efibootmgr'
+    [ "$output" = "sudo dnf install efibootmgr" ]
+    printf 'ID="centos"\nID_LIKE="rhel fedora"\nVERSION_ID="10"\n' > "$ESP_SNAPSHOT_OS_RELEASE"
+    in_migrate 'tools_install_command sgdisk'
+    [ "$output" = "${epel}sudo dnf install gdisk" ]
+    printf 'ID="almalinux"\nID_LIKE="rhel centos fedora"\nVERSION_ID="9.9"\n' > "$ESP_SNAPSHOT_OS_RELEASE"
+    in_migrate 'tools_install_command sgdisk'
+    [ "$output" = "sudo dnf install gdisk" ]
+}
+
 @test "without sgdisk the partition table is still read" {
     printf '%s\n' 'label: dos' 'device: /dev/sda' 'unit: sectors' '' \
         '/dev/sda1 : start=        2048, size=     4194304, type=83, bootable' \

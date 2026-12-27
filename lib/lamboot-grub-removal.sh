@@ -555,7 +555,7 @@ _gr_manifest_rows() {
     [[ -r "$mf" ]] || return 1
     awk '/^sha256:/ { h = $1; sub(/^sha256:/, "", h); r = $0; sub(/^[^ ]+  /, "", r); print h "\t" r }' "$mf"
 }
-_gr_manifest_hash() { _gr_manifest_rows "$1" | awk -F'\t' -v p="$2" '$2 == p { print $1; exit }'; }
+_gr_manifest_hash() { _gr_manifest_rows "$1" | awk -F'\t' -v p="$2" '$2 == p && !n++ { print $1 }'; }
 
 GR_LAMBOOT_BIN=""
 _gr_lamboot_binary() {
@@ -2128,7 +2128,7 @@ grub_removal_rollback() {
     case "$(_gr_jget "$rem" result)" in removed|disabled|partial|in_progress) ;; *) GR_ERROR="the record says '$(_gr_jget "$rem" result)', so there is nothing to put back"; return 4 ;; esac
     esp=$(_gr_jget "$rem" esp); fam=$(_gr_jget "$rem" family); bdisk=$(_gr_jget "$rem" esp_disk); bpart=$(_gr_jget "$rem" esp_partno); buuid=$(_gr_jget "$rem" esp_partuuid)
     [[ -d "$esp" && "$bdisk" =~ ^/dev/[A-Za-z0-9._/-]+$ && "$bpart" =~ ^[0-9]+$ ]] || { GR_ERROR="the record's ESP, disk or partition isn't usable"; return 4; }
-    ( cd "$arch" && sha256sum -c --quiet ARCHIVE.SHA256SUMS >/dev/null 2>&1 ) || { GR_ERROR="the archive's own checksums don't match, so nothing was restored"; return 4; }
+    checksums_match "$arch" ARCHIVE.SHA256SUMS || { GR_ERROR="the archive's own checksums don't match, so nothing was restored"; return 4; }
     esp_snapshot_verify "$arch/esp" >/dev/null 2>&1 || { GR_ERROR="the archived ESP files don't verify, so nothing was restored"; return 4; }
     _gr_esp_identity "$esp" || return 4
     [[ "$GR_ESP_PARTUUID" == "$buuid" ]] || { GR_ERROR="the ESP mounted at $esp ($GR_ESP_PARTUUID) isn't the one GRUB was removed from ($buuid)"; return 4; }

@@ -153,13 +153,14 @@ PYEND
 }
 
 @test "a disagreeing hand-written site and a stale copy of a tool's version are named" {
-    local f="$TREE/tools/lamboot_toolkit/__init__.py"
+    local f="$TREE/tools/lamboot_toolkit/__init__.py" own
+    own=$(awk -F'"' '/^LAMBOOT_TOOL_VERSION=/ { print $2; exit }' "$TREE/tools/lamboot-migrate")
     printf '__version__ = "0.1.0"\n' > "$f"
     printf 'LAMBOOT_TOOL_VERSION="7.7.7"\n' > "$TREE/tools/lamboot-migrate"
     run python3 "$TREE/publish/release-version.py" check
     [ "$status" -eq 1 ]
     [[ "$output" == *"MISMATCH tools/lamboot_toolkit/__init__.py: 0.1.0"* ]]
-    [[ "$output" == *"lamboot-migrate-standalone.spec: 0.8.0 (expected 7.7.7)"* ]]
+    [[ "$output" == *"lamboot-migrate-standalone.spec: $own (expected 7.7.7)"* ]]
 }
 
 # Anything shaped like a version site has to be one the script knows.

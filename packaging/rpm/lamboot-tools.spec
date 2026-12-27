@@ -1,5 +1,5 @@
 Name:           lamboot-tools
-Version:        0.10.0
+Version:        0.10.1
 Release:        1%{?dist}
 Summary:        The Linux UEFI boot toolkit: diagnose, repair, migrate
 License:        MIT OR Apache-2.0
@@ -452,6 +452,9 @@ EOF
 exit 0
 
 %changelog
+* Sun Dec 27 2026 Lamco Development LLC <office@lamco.io> - 0.10.1-1
+- Update to 0.10.1
+
 * Sun Dec 27 2026 Lamco Development LLC <office@lamco.io> - 0.10.0-1
 - Update to 0.10.0
 

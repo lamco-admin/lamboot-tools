@@ -2198,7 +2198,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2222,
+     "line": 2223,
      "severity": [
       "info"
      ],
@@ -2220,7 +2220,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2225,
+     "line": 2226,
      "severity": [
       "info"
      ],
@@ -2242,7 +2242,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2229,
+     "line": 2230,
      "severity": [
       "warning"
      ],
@@ -2264,7 +2264,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2233,
+     "line": 2234,
      "severity": [
       "info"
      ],
@@ -2318,7 +2318,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2273,
+     "line": 2274,
      "severity": [
       "info"
      ],
@@ -2340,7 +2340,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2279,
+     "line": 2280,
      "severity": [
       "warning"
      ],
@@ -2391,7 +2391,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2314,
+     "line": 2315,
      "severity": [
       "warning"
      ],
@@ -2445,7 +2445,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2352,
+     "line": 2353,
      "severity": [
       "info"
      ],
@@ -2467,7 +2467,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2357,
+     "line": 2358,
      "severity": [
       "warning"
      ],
@@ -2902,7 +2902,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1277,
+     "line": 1278,
      "severity": [
       "info"
      ],
@@ -2924,7 +2924,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1281,
+     "line": 1282,
      "severity": [
       "warning"
      ],
@@ -2946,7 +2946,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1826,
+     "line": 1827,
      "severity": [
       "info"
      ],
@@ -2968,7 +2968,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1831,
+     "line": 1832,
      "severity": [
       "warning"
      ],
@@ -3037,7 +3037,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1265,
+     "line": 1266,
      "severity": [
       "error"
      ],
@@ -3059,7 +3059,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1270,
+     "line": 1271,
      "severity": [
       "info"
      ],
@@ -3081,7 +3081,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1775,
+     "line": 1776,
      "severity": [
       "info"
      ],
@@ -3103,7 +3103,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1781,
+     "line": 1782,
      "severity": [
       "info"
      ],
@@ -3125,7 +3125,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1792,
+     "line": 1793,
      "severity": [
       "warning"
      ],
@@ -3147,7 +3147,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1807,
+     "line": 1808,
      "severity": [
       "error"
      ],
@@ -3169,7 +3169,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1815,
+     "line": 1816,
      "severity": [
       "info"
      ],
@@ -3239,7 +3239,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1683,
+     "line": 1684,
      "severity": [
       "info"
      ],
@@ -3261,7 +3261,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1686,
+     "line": 1687,
      "severity": [
       "info"
      ],
@@ -3283,7 +3283,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1703,
+     "line": 1704,
      "severity": [
       "info"
      ],
@@ -3305,7 +3305,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1707,
+     "line": 1708,
      "severity": [
       "warning"
      ],
@@ -3327,7 +3327,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1716,
+     "line": 1717,
      "severity": [
       "warning"
      ],
@@ -3349,7 +3349,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1741,
+     "line": 1742,
      "severity": [
       "warning"
      ],
@@ -3371,7 +3371,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1750,
+     "line": 1751,
      "severity": [
       "warning"
      ],
@@ -3393,7 +3393,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1762,
+     "line": 1763,
      "severity": [
       "info"
      ],
@@ -3458,7 +3458,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1285,
+     "line": 1286,
      "severity": [
       "info"
      ],
@@ -3480,7 +3480,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1301,
+     "line": 1302,
      "severity": [
       "info"
      ],
@@ -3502,7 +3502,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1307,
+     "line": 1308,
      "severity": [
       "info"
      ],
@@ -3524,7 +3524,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1315,
+     "line": 1316,
      "severity": [
       "info"
      ],
@@ -3546,7 +3546,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1349,
+     "line": 1350,
      "severity": [
       "info"
      ],
@@ -3568,7 +3568,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1357,
+     "line": 1358,
      "severity": [
       "error",
       "warning"
@@ -3744,7 +3744,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1902,
+     "line": 1903,
      "severity": [
       "info"
      ],
@@ -3766,7 +3766,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1928,
+     "line": 1929,
      "severity": [
       "info"
      ],
@@ -3788,7 +3788,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1932,
+     "line": 1933,
      "severity": [
       "warning"
      ],
@@ -3810,7 +3810,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1941,
+     "line": 1942,
      "severity": [
       "critical"
      ],
@@ -4226,7 +4226,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1977,
+     "line": 1978,
      "severity": [
       "error",
       "warning"
@@ -4282,7 +4282,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2012,
+     "line": 2013,
      "severity": [
       "warning"
      ],
@@ -4333,7 +4333,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2039,
+     "line": 2040,
      "severity": [
       "info"
      ],
@@ -4390,7 +4390,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1423,
+     "line": 1424,
      "severity": [
       "warning"
      ],
@@ -4412,7 +4412,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1428,
+     "line": 1429,
      "severity": [
       "info"
      ],
@@ -4434,7 +4434,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1432,
+     "line": 1433,
      "severity": [
       "info"
      ],
@@ -9163,7 +9163,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3112,
+     "line": 3113,
      "severity": [
       "warning"
      ],
@@ -9228,7 +9228,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3024,
+     "line": 3025,
      "severity": [
       "info"
      ],
@@ -9250,7 +9250,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3030,
+     "line": 3031,
      "severity": [
       "warning"
      ],
@@ -9272,7 +9272,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3047,
+     "line": 3048,
      "severity": [
       "warning"
      ],
@@ -9294,7 +9294,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3057,
+     "line": 3058,
      "severity": [
       "info"
      ],
@@ -9316,7 +9316,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3060,
+     "line": 3061,
      "severity": [
       "info"
      ],
@@ -9338,7 +9338,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3072,
+     "line": 3073,
      "severity": [
       "info"
      ],
@@ -9395,7 +9395,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3064,
+     "line": 3065,
      "severity": [
       "warning"
      ],
@@ -9456,7 +9456,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3084,
+     "line": 3085,
      "severity": [
       "info"
      ],
@@ -9478,7 +9478,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3091,
+     "line": 3092,
      "severity": [
       "info"
      ],
@@ -9500,7 +9500,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3096,
+     "line": 3097,
      "severity": [
       "warning"
      ],
@@ -9943,7 +9943,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2094,
+     "line": 2095,
      "severity": [
       "info"
      ],
@@ -9965,7 +9965,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2109,
+     "line": 2110,
      "severity": [
       "info"
      ],
@@ -9987,7 +9987,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2112,
+     "line": 2113,
      "severity": [
       "info"
      ],
@@ -10009,7 +10009,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2117,
+     "line": 2118,
      "severity": [
       "info"
      ],
@@ -10031,7 +10031,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2124,
+     "line": 2125,
      "severity": [
       "critical"
      ],
@@ -10053,7 +10053,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2140,
+     "line": 2141,
      "severity": [
       "info"
      ],
@@ -10114,7 +10114,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2170,
+     "line": 2171,
      "severity": [
       "info"
      ],
@@ -10136,7 +10136,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2187,
+     "line": 2188,
      "severity": [
       "info"
      ],
@@ -10158,7 +10158,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2191,
+     "line": 2192,
      "severity": [
       "warning"
      ],
@@ -10209,7 +10209,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2148,
+     "line": 2149,
      "severity": [
       "info"
      ],
@@ -13391,7 +13391,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3430,
+     "line": 3431,
      "severity": [
       "warning"
      ],
@@ -13413,7 +13413,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3440,
+     "line": 3441,
      "severity": [
       "info"
      ],
@@ -13435,7 +13435,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3445,
+     "line": 3446,
      "severity": [
       "warning"
      ],
@@ -13457,7 +13457,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3451,
+     "line": 3452,
      "severity": [
       "info"
      ],
@@ -13517,7 +13517,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1657,
+     "line": 1658,
      "severity": [
       "info"
      ],
@@ -13539,7 +13539,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1663,
+     "line": 1664,
      "severity": [
       "warning"
      ],
@@ -13598,7 +13598,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3479,
+     "line": 3480,
      "severity": [
       "info"
      ],
@@ -13620,7 +13620,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3518,
+     "line": 3519,
      "severity": [
       "info"
      ],
@@ -13673,7 +13673,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3463,
+     "line": 3464,
      "severity": [
       "info"
      ],
@@ -13695,7 +13695,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3512,
+     "line": 3513,
      "severity": [
       "info"
      ],
@@ -13746,7 +13746,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3498,
+     "line": 3499,
      "severity": [
       "info"
      ],
@@ -13808,7 +13808,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3477,
+     "line": 3478,
      "severity": [
       "info"
      ],
@@ -13830,7 +13830,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3483,
+     "line": 3484,
      "severity": [
       "info"
      ],
@@ -13852,7 +13852,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3486,
+     "line": 3487,
      "severity": [
       "warning"
      ],
@@ -13912,7 +13912,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1556,
+     "line": 1557,
      "severity": [
       "error"
      ],
@@ -13934,7 +13934,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1574,
+     "line": 1575,
      "severity": [
       "warning"
      ],
@@ -13956,7 +13956,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 1579,
+     "line": 1580,
      "severity": [
       "info"
      ],
@@ -14016,7 +14016,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3389,
+     "line": 3390,
      "severity": [
       "info"
      ],
@@ -14038,7 +14038,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3399,
+     "line": 3400,
      "severity": [
       "warning"
      ],
@@ -14060,7 +14060,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3405,
+     "line": 3406,
      "severity": [
       "warning"
      ],
@@ -14082,7 +14082,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3411,
+     "line": 3412,
      "severity": [
       "info"
      ],
@@ -14137,7 +14137,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 1177,
+     "line": 1183,
      "severity": [
       "warning"
      ],
@@ -14243,7 +14243,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 2360,
+     "line": 2366,
      "severity": [
       "info"
      ],
@@ -14298,7 +14298,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 2341,
+     "line": 2347,
      "severity": [
       "critical"
      ],
@@ -14349,7 +14349,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 2318,
+     "line": 2324,
      "severity": [
       "info"
      ],
@@ -14400,7 +14400,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 2329,
+     "line": 2335,
      "severity": [
       "warning"
      ],
@@ -14451,7 +14451,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 2311,
+     "line": 2317,
      "severity": [
       "info"
      ],
@@ -14502,7 +14502,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 2355,
+     "line": 2361,
      "severity": [
       "warning"
      ],
@@ -14557,7 +14557,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 4062,
+     "line": 4068,
      "severity": [
       "critical"
      ],
@@ -14608,7 +14608,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 5268,
+     "line": 5274,
      "severity": [
       "warning"
      ],
@@ -14659,7 +14659,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 5959,
+     "line": 5965,
      "severity": [
       "warning"
      ],
@@ -14710,7 +14710,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 1560,
+     "line": 1566,
      "severity": [
       "critical"
      ],
@@ -14761,7 +14761,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 2046,
+     "line": 2052,
      "severity": [
       "info"
      ],
@@ -14814,7 +14814,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 2039,
+     "line": 2045,
      "severity": [
       "warning"
      ],
@@ -14867,7 +14867,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 2029,
+     "line": 2035,
      "severity": [
       "critical"
      ],
@@ -14920,7 +14920,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 2073,
+     "line": 2079,
      "severity": [
       "critical"
      ],
@@ -14971,7 +14971,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 2271,
+     "line": 2277,
      "severity": [
       "info"
      ],
@@ -14993,7 +14993,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 2301,
+     "line": 2307,
      "severity": [
       "info"
      ],
@@ -15048,7 +15048,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 5501,
+     "line": 5507,
      "severity": [
       "error"
      ],
@@ -15099,7 +15099,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 5512,
+     "line": 5518,
      "severity": [
       "info"
      ],
@@ -15152,7 +15152,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 922,
+     "line": 928,
      "severity": [
       "critical"
      ],
@@ -15203,7 +15203,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 3295,
+     "line": 3301,
      "severity": [
       "info"
      ],
@@ -15256,7 +15256,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 3230,
+     "line": 3236,
      "severity": [
       "warning"
      ],
@@ -15311,7 +15311,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 3364,
+     "line": 3370,
      "severity": [
       "critical"
      ],
@@ -15362,7 +15362,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 3118,
+     "line": 3124,
      "severity": [
       "info"
      ],
@@ -15415,7 +15415,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 3475,
+     "line": 3481,
      "severity": [
       "info",
       "warning"
@@ -15470,7 +15470,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 4004,
+     "line": 4010,
      "severity": [
       "error"
      ],
@@ -15523,7 +15523,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 719,
+     "line": 725,
      "severity": [
       "error"
      ],
@@ -15576,7 +15576,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 708,
+     "line": 714,
      "severity": [
       "error"
      ],
@@ -15630,7 +15630,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 717,
+     "line": 723,
      "severity": [
       "error"
      ],
@@ -15652,7 +15652,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 721,
+     "line": 727,
      "severity": [
       "error"
      ],
@@ -15705,7 +15705,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 1874,
+     "line": 1880,
      "severity": [
       "critical"
      ],
@@ -15758,7 +15758,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 1866,
+     "line": 1872,
      "severity": [
       "critical"
      ],
@@ -15811,7 +15811,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 506,
+     "line": 512,
      "severity": [
       "critical"
      ],
@@ -15862,7 +15862,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 2197,
+     "line": 2203,
      "severity": [
       "info"
      ],
@@ -15915,7 +15915,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 635,
+     "line": 641,
      "severity": [
       "warning"
      ],
@@ -15968,7 +15968,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 547,
+     "line": 553,
      "severity": [
       "critical"
      ],
@@ -16021,7 +16021,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 892,
+     "line": 898,
      "severity": [
       "error"
      ],
@@ -16074,7 +16074,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 3109,
+     "line": 3115,
      "severity": [
       "warning"
      ],
@@ -16127,7 +16127,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 3912,
+     "line": 3918,
      "severity": [
       "error"
      ],
@@ -16180,7 +16180,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 515,
+     "line": 521,
      "severity": [
       "critical"
      ],
@@ -16235,7 +16235,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 5555,
+     "line": 5561,
      "severity": [
       "error"
      ],
@@ -16257,7 +16257,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 5560,
+     "line": 5566,
      "severity": [
       "error"
      ],
@@ -16310,7 +16310,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 591,
+     "line": 597,
      "severity": [
       "warning"
      ],
@@ -16361,7 +16361,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 8424,
+     "line": 8430,
      "severity": [
       "info"
      ],
@@ -16414,7 +16414,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 8415,
+     "line": 8421,
      "severity": [
       "critical"
      ],
@@ -16469,7 +16469,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 5550,
+     "line": 5556,
      "severity": [
       "info"
      ],
@@ -16520,7 +16520,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 3042,
+     "line": 3048,
      "severity": [
       "info"
      ],
@@ -16575,7 +16575,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 3050,
+     "line": 3056,
      "severity": [
       "critical"
      ],
@@ -16630,7 +16630,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 931,
+     "line": 937,
      "severity": [
       "error"
      ],
@@ -16683,7 +16683,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 877,
+     "line": 883,
      "severity": [
       "warning"
      ],
@@ -16734,7 +16734,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 2162,
+     "line": 2168,
      "severity": [
       "info"
      ],
@@ -16787,7 +16787,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 2166,
+     "line": 2172,
      "severity": [
       "error"
      ],
@@ -16842,7 +16842,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 442,
+     "line": 448,
      "severity": [
       "critical"
      ],
@@ -16895,7 +16895,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 615,
+     "line": 621,
      "severity": [
       "critical"
      ],
@@ -16948,7 +16948,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6937,
+     "line": 6943,
      "severity": [
       "warning"
      ],
@@ -16999,7 +16999,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6932,
+     "line": 6938,
      "severity": [
       "info"
      ],
@@ -17052,7 +17052,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6922,
+     "line": 6928,
      "severity": [
       "info"
      ],
@@ -17074,7 +17074,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 6944,
+     "line": 6950,
      "severity": [
       "warning"
      ],
@@ -17125,7 +17125,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6914,
+     "line": 6920,
      "severity": [
       "info"
      ],
@@ -17176,7 +17176,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6905,
+     "line": 6911,
      "severity": [
       "info"
      ],
@@ -17230,7 +17230,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7077,
+     "line": 7083,
      "severity": [
       "info"
      ],
@@ -17286,7 +17286,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6975,
+     "line": 6981,
      "severity": [
       "warning"
      ],
@@ -17340,7 +17340,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7084,
+     "line": 7090,
      "severity": [
       "info"
      ],
@@ -17396,7 +17396,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6987,
+     "line": 6993,
      "severity": [
       "error"
      ],
@@ -17451,7 +17451,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6969,
+     "line": 6975,
      "severity": [
       "warning"
      ],
@@ -17506,7 +17506,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6984,
+     "line": 6990,
      "severity": [
       "warning"
      ],
@@ -17561,7 +17561,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6981,
+     "line": 6987,
      "severity": [
       "error"
      ],
@@ -17616,7 +17616,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6972,
+     "line": 6978,
      "severity": [
       "error"
      ],
@@ -17670,7 +17670,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7086,
+     "line": 7092,
      "severity": [
       "info"
      ],
@@ -17726,7 +17726,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7145,
+     "line": 7151,
      "severity": [
       "warning"
      ],
@@ -17780,7 +17780,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7170,
+     "line": 7176,
      "severity": [
       "info"
      ],
@@ -17836,7 +17836,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6978,
+     "line": 6984,
      "severity": [
       "error"
      ],
@@ -17891,7 +17891,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 9687,
+     "line": 9693,
      "severity": [
       "critical"
      ],
@@ -17946,7 +17946,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 9800,
+     "line": 9806,
      "severity": [
       "warning"
      ],
@@ -18001,7 +18001,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 9399,
+     "line": 9405,
      "severity": [
       "critical"
      ],
@@ -18056,7 +18056,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 9424,
+     "line": 9430,
      "severity": [
       "warning"
      ],
@@ -18109,7 +18109,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 9048,
+     "line": 9054,
      "severity": [
       "critical"
      ],
@@ -18164,7 +18164,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 8756,
+     "line": 8762,
      "severity": [
       "warning"
      ],
@@ -18217,7 +18217,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 8041,
+     "line": 8047,
      "severity": [
       "critical"
      ],
@@ -18272,7 +18272,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 9475,
+     "line": 9481,
      "severity": [
       "warning"
      ],
@@ -18323,7 +18323,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6682,
+     "line": 6688,
      "severity": [
       "info"
      ],
@@ -18374,7 +18374,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 1229,
+     "line": 1235,
      "severity": [
       "info"
      ],
@@ -18432,7 +18432,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 3734,
+     "line": 3740,
      "severity": [
       "warning"
      ],
@@ -18454,7 +18454,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 3737,
+     "line": 3743,
      "severity": [
       "info",
       "warning"
@@ -18511,7 +18511,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 5146,
+     "line": 5152,
      "severity": [
       "warning"
      ],
@@ -18569,7 +18569,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 5126,
+     "line": 5132,
      "severity": [
       "<variable>"
      ],
@@ -18591,7 +18591,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 5131,
+     "line": 5137,
      "severity": [
       "warning"
      ],
@@ -18642,7 +18642,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 9944,
+     "line": 9950,
      "severity": [
       "info"
      ],
@@ -18697,7 +18697,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 9978,
+     "line": 9984,
      "severity": [
       "warning"
      ],
@@ -18719,7 +18719,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 9997,
+     "line": 10003,
      "severity": [
       "info"
      ],
@@ -18770,7 +18770,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 10007,
+     "line": 10013,
      "severity": [
       "info"
      ],
@@ -18825,7 +18825,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 9929,
+     "line": 9935,
      "severity": [
       "warning"
      ],
@@ -18879,7 +18879,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 10026,
+     "line": 10032,
      "severity": [
       "info"
      ],
@@ -18936,7 +18936,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7106,
+     "line": 7112,
      "severity": [
       "error",
       "warning"
@@ -18991,7 +18991,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 9956,
+     "line": 9962,
      "severity": [
       "info"
      ],
@@ -19013,7 +19013,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 9962,
+     "line": 9968,
      "severity": [
       "warning"
      ],
@@ -19068,7 +19068,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 10035,
+     "line": 10041,
      "severity": [
       "info"
      ],
@@ -19123,7 +19123,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6111,
+     "line": 6117,
      "severity": [
       "critical"
      ],
@@ -19176,7 +19176,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6126,
+     "line": 6132,
      "severity": [
       "critical"
      ],
@@ -19227,7 +19227,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6829,
+     "line": 6835,
      "severity": [
       "info"
      ],
@@ -19279,7 +19279,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6798,
+     "line": 6804,
      "severity": [
       "info"
      ],
@@ -19301,7 +19301,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 6813,
+     "line": 6819,
      "severity": [
       "info"
      ],
@@ -19356,7 +19356,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6833,
+     "line": 6839,
      "severity": [
       "warning"
      ],
@@ -19407,7 +19407,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6862,
+     "line": 6868,
      "severity": [
       "warning"
      ],
@@ -19462,7 +19462,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6846,
+     "line": 6852,
      "severity": [
       "warning"
      ],
@@ -19517,7 +19517,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6696,
+     "line": 6702,
      "severity": [
       "critical"
      ],
@@ -19572,7 +19572,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 6804,
+     "line": 6810,
      "severity": [
       "error"
      ],
@@ -19636,7 +19636,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7593,
+     "line": 7599,
      "severity": [
       "warning"
      ],
@@ -19658,7 +19658,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7599,
+     "line": 7605,
      "severity": [
       "warning"
      ],
@@ -19680,7 +19680,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7604,
+     "line": 7610,
      "severity": [
       "error"
      ],
@@ -19702,7 +19702,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7612,
+     "line": 7618,
      "severity": [
       "warning"
      ],
@@ -19724,7 +19724,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7618,
+     "line": 7624,
      "severity": [
       "warning"
      ],
@@ -19746,7 +19746,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7625,
+     "line": 7631,
      "severity": [
       "info"
      ],
@@ -19768,7 +19768,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7630,
+     "line": 7636,
      "severity": [
       "warning"
      ],
@@ -19790,7 +19790,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7635,
+     "line": 7641,
      "severity": [
       "warning"
      ],
@@ -19848,7 +19848,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 3729,
+     "line": 3735,
      "severity": [
       "warning"
      ],
@@ -19870,7 +19870,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 3732,
+     "line": 3738,
      "severity": [
       "info",
       "warning"
@@ -19928,7 +19928,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7263,
+     "line": 7269,
      "severity": [
       "info"
      ],
@@ -19950,7 +19950,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7267,
+     "line": 7273,
      "severity": [
       "critical"
      ],
@@ -20016,7 +20016,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7381,
+     "line": 7387,
      "severity": [
       "warning"
      ],
@@ -20038,7 +20038,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7386,
+     "line": 7392,
      "severity": [
       "warning"
      ],
@@ -20060,7 +20060,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7396,
+     "line": 7402,
      "severity": [
       "error"
      ],
@@ -20082,7 +20082,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7403,
+     "line": 7409,
      "severity": [
       "info"
      ],
@@ -20104,7 +20104,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7409,
+     "line": 7415,
      "severity": [
       "error"
      ],
@@ -20162,7 +20162,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7365,
+     "line": 7371,
      "severity": [
       "info"
      ],
@@ -20184,7 +20184,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7371,
+     "line": 7377,
      "severity": [
       "error"
      ],
@@ -20250,7 +20250,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7311,
+     "line": 7317,
      "severity": [
       "warning"
      ],
@@ -20272,7 +20272,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7330,
+     "line": 7336,
      "severity": [
       "warning"
      ],
@@ -20294,7 +20294,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7337,
+     "line": 7343,
      "severity": [
       "warning"
      ],
@@ -20316,7 +20316,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7346,
+     "line": 7352,
      "severity": [
       "info"
      ],
@@ -20338,7 +20338,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7352,
+     "line": 7358,
      "severity": [
       "critical"
      ],
@@ -20400,7 +20400,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7809,
+     "line": 7815,
      "severity": [
       "warning",
       "info"
@@ -20423,7 +20423,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7822,
+     "line": 7828,
      "severity": [
       "info"
      ],
@@ -20445,7 +20445,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7831,
+     "line": 7837,
      "severity": [
       "info"
      ],
@@ -20467,7 +20467,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7840,
+     "line": 7846,
      "severity": [
       "warning"
      ],
@@ -20528,7 +20528,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7434,
+     "line": 7440,
      "severity": [
       "warning",
       "info"
@@ -20551,7 +20551,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7436,
+     "line": 7442,
      "severity": [
       "info"
      ],
@@ -20573,7 +20573,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7441,
+     "line": 7447,
      "severity": [
       "warning"
      ],
@@ -20632,7 +20632,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7486,
+     "line": 7492,
      "severity": [
       "warning"
      ],
@@ -20654,7 +20654,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7491,
+     "line": 7497,
      "severity": [
       "info"
      ],
@@ -20676,7 +20676,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7496,
+     "line": 7502,
      "severity": [
       "warning"
      ],
@@ -20738,7 +20738,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7280,
+     "line": 7286,
      "severity": [
       "warning"
      ],
@@ -20760,7 +20760,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7285,
+     "line": 7291,
      "severity": [
       "warning"
      ],
@@ -20782,7 +20782,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7290,
+     "line": 7296,
      "severity": [
       "info"
      ],
@@ -20804,7 +20804,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7295,
+     "line": 7301,
      "severity": [
       "error"
      ],
@@ -20860,7 +20860,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7108,
+     "line": 7114,
      "severity": [
       "error",
       "warning"
@@ -20914,7 +20914,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7853,
+     "line": 7859,
      "severity": [
       "error"
      ],
@@ -20976,7 +20976,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7542,
+     "line": 7548,
      "severity": [
       "info"
      ],
@@ -20998,7 +20998,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7549,
+     "line": 7555,
      "severity": [
       "error"
      ],
@@ -21020,7 +21020,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7557,
+     "line": 7563,
      "severity": [
       "warning"
      ],
@@ -21042,7 +21042,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7561,
+     "line": 7567,
      "severity": [
       "error"
      ],
@@ -21106,7 +21106,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7772,
+     "line": 7778,
      "severity": [
       "info"
      ],
@@ -21128,7 +21128,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7777,
+     "line": 7783,
      "severity": [
       "info"
      ],
@@ -21150,7 +21150,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7782,
+     "line": 7788,
      "severity": [
       "warning"
      ],
@@ -21172,7 +21172,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7788,
+     "line": 7794,
      "severity": [
       "info"
      ],
@@ -21194,7 +21194,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7793,
+     "line": 7799,
      "severity": [
       "warning"
      ],
@@ -21257,7 +21257,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7449,
+     "line": 7455,
      "severity": [
       "warning",
       "info"
@@ -21280,7 +21280,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7460,
+     "line": 7466,
      "severity": [
       "error"
      ],
@@ -21302,7 +21302,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7467,
+     "line": 7473,
      "severity": [
       "info"
      ],
@@ -21324,7 +21324,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7473,
+     "line": 7479,
      "severity": [
       "critical"
      ],
@@ -21390,7 +21390,7 @@
    "sites": [
     {
      "file": "tools/lamboot-migrate",
-     "line": 7646,
+     "line": 7652,
      "severity": [
       "warning"
      ],
@@ -21412,7 +21412,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7652,
+     "line": 7658,
      "severity": [
       "warning"
      ],
@@ -21434,7 +21434,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7657,
+     "line": 7663,
      "severity": [
       "error"
      ],
@@ -21456,7 +21456,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7664,
+     "line": 7670,
      "severity": [
       "info"
      ],
@@ -21478,7 +21478,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7676,
+     "line": 7682,
      "severity": [
       "warning"
      ],
@@ -21500,7 +21500,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7686,
+     "line": 7692,
      "severity": [
       "info"
      ],
@@ -21522,7 +21522,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7692,
+     "line": 7698,
      "severity": [
       "warning"
      ],
@@ -22586,7 +22586,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3220,
+     "line": 3221,
      "severity": [
       "info"
      ],
@@ -22608,7 +22608,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3223,
+     "line": 3224,
      "severity": [
       "info"
      ],
@@ -22630,7 +22630,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3226,
+     "line": 3227,
      "severity": [
       "warning"
      ],
@@ -22690,7 +22690,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3265,
+     "line": 3266,
      "severity": [
       "info"
      ],
@@ -22712,7 +22712,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3268,
+     "line": 3269,
      "severity": [
       "warning"
      ],
@@ -22772,7 +22772,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3232,
+     "line": 3233,
      "severity": [
       "info"
      ],
@@ -22794,7 +22794,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3235,
+     "line": 3236,
      "severity": [
       "info"
      ],
@@ -22816,7 +22816,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3238,
+     "line": 3239,
      "severity": [
       "warning"
      ],
@@ -22876,7 +22876,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3256,
+     "line": 3257,
      "severity": [
       "info"
      ],
@@ -22898,7 +22898,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3259,
+     "line": 3260,
      "severity": [
       "warning"
      ],
@@ -22958,7 +22958,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3244,
+     "line": 3245,
      "severity": [
       "info"
      ],
@@ -22980,7 +22980,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3247,
+     "line": 3248,
      "severity": [
       "info"
      ],
@@ -23002,7 +23002,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3250,
+     "line": 3251,
      "severity": [
       "warning"
      ],
@@ -28141,7 +28141,7 @@
    "sites": [
     {
      "file": "tools/lamboot-repair",
-     "line": 1486,
+     "line": 1489,
      "severity": [
       "info"
      ],
@@ -28250,7 +28250,7 @@
     },
     {
      "file": "tools/lamboot-repair",
-     "line": 1508,
+     "line": 1511,
      "severity": [
       "info"
      ],
@@ -28272,7 +28272,7 @@
     },
     {
      "file": "tools/lamboot-repair",
-     "line": 1537,
+     "line": 1540,
      "severity": [
       "warning"
      ],
@@ -28294,7 +28294,7 @@
     },
     {
      "file": "tools/lamboot-repair",
-     "line": 1548,
+     "line": 1551,
      "severity": [
       "info"
      ],
@@ -28400,7 +28400,7 @@
     },
     {
      "file": "tools/lamboot-repair",
-     "line": 1519,
+     "line": 1522,
      "severity": [
       "warning"
      ],
@@ -28422,7 +28422,7 @@
     },
     {
      "file": "tools/lamboot-repair",
-     "line": 1525,
+     "line": 1528,
      "severity": [
       "warning"
      ],
@@ -28767,7 +28767,7 @@
    "sites": [
     {
      "file": "tools/lamboot-repair",
-     "line": 1466,
+     "line": 1469,
      "severity": [
       "info"
      ],
@@ -28819,7 +28819,7 @@
    "sites": [
     {
      "file": "tools/lamboot-repair",
-     "line": 1460,
+     "line": 1463,
      "severity": [
       "error"
      ],
@@ -28841,7 +28841,7 @@
     },
     {
      "file": "tools/lamboot-repair",
-     "line": 1474,
+     "line": 1477,
      "severity": [
       "error"
      ],
@@ -28892,7 +28892,7 @@
    "sites": [
     {
      "file": "tools/lamboot-repair",
-     "line": 1440,
+     "line": 1443,
      "severity": [
       "error"
      ],
@@ -28947,7 +28947,7 @@
    "sites": [
     {
      "file": "tools/lamboot-repair",
-     "line": 1449,
+     "line": 1452,
      "severity": [
       "error"
      ],
@@ -28998,7 +28998,7 @@
    "sites": [
     {
      "file": "tools/lamboot-repair",
-     "line": 1431,
+     "line": 1434,
      "severity": [
       "info"
      ],
@@ -29655,7 +29655,7 @@
    "sites": [
     {
      "file": "tools/lamboot-repair",
-     "line": 2322,
+     "line": 2325,
      "severity": [
       "info"
      ],
@@ -29710,7 +29710,7 @@
    "sites": [
     {
      "file": "tools/lamboot-repair",
-     "line": 2039,
+     "line": 2042,
      "severity": [
       "info"
      ],
@@ -29761,7 +29761,7 @@
    "sites": [
     {
      "file": "tools/lamboot-repair",
-     "line": 2030,
+     "line": 2033,
      "severity": [
       "error"
      ],
@@ -29812,7 +29812,7 @@
    "sites": [
     {
      "file": "tools/lamboot-repair",
-     "line": 2070,
+     "line": 2073,
      "severity": [
       "info"
      ],
@@ -29863,7 +29863,7 @@
    "sites": [
     {
      "file": "tools/lamboot-repair",
-     "line": 2124,
+     "line": 2127,
      "severity": [
       "info"
      ],
@@ -29914,7 +29914,7 @@
    "sites": [
     {
      "file": "tools/lamboot-repair",
-     "line": 2228,
+     "line": 2231,
      "severity": [
       "info"
      ],
@@ -29967,7 +29967,7 @@
    "sites": [
     {
      "file": "tools/lamboot-repair",
-     "line": 2188,
+     "line": 2191,
      "severity": [
       "warning"
      ],
@@ -30018,7 +30018,7 @@
    "sites": [
     {
      "file": "tools/lamboot-repair",
-     "line": 1868,
+     "line": 1871,
      "severity": [
       "info"
      ],
@@ -30080,7 +30080,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2543,
+     "line": 2544,
      "severity": [
       "warning"
      ],
@@ -30102,7 +30102,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2550,
+     "line": 2551,
      "severity": [
       "info"
      ],
@@ -30124,7 +30124,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2554,
+     "line": 2555,
      "severity": [
       "info"
      ],
@@ -30181,7 +30181,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2631,
+     "line": 2632,
      "severity": [
       "<variable>"
      ],
@@ -30203,7 +30203,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2633,
+     "line": 2634,
      "severity": [
       "<variable>"
      ],
@@ -30265,7 +30265,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2644,
+     "line": 2645,
      "severity": [
       "info"
      ],
@@ -30287,7 +30287,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2651,
+     "line": 2652,
      "severity": [
       "info"
      ],
@@ -30309,7 +30309,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2656,
+     "line": 2657,
      "severity": [
       "warning"
      ],
@@ -30331,7 +30331,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2663,
+     "line": 2664,
      "severity": [
       "info"
      ],
@@ -30395,7 +30395,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2933,
+     "line": 2934,
      "severity": [
       "info"
      ],
@@ -30417,7 +30417,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2939,
+     "line": 2940,
      "severity": [
       "info"
      ],
@@ -30439,7 +30439,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2947,
+     "line": 2948,
      "severity": [
       "info"
      ],
@@ -30461,7 +30461,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2963,
+     "line": 2964,
      "severity": [
       "info"
      ],
@@ -30483,7 +30483,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2967,
+     "line": 2968,
      "severity": [
       "info"
      ],
@@ -30505,7 +30505,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2971,
+     "line": 2972,
      "severity": [
       "warning"
      ],
@@ -30562,7 +30562,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2619,
+     "line": 2620,
      "severity": [
       "<variable>"
      ],
@@ -30584,7 +30584,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2621,
+     "line": 2622,
      "severity": [
       "<variable>"
      ],
@@ -30635,7 +30635,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3009,
+     "line": 3010,
      "severity": [
       "info"
      ],
@@ -30701,7 +30701,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2689,
+     "line": 2690,
      "severity": [
       "info"
      ],
@@ -30723,7 +30723,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2713,
+     "line": 2714,
      "severity": [
       "error"
      ],
@@ -30745,7 +30745,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2728,
+     "line": 2729,
      "severity": [
       "info"
      ],
@@ -30767,7 +30767,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2734,
+     "line": 2735,
      "severity": [
       "warning"
      ],
@@ -30824,7 +30824,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2607,
+     "line": 2608,
      "severity": [
       "<variable>"
      ],
@@ -30846,7 +30846,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2609,
+     "line": 2610,
      "severity": [
       "<variable>"
      ],
@@ -30908,7 +30908,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2985,
+     "line": 2986,
      "severity": [
       "warning"
      ],
@@ -30930,7 +30930,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2994,
+     "line": 2995,
      "severity": [
       "info"
      ],
@@ -30952,7 +30952,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2999,
+     "line": 3000,
      "severity": [
       "info"
      ],
@@ -31014,7 +31014,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2889,
+     "line": 2890,
      "severity": [
       "info"
      ],
@@ -31036,7 +31036,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2901,
+     "line": 2902,
      "severity": [
       "warning"
      ],
@@ -31058,7 +31058,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2909,
+     "line": 2910,
      "severity": [
       "info"
      ],
@@ -31124,7 +31124,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2757,
+     "line": 2758,
      "severity": [
       "info"
      ],
@@ -31146,7 +31146,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2772,
+     "line": 2773,
      "severity": [
       "info"
      ],
@@ -31168,7 +31168,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2778,
+     "line": 2779,
      "severity": [
       "info"
      ],
@@ -31190,7 +31190,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2826,
+     "line": 2827,
      "severity": [
       "error"
      ],
@@ -31212,7 +31212,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2833,
+     "line": 2834,
      "severity": [
       "error"
      ],
@@ -31234,7 +31234,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2840,
+     "line": 2841,
      "severity": [
       "info"
      ],
@@ -31301,7 +31301,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2761,
+     "line": 2762,
      "severity": [
       "info"
      ],
@@ -31323,7 +31323,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2858,
+     "line": 2859,
      "severity": [
       "error"
      ],
@@ -31345,7 +31345,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2865,
+     "line": 2866,
      "severity": [
       "warning"
      ],
@@ -31367,7 +31367,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2872,
+     "line": 2873,
      "severity": [
       "info"
      ],
@@ -32046,7 +32046,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3136,
+     "line": 3137,
      "severity": [
       "info"
      ],
@@ -32068,7 +32068,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3144,
+     "line": 3145,
      "severity": [
       "info"
      ],
@@ -32090,7 +32090,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3161,
+     "line": 3162,
      "severity": [
       "warning"
      ],
@@ -32112,7 +32112,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3166,
+     "line": 3167,
      "severity": [
       "warning"
      ],
@@ -32134,7 +32134,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3171,
+     "line": 3172,
      "severity": [
       "info"
      ],
@@ -34097,7 +34097,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7710,
+     "line": 7716,
      "severity": [
       "info"
      ],
@@ -34119,7 +34119,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7717,
+     "line": 7723,
      "severity": [
       "info"
      ],
@@ -34141,7 +34141,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7725,
+     "line": 7731,
      "severity": [
       "info"
      ],
@@ -34163,7 +34163,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7733,
+     "line": 7739,
      "severity": [
       "info"
      ],
@@ -34185,7 +34185,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7741,
+     "line": 7747,
      "severity": [
       "info"
      ],
@@ -34207,7 +34207,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7746,
+     "line": 7752,
      "severity": [
       "warning"
      ],
@@ -34229,7 +34229,7 @@
     },
     {
      "file": "tools/lamboot-migrate",
-     "line": 7752,
+     "line": 7758,
      "severity": [
       "error"
      ],
@@ -34280,7 +34280,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3204,
+     "line": 3205,
      "severity": [
       "info"
      ],
@@ -34340,7 +34340,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3334,
+     "line": 3335,
      "severity": [
       "error"
      ],
@@ -34362,7 +34362,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3343,
+     "line": 3344,
      "severity": [
       "warning"
      ],
@@ -34423,7 +34423,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3309,
+     "line": 3310,
      "severity": [
       "warning"
      ],
@@ -34445,7 +34445,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3318,
+     "line": 3319,
      "severity": [
       "warning"
      ],
@@ -34467,7 +34467,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3323,
+     "line": 3324,
      "severity": [
       "info"
      ],
@@ -34521,7 +34521,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3190,
+     "line": 3191,
      "severity": [
       "info"
      ],
@@ -34543,7 +34543,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3193,
+     "line": 3194,
      "severity": [
       "info"
      ],
@@ -34565,7 +34565,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3197,
+     "line": 3198,
      "severity": [
       "info"
      ],
@@ -34618,7 +34618,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3279,
+     "line": 3280,
      "severity": [
       "info"
      ],
@@ -34640,7 +34640,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 3288,
+     "line": 3289,
      "severity": [
       "info"
      ],
@@ -34693,7 +34693,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2214,
+     "line": 2215,
      "severity": [
       "warning"
      ],
@@ -34759,7 +34759,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2069,
+     "line": 2070,
      "severity": [
       "info"
      ],
@@ -34781,7 +34781,7 @@
     },
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2074,
+     "line": 2075,
      "severity": [
       "critical"
      ],
@@ -34851,7 +34851,7 @@
    "sites": [
     {
      "file": "tools/lamboot-diagnose",
-     "line": 2057,
+     "line": 2058,
      "severity": [
       "info"
      ],

@@ -134,6 +134,16 @@ said() {
     ! grep -q '^_identify_loader()' "$BATS_TEST_DIRNAME/../tools/lamboot-repair"
 }
 
+@test "a large shim is named by its strings, without python3" {
+    # The real one has about 1 MB: what reads it for grep is still busy when
+    # grep has its match.
+    secure_boot 1
+    fallback_is --sbat "$SBAT_HEAD\\nshim,4,UEFI shim,shim,1,x" --utf16 MokManager
+    head -c 2000000 /dev/zero | tr '\0' x >> "$BOOT/BOOTX64.EFI"
+    dc_stub python3 "exit 1"
+    said shim strings
+}
+
 @test "without python3 the strings still name the loader" {
     secure_boot 1
     fallback_is --sbat "$SBAT_HEAD\\nshim,4,UEFI shim,shim,1,x" --utf16 MokManager

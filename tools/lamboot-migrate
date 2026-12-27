@@ -74,7 +74,7 @@ source_lib_file lamboot-grub-removal.sh || exit 7
 source_lib_file lamboot-reader-bridge.sh || exit 7
 
 LAMBOOT_TOOL_NAME="lamboot-migrate"
-LAMBOOT_TOOL_VERSION="0.8.0"
+LAMBOOT_TOOL_VERSION="0.8.1"
 
 # ── Tool-specific options ────────────────────────────────────────────────
 OPT_SUBCOMMAND=""
@@ -423,7 +423,13 @@ tools_install_command() {
     pkgs="${pkgs# }"; pkgs="${pkgs% }"
     case "$fam" in
         apt) printf 'sudo apt install %s' "$pkgs" ;;
-        dnf) printf 'sudo dnf install %s' "$pkgs" ;;
+        dnf)
+            # Enterprise Linux 10 has gdisk only in EPEL.
+            if [[ " $pkgs " == *" gdisk "* ]] && ! grep -qE '^ID="?fedora' "$ESP_SNAPSHOT_OS_RELEASE" \
+                && grep -qE '^VERSION_ID="?10([."]|$)' "$ESP_SNAPSHOT_OS_RELEASE"; then
+                printf 'sudo dnf install https://dl.fedoraproject.org/pub/epel/epel-release-latest-10.noarch.rpm && '
+            fi
+            printf 'sudo dnf install %s' "$pkgs" ;;
         zypper) printf 'sudo zypper install %s' "$pkgs" ;;
         pacman) printf 'sudo pacman -S %s' "$pkgs" ;;
         *) printf 'sudo apt install %s || sudo dnf install %s' "$pkgs" "$pkgs" ;;
@@ -672,7 +678,7 @@ BTRFS_MARGIN_BYTES=$((1024 * 1024 * 1024))
 
 # btrfs_super DEVICE FIELD: read from the superblock; nothing is mounted.
 btrfs_super() {
-    btrfs inspect-internal dump-super "$1" 2>/dev/null | awk -v k="$2" '$1 == k { print $2; exit }'
+    btrfs inspect-internal dump-super "$1" 2>/dev/null | awk -v k="$2" '$1 == k && !n++ { print $2 }'
 }
 
 # btrfs_min_bytes DEVICE: the smallest size btrfs says this filesystem can have.
@@ -1134,7 +1140,7 @@ migrate_sync_backup_copy() {
         cmp -s -- "$OPT_BACKUP_DIR/$f" "$tmp/$f" || { MIGRATE_COPY_PROBLEM="the copy of $f differs from the backup"; break; }
     done < <(cd "$OPT_BACKUP_DIR" && find . -type f)
     if [[ -z "$MIGRATE_COPY_PROBLEM" && -f "$tmp/SHA256SUMS" ]] \
-        && ! (cd "$tmp" && sha256sum -c --status SHA256SUMS); then
+        && ! checksums_match "$tmp"; then
         MIGRATE_COPY_PROBLEM="the copy doesn't match its checksums"
     fi
     if [[ -n "$MIGRATE_COPY_PROBLEM" ]]; then
@@ -1197,7 +1203,7 @@ migrate_fetch_disk_backups() {
         tmp="$root/.lamboot-copy.$name"
         rm -rf -- "$tmp"
         if mkdir -p -- "$root" && cp -a -- "$src" "$tmp" \
-            && { [[ ! -f "$tmp/SHA256SUMS" ]] || (cd "$tmp" && sha256sum -c --status SHA256SUMS); } \
+            && { [[ ! -f "$tmp/SHA256SUMS" ]] || checksums_match "$tmp"; } \
             && mv -- "$tmp" "$root/$name"; then
             info "found the backup on $2 and copied it to $root/$name"
         else
@@ -6061,7 +6067,7 @@ to_lamboot_restore_command() {
     IFS=, read -r -a list <<< "$(boot_order_in "$(cat "$dir/efi-vars.txt" 2>/dev/null)")"
     for n in "${list[@]}"; do
         [[ -n "$n" && "$n" != "$shim" ]] || continue
-        [[ " ${keep[*]} " == *" $n "* ]] || efibootmgr -v 2>/dev/null | grep -qE "^Boot$n(\*| )" || continue
+        [[ " ${keep[*]} " == *" $n "* ]] || grep -qE "^Boot$n(\*| )" < <(efibootmgr -v 2>/dev/null) || continue
         order+="${order:+,}$n"
     done
     printf '%s' "${cmd}sudo efibootmgr --bootorder $order"
@@ -9751,11 +9757,11 @@ grubpc_query() {
 }
 
 # A removed package whose configuration stays answers dpkg -s too.
-grubpc_installed() { grubpc_query dpkg -s "$1" 2>/dev/null | grep -q '^Status: .* installed$'; }
+grubpc_installed() { grep -q '^Status: .* installed$' < <(grubpc_query dpkg -s "$1" 2>/dev/null); }
 # A package whose script failed is still on the system, and apt removes it.
 grubpc_present() {
-    grubpc_query dpkg -s "$1" 2>/dev/null \
-        | grep -qE '^Status: .* (installed|half-installed|half-configured|unpacked|triggers-awaited|triggers-pending)$'
+    grep -qE '^Status: .* (installed|half-installed|half-configured|unpacked|triggers-awaited|triggers-pending)$' \
+        < <(grubpc_query dpkg -s "$1" 2>/dev/null)
 }
 
 # grubpc_field DIR NAME: one value of the record.

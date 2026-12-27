@@ -25,7 +25,7 @@ fi
 # Versioning — single source of truth for the toolkit version
 # ────────────────────────────────────────────────────────────────────────────
 
-readonly LAMBOOT_TOOLKIT_VERSION="0.10.0"
+readonly LAMBOOT_TOOLKIT_VERSION="0.10.1"
 readonly LAMBOOT_TOOLKIT_SCHEMA_VERSION="v1"
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -1327,10 +1327,11 @@ _disk_identity_read() {
 }
 
 # disk_gpt_guid DISK: the GPT disk identifier, lower case; exit 1 when it can't
-# be read.
+# be read. awk reads to the end: one that stops at its line can end sgdisk with
+# SIGPIPE while it still writes, and pipefail makes that a failure.
 disk_gpt_guid() {
     local g
-    g=$(sgdisk -p "${1:-}" 2>/dev/null | awk -F': ' '/^Disk identifier \(GUID\)/ { print tolower($2); exit }') || return 1
+    g=$(sgdisk -p "${1:-}" 2>/dev/null | awk -F': ' '/^Disk identifier \(GUID\)/ && !n++ { print tolower($2) }') || return 1
     [[ "$g" =~ ^[0-9a-f-]{16,}$ ]] || return 1
     printf '%s' "$g"
 }
@@ -1839,6 +1840,30 @@ backup_dir_new() {
     printf '%s' "$_LAMBOOT_BACKUP_MADE"
 }
 
+# checksums_match DIR [LIST]: every file named in DIR/LIST (SHA256SUMS) has its
+# SHA-256. A line whose name holds a backslash or a newline is written escaped,
+# with a leading backslash. The sha256sum of uutils (Ubuntu 26.04) writes such
+# lines and then calls them improperly formatted, so they are checked here.
+checksums_match() (
+    cd -- "$1" 2>/dev/null || exit 1
+    list="${2:-SHA256SUMS}"
+    if ! grep -q '^\\' -- "$list" 2>/dev/null; then
+        sha256sum --check --strict --quiet -- "$list" >/dev/null 2>&1
+        exit
+    fi
+    if grep -qv '^\\' -- "$list"; then
+        grep -v '^\\' -- "$list" | sha256sum --check --strict --quiet >/dev/null 2>&1 || exit 1
+    fi
+    while IFS= read -r line; do
+        [[ "$line" =~ ^\\([0-9a-f]{64})\ [\ *](([^\\]|\\[\\nr])+)$ ]] || exit 1
+        want="${BASH_REMATCH[1]}"
+        printf -v name '%b' "${BASH_REMATCH[2]}"
+        [[ -f "$name" ]] || exit 1
+        have=$(sha256sum < "$name" 2>/dev/null) || exit 1
+        [[ "${have%% *}" == "$want" ]] || exit 1
+    done < <(grep '^\\' -- "$list")
+)
+
 # backup_dir_verify DIR: exit 0 only for a valid backup directory that holds
 # SUCCESS.flag, a MANIFEST.json, and whose SHA256SUMS list (when it has one)
 # matches every stored file byte for byte.
@@ -1847,7 +1872,7 @@ backup_dir_verify() {
     backup_dir_validate "$dir" || return 1
     [[ -f "$dir/SUCCESS.flag" && -f "$dir/MANIFEST.json" ]] || return 1
     if [[ -f "$dir/SHA256SUMS" ]]; then
-        ( cd "$dir" && sha256sum --check --strict --quiet SHA256SUMS >/dev/null 2>&1 ) || return 1
+        checksums_match "$dir" || return 1
     fi
     return 0
 }
@@ -1861,7 +1886,7 @@ _LAMBOOT_BACKUP_SEEN=""
 # _backup_sums_line DIGEST NAME: one line of SHA256SUMS. A name holding a
 # newline or a backslash is written the way sha256sum itself writes it (a
 # leading backslash, then the name with \\ and \n escaped), which
-# `sha256sum --check` reads back.
+# checksums_match and GNU's `sha256sum --check` read back.
 _backup_sums_line() {
     local digest="$1" name="$2"
     if [[ "$name" == *$'\n'* || "$name" == *\\* ]]; then
@@ -3268,7 +3293,9 @@ lamboot_identify_loader() {
     if grep -aqE 'LamBoot|lamboot' "$f" 2>/dev/null; then printf 'lamboot\tstrings\t'; return 0; fi
     if grep -aqE 'systemd-boot|systemd-stub' "$f" 2>/dev/null; then printf 'systemd-boot\tstrings\t'; return 0; fi
     if grep -aqE 'GRUB version|grub_main|grub_efi' "$f" 2>/dev/null; then printf 'grub\tstrings\t'; return 0; fi
-    if tr -d '\0' < "$f" 2>/dev/null | grep -aqE 'MokManager|shim_lock|UEFI[_ ]Shim|mmx64\.efi'; then printf 'shim\tstrings\t'; return 0; fi
+    # Not a pipe: grep stops at its match, tr then ends with SIGPIPE, and pipefail
+    # turned a shim that was found into one that wasn't.
+    if grep -aqE 'MokManager|shim_lock|UEFI[_ ]Shim|mmx64\.efi' < <(tr -d '\0' < "$f" 2>/dev/null); then printf 'shim\tstrings\t'; return 0; fi
     if grep -aq 'rEFInd' "$f" 2>/dev/null; then printf 'refind\tstrings\t'; return 0; fi
     if grep -aqF 'limine:config:' "$f" 2>/dev/null; then printf 'limine\tstrings\t'; return 0; fi
     if grep -aqE 'Windows Boot Manager|bootmgfw|bootmgr\.efi' "$f" 2>/dev/null; then printf 'windows\tstrings\t'; return 0; fi

@@ -25,4 +25,4 @@ __all__ = ["envelope", "registry", "exitcodes", "boot_state", "runlock", "backup
 
 # Tracks the toolkit version for the infra layer; the unified toolkit version is
 # resolved at runtime via envelope._toolkit_version().
-__version__ = "0.10.0"
+__version__ = "0.10.1"

@@ -1,6 +1,6 @@
 pkgbase = lamboot-tools-bin
 	pkgdesc = Linux UEFI boot toolkit: diagnose, repair, migrate (GRUB/systemd-boot/rEFInd/Limine/LamBoot)
-	pkgver = 0.10.0
+	pkgver = 0.10.1
 	pkgrel = 1
 	url = https://lamco.ai/products/lamboot-tools/
 	install = lamboot-tools-bin.install
@@ -43,8 +43,8 @@ pkgbase = lamboot-tools-bin
 	conflicts = lamboot-migrate
 	options = !strip
 	validpgpkeys = CA11F781516743D5D9A1A12F17B95B68A50CD3A7
-	source = lamboot-tools-0.10.0.tar.gz::https://github.com/lamco-admin/lamboot-tools/releases/download/v0.10.0/lamboot-tools-0.10.0.tar.gz
-	source = lamboot-tools-0.10.0.tar.gz.asc::https://github.com/lamco-admin/lamboot-tools/releases/download/v0.10.0/lamboot-tools-0.10.0.tar.gz.asc
+	source = lamboot-tools-0.10.1.tar.gz::https://github.com/lamco-admin/lamboot-tools/releases/download/v0.10.1/lamboot-tools-0.10.1.tar.gz
+	source = lamboot-tools-0.10.1.tar.gz.asc::https://github.com/lamco-admin/lamboot-tools/releases/download/v0.10.1/lamboot-tools-0.10.1.tar.gz.asc
 	sha256sums = SKIP
 	sha256sums = SKIP
 

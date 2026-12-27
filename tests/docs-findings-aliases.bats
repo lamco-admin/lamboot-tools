@@ -46,16 +46,16 @@ current_ids() {
     done < <(jq -r '.[].old' "$ALIASES")
 }
 
-@test "the list is complete: every id 0.9.2 printed is a current id or an alias" {
+@test "the list is complete: every id 0.9.2 or a later release printed is a current id or an alias" {
     lbt_dev_only docs/findings/_source
     local id
     current_ids > "$BATS_TEST_TMPDIR/current"
     jq -r '.[].old' "$ALIASES" | sort > "$BATS_TEST_TMPDIR/aliased"
-    [ "$(jq -r '.scanned[-1]' "$HISTORY")" = "0.9.2" ]
+    jq -e '.scanned | index("0.9.2")' "$HISTORY" > /dev/null
     while IFS= read -r id; do
         grep -qxF -- "$id" "$BATS_TEST_TMPDIR/current" && continue
-        grep -qxF -- "$id" "$BATS_TEST_TMPDIR/aliased" || { echo "$id was printed by 0.9.2 and is neither current nor an alias" >&2; return 1; }
-    done < <(jq -r 'to_entries[] | select(.key == "ids") | .value | to_entries[] | select(.value[1] == "0.9.2") | .key' "$HISTORY")
+        grep -qxF -- "$id" "$BATS_TEST_TMPDIR/aliased" || { echo "$id was printed by a release and is neither current nor an alias" >&2; return 1; }
+    done < <(jq -r '.scanned[(.scanned | index("0.9.2")):] as $new | .ids | to_entries[] | select(.value[1] as $last | $new | index($last)) | .key' "$HISTORY")
 }
 
 @test "every alias was printed by 0.9.2, so the list holds no invented ids" {
@@ -89,7 +89,7 @@ current_ids() {
     [ "$status" -eq 0 ] || { echo "$output" >&2; return 1; }
 }
 
-@test "every page's since version is the history's first release, or 0.10.0 for an id the history doesn't have" {
+@test "every page's since version is the history's first release, or this release for an id the history doesn't have" {
     lbt_dev_only docs/findings/_source
     run python3 -I - "$BATS_TEST_DIRNAME/.." <<'PY'
 import json, os, re, sys
@@ -109,7 +109,7 @@ for page_id, (key, tool) in sorted(entries.items()):
     elif key in hist["ids"]:
         want = hist["ids"][key][0]
     else:
-        want = "0.10.0"
+        want = re.search(r'^version = "([^"]+)"', open(os.path.join(root, "packaging/release.toml")).read(), re.M).group(1)
     if meta.get("since") != want:
         bad.append("%s: since is %r, the history says %r" % (page_id, meta.get("since"), want))
     floor = want is not None and want == hist["scanned"][0]

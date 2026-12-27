@@ -139,7 +139,8 @@ STUB
     chmod +x "$T/stubs/findmnt" "$T/stubs/lsblk" "$T/stubs/blkid"
 }
 
-shim_num() { nvs_entries | awk -v l="$NVS_SHIM" '$2 == l { print $1 }'; }
+# Through the environment: gawk reads the backslashes of a -v value as escapes.
+shim_num() { nvs_entries | L="$NVS_SHIM" awk '$2 == ENVIRON["L"] { print $1 }'; }
 backup_of_run() { ls -d "$LAMBOOT_BACKUP_ROOT"/lamboot-to-lamboot-*; }
 
 @test "to-lamboot replaces LamBoot's direct entry with one through shim, first, and records it" {

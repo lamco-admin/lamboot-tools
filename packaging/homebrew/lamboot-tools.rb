@@ -12,7 +12,7 @@
 class LambootTools < Formula
   desc "Linux UEFI boot toolkit: diagnose, repair, migrate"
   homepage "https://lamco.ai/products/lamboot-tools/"
-  url "https://github.com/lamco-admin/lamboot-tools/releases/download/v0.10.0/lamboot-tools-0.10.0.tar.gz"
+  url "https://github.com/lamco-admin/lamboot-tools/releases/download/v0.10.1/lamboot-tools-0.10.1.tar.gz"
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
   license any_of: ["MIT", "Apache-2.0"]
 

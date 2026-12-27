@@ -380,7 +380,7 @@ esp_snapshot_verify() {
     [[ -f "$dest/SHA256SUMS" && -f "$dest/esp-manifest.tsv" ]] || [[ -f "$dest/esp-manifest.tsv" && -f "$dest/esp-tree.tar.gz" ]] \
         || { warn "$(terminal_safe "$dest") is not an ESP snapshot"; return 1; }
     if [[ -f "$dest/SHA256SUMS" ]]; then
-        ( cd "$dest" && sha256sum --check --strict --quiet SHA256SUMS >/dev/null 2>&1 ) \
+        checksums_match "$dest" \
             || { warn "a file of the snapshot doesn't match SHA256SUMS: $(terminal_safe "$dest")"; return 2; }
     fi
     _esp_snap_manifest_read "$dest" || return 1
@@ -633,7 +633,7 @@ _esp_snap_image_field() {
 esp_snapshot_image_verify() {
     local dest="${1:-}" want size got n
     [[ -f "$dest/esp-image.img.gz" && -f "$dest/esp-image.json" ]] || { warn "the snapshot has no raw image"; return 1; }
-    [[ ! -f "$dest/SHA256SUMS" ]] || ( cd "$dest" && sha256sum --check --strict --quiet SHA256SUMS >/dev/null 2>&1 ) \
+    [[ ! -f "$dest/SHA256SUMS" ]] || checksums_match "$dest" \
         || { warn "the image or its record doesn't match SHA256SUMS"; return 2; }
     want=$(_esp_snap_image_field "$dest" sha256); size=$(_esp_snap_image_field "$dest" size_bytes)
     got=$(gzip -dc -- "$dest/esp-image.img.gz" 2>/dev/null | sha256sum | cut -d' ' -f1)

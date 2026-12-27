@@ -10,6 +10,25 @@ Versioning: hybrid model per `SPEC-LAMBOOT-TOOLKIT-V1.md` §8 — unified
 
 ## [Unreleased]
 
+## [0.10.1] — 2026-12-27
+
+### Fixed
+
+- On Ubuntu 26.04, a backup that holds a file with a backslash or a newline in
+  its name was called damaged, and the run stopped before it changed anything.
+  The `sha256sum` there can't read back the lines it writes for such names.
+- A variable store with Secure Boot keys that no VM has started with yet, such
+  as Ubuntu 26.04's, was reported as Secure Boot off (`lamboot-diagnose
+  --vars-file`), and `lamboot-repair --nvram` could put a LamBoot first there
+  that the firmware refuses. The firmware turns Secure Boot on at the first
+  start of such a VM.
+- The RPM recipe for the published tarball didn't build on Enterprise Linux 9
+  and 10.
+- Without `python3`, `lamboot-diagnose` and `lamboot-migrate` could fail to
+  recognize a shim that they had just found.
+- On Enterprise Linux 10 the install command `lamboot-migrate` prints for
+  `gdisk` enables EPEL first, the only place that release has it.
+
 ## [0.10.0] — 2026-12-27
 
 This release makes the tools that change a system safer to run, and adds the

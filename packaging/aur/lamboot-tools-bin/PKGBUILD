@@ -9,7 +9,7 @@
 
 pkgname=lamboot-tools-bin
 _pkgname=lamboot-tools
-pkgver=0.10.0
+pkgver=0.10.1
 pkgrel=1
 pkgdesc="Linux UEFI boot toolkit: diagnose, repair, migrate (GRUB/systemd-boot/rEFInd/Limine/LamBoot)"
 arch=('x86_64' 'aarch64')

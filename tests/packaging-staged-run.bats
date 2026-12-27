@@ -49,8 +49,8 @@ tree_of() {
 need_overlay() {
     lbt_need bwrap
     mkdir -p "$BATS_TEST_TMPDIR/probe"
-    bwrap --ro-bind / / --overlay-src /usr --overlay-src "$BATS_TEST_TMPDIR/probe" --ro-overlay /usr true 2>/dev/null \
-        || skip "bubblewrap can't lay a tree over /usr here (it needs 0.11 and user namespaces)"
+    bwrap --unshare-pid --ro-bind / / --overlay-src /usr --overlay-src "$BATS_TEST_TMPDIR/probe" --ro-overlay /usr --proc /proc true 2>/dev/null \
+        || skip "bubblewrap can't lay a tree over /usr or mount /proc here (it needs 0.11, user namespaces and an unmasked /proc)"
 }
 
 # staged FORM CMD...: run CMD as an installed system would see it.
@@ -160,7 +160,12 @@ every_tool_reads_its_data() {
 
     # Libraries a tool loads only when it needs them.
     expect "$form" 0 "bls_writer.py" bash -c 'export LAMBOOT_LIB_DIR="$1"; . "$1/lamboot-toolkit-lib.sh"; . "$1/lamboot-offline-sandbox.sh"; _osb_writer_path' bash "$tree/lib/lamboot-tools"
-    expect "$form" 0 "zz-lamboot-uki" planned "$stub" lamboot-uki-build install-hook --dry-run --family debian
+    # Without systemd's stub on this machine the hook step names the package.
+    if compgen -G '/usr/lib/systemd/boot/efi/linux*.efi.stub' > /dev/null; then
+        expect "$form" 0 "zz-lamboot-uki" planned "$stub" lamboot-uki-build install-hook --dry-run --family debian
+    else
+        expect "$form" 7 "install systemd-boot-efi" planned "$stub" lamboot-uki-build install-hook --dry-run --family debian
+    fi
     expect "$form" 0 "install -m 0755" bash -c 'exe=$(command -v lamboot-pve-setup); . "$exe"; hookscript_fix'
     expect "$form" 0 "" lamboot-backup list --json
     expect "$form" 0 "" lamboot-signing-keys status --json

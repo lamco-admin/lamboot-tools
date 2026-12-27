@@ -134,7 +134,9 @@ tarball: It needs only `sh`, `sed`, `awk` and `install`.
 
 Packages for the same release are built for Debian and Ubuntu, Fedora,
 openSUSE, AlmaLinux and Arch Linux. The repository addresses and the
-install commands for each are on the website's Install page.
+install commands for each are on the website's Install page. On Enterprise
+Linux 10, enable EPEL first: `lamboot-migrate` needs `gdisk`, which that
+release has only there.
 
 **Running from a checkout.** A tool run as root loads its library only
 from a directory that root owns and no other user can write to, so a
@@ -329,7 +331,7 @@ version for each tool. Each tool reports both with `--version`:
 
 ```
 $ lamboot-diagnose --version
-lamboot-diagnose 0.8.0 (lamboot-tools 0.10.0)
+lamboot-diagnose 0.8.1 (lamboot-tools 0.10.1)
 ```
 
 The toolkit version is the release tag. A tool's own version changes when

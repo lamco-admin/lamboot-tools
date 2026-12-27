@@ -150,5 +150,5 @@ release_lock() { kill "$HOLDER" 2>/dev/null || true; wait "$HOLDER" 2>/dev/null 
 
 @test "the tool's version moved with its changes" {
     run bash "$MIG_TOOL" --version </dev/null
-    [[ "$output" == "lamboot-migrate 0.8.0 "* ]]
+    [[ "$output" == "lamboot-migrate $(awk -F'"' '/^LAMBOOT_TOOL_VERSION=/ { print $2; exit }' "$MIG_TOOL") "* && "$output" != "lamboot-migrate  "* ]]
 }

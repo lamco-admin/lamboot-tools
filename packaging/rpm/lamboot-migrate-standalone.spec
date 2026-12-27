@@ -1,9 +1,9 @@
 # The tag of the lamboot-tools release that carries the standalone tarball as an
 # asset (the lamboot-migrate repository this spec once pointed at doesn't exist).
-%global toolkit_version 0.10.0
+%global toolkit_version 0.10.1
 
 Name:           lamboot-migrate
-Version:        0.8.0
+Version:        0.8.1
 Release:        1%{?dist}
 Summary:        Automated Linux BIOS to UEFI and cross-bootloader migration tool
 License:        MIT OR Apache-2.0
@@ -117,6 +117,9 @@ if [ "$1" -eq 0 ]; then
 fi
 
 %changelog
+* Sun Dec 27 2026 Lamco Development LLC <office@lamco.io> - 0.8.1-1
+- Update to 0.8.1
+
 * Fri Dec 25 2026 Lamco Development LLC <office@lamco.io> - 0.8.0-1
 - Version aligned to the lamboot-migrate tool version
 

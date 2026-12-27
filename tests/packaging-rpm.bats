@@ -56,6 +56,13 @@ build_rpms() {
 
 rpm_files() { rpm -qlp "$(ls "$BATS_TEST_TMPDIR"/rpm/RPMS/*/"$1"-[0-9]*.rpm | head -1)"; }
 
+@test "no comment of a spec holds a macro that isn't escaped" {
+    # RPM 4 (Enterprise Linux 9 and 10) expands %install in a comment, and the
+    # build stops with "No source number 0". RPM 6 only warns.
+    run grep -nE '^#(.*[^%])?%[A-Za-z{(]' "$BATS_TEST_DIRNAME"/../packaging/rpm/*.spec
+    [ "$status" -eq 1 ] || { echo "$output" >&2; return 1; }
+}
+
 @test "the spec expands with no bare path line in a scriptlet or build section" {
     lbt_need rpmspec
     local expanded

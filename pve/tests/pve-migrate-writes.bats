@@ -266,6 +266,7 @@ STUB
 }
 
 @test "a qcow2 efidisk is skipped with the reason" {
+    lbt_need qemu-img
     efi_vm
     qemu-img convert -f raw -O qcow2 "$EFIDISK" "$EFIDISK.q" && mv "$EFIDISK.q" "$EFIDISK"
     before="$(sha256sum < "$EFIDISK")"

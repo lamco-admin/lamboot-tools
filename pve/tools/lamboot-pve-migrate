@@ -198,7 +198,7 @@ for r in d:
 }
 
 # pve_vm_node VMID: the node the cluster says holds the VM, or nothing.
-pve_vm_node() { pve_pvesh_vms 2>/dev/null | awk -F'\t' -v id="$1" '$1 == id { print $2; exit }'; }
+pve_vm_node() { pve_pvesh_vms 2>/dev/null | awk -F'\t' -v id="$1" '$1 == id && !n++ { print $2 }'; }
 
 # Where the Lamco hook dispatcher (lamco-pve-rdp) records the hookscript a
 # guest had before it. Proxmox gives a guest one hookscript; the dispatcher
@@ -1101,7 +1101,7 @@ snapshot_listing() {
 }
 
 # snapshot_date NAME: when it was taken, as qm lists it.
-snapshot_date() { snapshot_listing | awk -v want="$1" '$1 == want { print $2, $3; exit }'; }
+snapshot_date() { snapshot_listing | awk -v want="$1" '$1 == want && !n++ { print $2, $3 }'; }
 
 # pick_snapshot: SNAP_NAME is the snapshot of this conversion. 0 it exists
 # already, 1 it has to be taken.
